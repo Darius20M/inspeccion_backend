@@ -2,7 +2,7 @@
 
 API para un marketplace de inspecciones vehiculares. El cliente puede contratar a una empresa o recibir propuestas de evaluadores independientes. La reserva confirmada vincula el proveedor comercial, el evaluador asignado, el horario y el precio acordado.
 
-**Estado actual.** FastAPI arranca con documentación OpenAPI, rutas de salud y un router preparado para `/api/v1`. PostgreSQL y Alembic tienen configuración inicial. Los módulos de dominio, integraciones y workers son archivos base vacíos. [Arquitectura vigente v1.2](docs/Arquitectura_Marketplace_Vehicular_v1.2.md) · [Documento original v1.1 en Word](docs/Arquitectura_Marketplace_Vehicular_v1.1.docx)
+**Estado actual.** FastAPI expone identidad y autenticación en `/api/v1`. Están implementados los tres registros, la verificación de correo, el OTP de recuperación, MFA por correo o TOTP, JWT, sesiones y permisos de empresa. La migración inicial crea las tablas de identidad y el worker SMTP procesa el correo cifrado. [Guía de autenticación](docs/auth.md). [Arquitectura vigente v1.2](docs/Arquitectura_Marketplace_Vehicular_v1.2.md) · [Documento original v1.1 en Word](docs/Arquitectura_Marketplace_Vehicular_v1.1.docx)
 
 ## Alcance del MVP
 
@@ -64,7 +64,7 @@ test -f .env || cp .env.example .env
 docker compose up --build
 ```
 
-La API escucha en el puerto 8000 y PostGIS en el puerto local indicado por `DB_PORT`, ambos accesibles desde la máquina local. Dentro de Compose, la API se comunica con PostgreSQL en `db:5432`. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
+La API escucha en el puerto 8000 y lee la conexión a PostgreSQL directamente de `.env`. Con los datos de Neon en ese archivo, `docker compose up --build` arranca la API usando Neon. El perfil `local-db` permite levantar PostGIS cuando necesites una base local. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
 
 ```bash
 docker compose --profile workers up -d redis
@@ -72,12 +72,12 @@ docker compose --profile workers up -d redis
 
 ## Ejecutar la API en local
 
-Requiere Python 3.11 o superior y un servidor PostgreSQL. Puedes levantar únicamente el servicio de base de datos con `docker compose up -d db`.
+Requiere Python 3.11 o superior y una conexión a PostgreSQL. Para trabajar con PostgreSQL local, levanta la base con `docker compose up -d db` y usa los valores de `.env.dev.example`. Si también ejecutas la API en Compose, configura `DB_HOST=db` en `.env`.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[test]'
+python -m pip install --prefer-binary -e '.[test]'
 test -f .env || cp .env.example .env
 uvicorn app.main:app --reload
 ```
@@ -98,11 +98,13 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `DB_SSLMODE` | TLS de PostgreSQL. Desarrollo local usa `disable`. QA y producción parten de `verify-full` y requieren un certificado de servidor válido para su hostname. |
 | `DB_CHANNEL_BINDING` | Vincula la autenticación de PostgreSQL con TLS. Configura `require` cuando la cadena de conexión de Neon indique `channel_binding=require`. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
-| `APP_KEY`, `JWT_SECRET` | Claves reservadas para identificar aplicaciones autorizadas y firmar tokens cuando se implemente la autenticación. Usar valores independientes en cada entorno. |
+| `APP_KEY`, `JWT_SECRET` | Clave de aplicación y firma de los JWT. Usar valores independientes en cada entorno. |
+| `OTP_SECRET`, `MAIL_ENCRYPTION_KEY`, `TOTP_ENCRYPTION_KEY` | HMAC de OTP, cifrado de correo pendiente y cifrado de secretos del autenticador. |
+| `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD` | Transporte para verificación por correo, MFA por correo, recuperación e invitaciones. |
 
-Las variables comentadas en `.env.example` documentan los valores previstos para sesiones, orígenes permitidos, Redis, mapas, almacenamiento, push y pagos.
+Las variables comentadas en `.env.example` documentan valores para ajustar sesiones y preparar Redis, mapas, almacenamiento, push y pagos.
 
-Para usar Neon al ejecutar la API en la máquina local, guarda los campos `DB_*` en `.env.dev` según la cadena de conexión del panel. FastAPI y Alembic usan Psycopg en modo asíncrono. Docker Compose sigue leyendo la configuración local de `.env`.
+Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB_*` de `.env` según la cadena de conexión del panel. Los campos de base de datos que se definan en `.env.dev` tienen prioridad. FastAPI y Alembic usan Psycopg en modo asíncrono. Docker Compose carga `.env` en el contenedor y usa la conexión definida allí.
 
 ## Rutas de arranque
 
@@ -115,9 +117,9 @@ Para usar Neon al ejecutar la API en la máquina local, guarda los campos `DB_*`
 
 ## Migraciones y pruebas
 
-Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La primera revisión se añadirá con los modelos iniciales. Cuando haya revisiones, aplícalas con `alembic upgrade head` en local o `docker compose exec api alembic upgrade head` con Docker.
+Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
 
-Las pruebas unitarias irán en `tests/unit/`. Las pruebas con PostgreSQL real, incluidos los casos concurrentes de agenda y propuestas, irán en `tests/integration/`.
+Las pruebas de autenticación viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables y simula SMTP. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
 
 ## Orden de implementación
 

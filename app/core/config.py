@@ -28,6 +28,30 @@ class Settings(BaseSettings):
     db_pool_timeout: int = Field(default=5, ge=1)
     app_key: SecretStr | None = Field(default=None, min_length=32)
     jwt_secret: SecretStr | None = Field(default=None, min_length=48)
+    otp_secret: SecretStr | None = Field(default=None, min_length=48)
+    mail_encryption_key: SecretStr | None = None
+    totp_encryption_key: SecretStr | None = None
+    access_token_minutes: int = Field(default=15, ge=1, le=60)
+    session_days: int = Field(default=7, ge=1, le=30)
+    auth_allowed_origins: list[str] = Field(default_factory=list)
+    login_email_limit: int = Field(default=5, ge=1)
+    login_ip_limit: int = Field(default=30, ge=1)
+    login_window_seconds: int = Field(default=900, ge=1)
+    otp_minutes: int = Field(default=10, ge=1, le=30)
+    otp_max_attempts: int = Field(default=5, ge=1, le=10)
+    otp_resend_seconds: int = Field(default=60, ge=1)
+    otp_email_limit: int = Field(default=5, ge=1)
+    otp_ip_limit: int = Field(default=30, ge=1)
+    mfa_challenge_seconds: int = Field(default=300, ge=30, le=900)
+    mfa_setup_seconds: int = Field(default=600, ge=60, le=900)
+    totp_issuer: str = "Inspección Vehicular"
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_security: Literal["starttls", "ssl"] = "starttls"
+    smtp_from: str | None = None
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_timeout: int = Field(default=10, ge=1, le=30)
 
     @property
     def database_url(self) -> URL:

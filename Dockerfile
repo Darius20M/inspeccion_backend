@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml .
 COPY app/ app/
-RUN python -m pip install --no-cache-dir .
+RUN python -m pip install --no-cache-dir --prefer-binary .
 COPY alembic.ini .
 COPY alembic/ alembic/
 COPY infrastructure/docker/healthcheck.py infrastructure/docker/

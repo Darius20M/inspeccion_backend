@@ -7,6 +7,11 @@ from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 from app.db.base import Base
+from app.modules.auth.models import authentication  # registers auth tables
+from app.modules.companies.models import company  # registers company tables
+from app.modules.evaluators.models import evaluator  # registers evaluator tables
+from app.modules.memberships.models import membership  # registers membership tables
+from app.modules.users.models import user  # registers user tables
 
 target_metadata = Base.metadata
 

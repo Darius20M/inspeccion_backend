@@ -2,28 +2,18 @@ services:
   api:
     build: .
     env_file: .env
-    environment:
-      APP_ENV: dev
-      DB_HOST: db
-      DB_PORT: 5432
-      DB_NAME: ${DB_NAME:?Define DB_NAME en .env}
-      DB_USER: ${DB_USER:?Define DB_USER en .env}
-      DB_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en .env}
-      DB_SSLMODE: disable
     ports:
       - "127.0.0.1:8000:8000"
-    depends_on:
-      db:
-        condition: service_healthy
 
   db:
     image: postgis/postgis:16-3.5
+    profiles: ["local-db"]
     environment:
-      POSTGRES_DB: ${DB_NAME:?Define DB_NAME en .env}
-      POSTGRES_USER: ${DB_USER:?Define DB_USER en .env}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en .env}
+      POSTGRES_DB: ${LOCAL_DB_NAME:-inspeccion}
+      POSTGRES_USER: ${LOCAL_DB_USER:-inspeccion}
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:-inspeccion}
     ports:
-      - "127.0.0.1:${DB_PORT:-5432}:5432"
+      - "127.0.0.1:${LOCAL_DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

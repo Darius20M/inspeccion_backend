@@ -1,0 +1,40 @@
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    full_name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(default=True)
+    mfa_method: Mapped[str | None] = mapped_column(String(8))
+    totp_secret: Mapped[str | None]
+    totp_last_step: Mapped[int | None]
+
+    __table_args__ = (
+        CheckConstraint("(mfa_method = 'totp' AND totp_secret IS NOT NULL) OR "
+                        "((mfa_method IS NULL OR mfa_method = 'email') AND totp_secret IS NULL)",
+                        name="ck_users_mfa_method"),
+    )
+
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(20), primary_key=True)
+    status: Mapped[str] = mapped_column(String(12), default="active")
+
+    __table_args__ = (
+        CheckConstraint("role IN ('CUSTOMER', 'EVALUATOR', 'PLATFORM_ADMIN')", name="ck_user_roles_role"),
+        CheckConstraint("status IN ('active', 'pending', 'suspended', 'rejected')", name="ck_user_roles_status"),
+    )
