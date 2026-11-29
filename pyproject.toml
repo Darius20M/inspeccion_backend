@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["httpx>=0.27,<1", "pytest>=8,<10"]
+test = ["aiosmtpd>=1.4.6,<2", "httpx>=0.27,<1", "pytest>=8,<10"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

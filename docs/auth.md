@@ -62,7 +62,7 @@ El comando solicita la contraseña sin mostrarla, encola la verificación y prot
 
 ## Configuración y entrega de correo
 
-Configura por entorno `APP_KEY` y `JWT_SECRET`, además de un `OTP_SECRET` aleatorio diferente. Genera `MAIL_ENCRYPTION_KEY` y `TOTP_ENCRYPTION_KEY` como claves Fernet independientes. Usa `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_SECURITY=starttls` o `ssl`, y las credenciales `SMTP_USER` y `SMTP_PASSWORD` si el relay las exige. Ejecuta el worker junto con la API:
+Configura por entorno `APP_KEY` y `JWT_SECRET`, además de un `OTP_SECRET` aleatorio diferente. Genera `MAIL_ENCRYPTION_KEY` y `TOTP_ENCRYPTION_KEY` como claves Fernet independientes. Completa `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` y `SMTP_SECURITY` en el archivo privado del entorno. Usa el puerto que indique el proveedor. Normalmente es `587` para `starttls` o `465` para `ssl`. Cuando el relay requiera autenticación, establece `SMTP_USER` y `SMTP_PASSWORD`. Ejecuta el worker junto con la API:
 
 ```bash
 alembic upgrade head
@@ -75,7 +75,7 @@ Respalda la clave Fernet de TOTP con acceso restringido. Rotarla requiere recifr
 
 ## Pruebas
 
-La suite usa un PostgreSQL de pruebas y un esquema desechable por caso. Usa una base local dedicada en `TEST_DATABASE_URL`. La entrega SMTP se simula.
+Las pruebas de transportes SMTP levantan un servidor temporal en loopback y validan TLS, autenticación y recepción del mensaje. Se ejecutan con `python -m pytest tests/unit/test_smtp.py`. Las pruebas de integración de los flujos de autenticación usan un PostgreSQL de pruebas, un esquema desechable por caso y un transporte de correo simulado. Usa una base local dedicada en `TEST_DATABASE_URL`.
 
 ```bash
 TEST_DATABASE_URL='postgresql://localhost/inspeccion_auth_test' python -m pytest
