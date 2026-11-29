@@ -96,10 +96,13 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | --- | --- |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Conexión a PostgreSQL. FastAPI y Alembic construyen la conexión a partir de estos campos. |
 | `DB_SSLMODE` | TLS de PostgreSQL. Desarrollo local usa `disable`. QA y producción parten de `verify-full` y requieren un certificado de servidor válido para su hostname. |
+| `DB_CHANNEL_BINDING` | Vincula la autenticación de PostgreSQL con TLS. Configura `require` cuando la cadena de conexión de Neon indique `channel_binding=require`. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
 | `APP_KEY`, `JWT_SECRET` | Claves reservadas para identificar aplicaciones autorizadas y firmar tokens cuando se implemente la autenticación. Usar valores independientes en cada entorno. |
 
 Las variables comentadas en `.env.example` documentan los valores previstos para sesiones, orígenes permitidos, Redis, mapas, almacenamiento, push y pagos.
+
+Para usar Neon al ejecutar la API en la máquina local, guarda los campos `DB_*` en `.env.dev` según la cadena de conexión del panel. FastAPI y Alembic usan Psycopg en modo asíncrono. Docker Compose sigue leyendo la configuración local de `.env`.
 
 ## Rutas de arranque
 

@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     db_user: str = Field(min_length=1)
     db_password: SecretStr = Field(min_length=1)
     db_sslmode: Literal["disable", "require", "verify-ca", "verify-full"] = "verify-full"
+    db_channel_binding: Literal["disable", "prefer", "require"] = "prefer"
     db_pool_size: int = Field(default=4, ge=1)
     db_max_overflow: int = Field(default=2, ge=0)
     db_pool_timeout: int = Field(default=5, ge=1)
@@ -31,13 +32,13 @@ class Settings(BaseSettings):
     @property
     def database_url(self) -> URL:
         return URL.create(
-            "postgresql+asyncpg",
+            "postgresql+psycopg",
             username=self.db_user,
             password=self.db_password.get_secret_value(),
             host=self.db_host,
             port=self.db_port,
             database=self.db_name,
-            query={"ssl": self.db_sslmode},
+            query={"sslmode": self.db_sslmode, "channel_binding": self.db_channel_binding},
         )
 
 

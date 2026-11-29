@@ -14,5 +14,5 @@ def get_engine() -> AsyncEngine:
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,
-        connect_args={"timeout": 3, "command_timeout": 3},
+        connect_args={"connect_timeout": 3},
     )
