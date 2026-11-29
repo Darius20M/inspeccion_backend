@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from logging import getLogger
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 
 from app.api.health import router as health_router
@@ -24,6 +26,19 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Inspección Vehicular API", version="0.1.0", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(api_router)
+
+
+@app.exception_handler(SQLAlchemyError)
+async def database_error(_: Request, error: SQLAlchemyError) -> JSONResponse:
+    # Driver diagnostics can include column values even when bind parameters
+    # are hidden by the engine.
+    getLogger(__name__).error("Database operation failed (%s)", type(error).__name__)
+    unavailable = isinstance(error, OperationalError)
+    return JSONResponse(
+        status_code=503 if unavailable else 500,
+        content={"code": "DATABASE_UNAVAILABLE" if unavailable else "DATABASE_ERROR"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.exception_handler(HTTPException)

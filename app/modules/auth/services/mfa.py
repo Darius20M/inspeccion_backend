@@ -13,19 +13,18 @@ from app.core.exceptions import AuthRejected
 from app.core.security import check_password, cipher, digest, now
 from app.modules.auth.models.authentication import AuthChallenge, RecoveryCode
 from app.modules.auth.repositories.authentication import (
-    audit, clear_limit, close_challenges, limit, locked_user, revoke,
+    audit, clear_limit, close_challenges, is_platform_admin, limit, locked_user, revoke,
 )
 from app.modules.auth.schemas.authentication import Factor, Setup
-from app.modules.auth.services.authentication import Principal, confirm_current_session, create_session, request_ip
+from app.modules.auth.services.authentication import Principal, confirm_current_session, create_session
 from app.modules.auth.services.otp import (
     consume, failed_proof, matches_email_code, named_challenge, new_challenge, security_notice, send_code,
 )
-from app.modules.users.models.user import User, UserRole
+from app.modules.users.models.user import User
 
 
-async def proof_limits(db: AsyncSession, user: User, ip: str) -> None:
+async def proof_limits(db: AsyncSession, user: User) -> None:
     settings = get_settings()
-    await limit(db, "mfa_proof_ip", ip, settings.otp_ip_limit, 900)
     await limit(db, "mfa_proof_user", str(user.id), settings.otp_max_attempts, 900)
 
 
@@ -72,7 +71,7 @@ async def verify_login_mfa(
     user, challenge = await login_context(db, token)
     if challenge.client == "mobile" and request.headers.get("origin"):
         raise HTTPException(403, detail={"code": "INVALID_CLIENT"})
-    await proof_limits(db, user, request_ip(request))
+    await proof_limits(db, user)
     await prove_current(db, user, challenge, proof)
     consume(challenge)
     return await create_session(db, user, challenge.client, request, response, mfa_verified=True)
@@ -96,19 +95,21 @@ async def new_setup_target(
     return result
 
 
+async def check_platform_factor(db: AsyncSession, user: User, action: str, method: str | None) -> None:
+    if action == "disable" or (action == "set_method" and method != "totp"):
+        if await is_platform_admin(db, user.id):
+            raise HTTPException(403, detail={"code": "PLATFORM_TOTP_REQUIRED"})
+
+
 async def start_setup(db: AsyncSession, identity: Principal, data: Setup, ip: str) -> dict:
     user = await confirm_current_session(db, identity)
     settings = get_settings()
-    await limit(db, "mfa_setup_ip", ip, settings.otp_ip_limit, 3600)
     await limit(db, "mfa_setup_user", str(user.id), settings.otp_email_limit, 3600)
     if not await check_password(data.current_password, user.password_hash):
         raise AuthRejected(401, "INVALID_CREDENTIALS")
     if not user.mfa_method and data.action != "set_method":
         raise HTTPException(409, detail={"code": "MFA_NOT_ENABLED"})
-    if data.action == "disable":
-        role = await db.get(UserRole, (user.id, "PLATFORM_ADMIN"))
-        if role and role.status == "active":
-            raise HTTPException(403, detail={"code": "PLATFORM_MFA_REQUIRED"})
+    await check_platform_factor(db, user, data.action, data.method)
     await close_challenges(db, user.id, "mfa_current", "mfa_new")
     if user.mfa_method is None:
         return await new_setup_target(db, user, identity.session.id, data.method, settings.mfa_setup_seconds, ip)
@@ -161,7 +162,8 @@ async def authorize_setup(
     db: AsyncSession, identity: Principal, token: str, proof: Factor, ip: str,
 ) -> dict:
     user, challenge = await setup_context(db, identity, token, "mfa_current")
-    await proof_limits(db, user, ip)
+    await check_platform_factor(db, user, challenge.action, challenge.target_method)
+    await proof_limits(db, user)
     await prove_current(db, user, challenge, proof)
     if challenge.action != "set_method":
         return await finalize_setup(db, user, challenge, challenge.action)
@@ -171,10 +173,11 @@ async def authorize_setup(
 
 
 async def confirm_setup(
-    db: AsyncSession, identity: Principal, token: str, code: str, ip: str,
+    db: AsyncSession, identity: Principal, token: str, code: str,
 ) -> dict:
     user, challenge = await setup_context(db, identity, token, "mfa_new")
-    await proof_limits(db, user, ip)
+    await check_platform_factor(db, user, "set_method", challenge.method)
+    await proof_limits(db, user)
     step = None
     if challenge.method == "totp":
         step = verify_totp(challenge.pending_totp, code)

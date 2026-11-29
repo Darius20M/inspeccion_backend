@@ -4,11 +4,14 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import dependencies
 from app.api.dependencies import Database
 from app.core.config import get_settings
 from app.core.security import secret
-from app.modules.auth.services.authentication import Principal, principal, unauthorized
+from app.modules.auth.repositories.authentication import is_platform_admin, limit
+from app.modules.auth.services.authentication import Principal, principal, request_ip, unauthorized
 from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyMembership
@@ -16,6 +19,11 @@ from app.modules.users.models.user import UserRole
 
 app_key_header = APIKeyHeader(name="app-key", auto_error=False)
 bearer = HTTPBearer(auto_error=False)
+
+OTP_REQUESTS = {"email_request", "reset_request"}
+OTP_PROOFS = {"email_confirm", "reset_confirm"}
+MFA_PROOFS = {"verify_mfa", "recover_mfa", "authorize_mfa", "confirm_mfa"}
+MFA_SETUP = {"setup_mfa", "resend_setup", "resend_mfa", "cancel_setup"}
 
 
 async def require_app_key(request: Request, response: Response, supplied: Annotated[str | None, Depends(app_key_header)]) -> None:
@@ -25,6 +33,37 @@ async def require_app_key(request: Request, response: Response, supplied: Annota
     origin = request.headers.get("origin")
     if origin and origin not in get_settings().auth_allowed_origins:
         raise HTTPException(403, detail={"code": "ORIGIN_NOT_ALLOWED"})
+
+
+async def auth_ip_budget(
+    request: Request, _: Annotated[None, Depends(require_app_key)],
+) -> None:
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    settings = get_settings()
+    name = request.scope["route"].name
+    scope, quota, window = "auth_write_ip", settings.auth_write_ip_limit, 900
+    if name == "login":
+        scope, quota, window = "login_ip", settings.login_ip_limit, settings.login_window_seconds
+    elif name == "registration":
+        scope, quota, window = "register_ip", settings.otp_ip_limit, 3600
+    elif name in OTP_REQUESTS:
+        scope, quota, window = "otp_request_ip", settings.otp_ip_limit, 3600
+    elif name in OTP_PROOFS:
+        scope, quota = "otp_proof_ip", settings.otp_ip_limit
+    elif name in MFA_PROOFS:
+        scope, quota = "mfa_proof_ip", settings.otp_ip_limit
+    elif name in MFA_SETUP:
+        scope, quota, window = "mfa_setup_ip", settings.otp_ip_limit, 3600
+    elif name == "refresh":
+        scope, quota = "refresh_ip", settings.refresh_ip_limit
+    elif name == "password_change":
+        scope, quota = "password_change_ip", settings.login_ip_limit
+
+    # Use a short transaction so a later invalid credential, token or payload
+    # consumes its budget without holding the IP counter during hashing.
+    async with AsyncSession(dependencies.get_engine()) as db, db.begin():
+        await limit(db, scope, request_ip(request), quota, window)
 
 
 async def authenticate_bearer(
@@ -39,11 +78,10 @@ CurrentUser = Annotated[Principal, Depends(authenticate_bearer)]
 
 
 async def require_platform_admin(db: Database, identity: CurrentUser) -> Principal:
-    role = await db.get(UserRole, (identity.user.id, "PLATFORM_ADMIN"))
-    if not role or role.status != "active":
+    if not await is_platform_admin(db, identity.user.id):
         raise HTTPException(403, detail={"code": "PLATFORM_ADMIN_REQUIRED"})
-    if identity.session.client != "web" or not identity.session.mfa_verified or not identity.user.mfa_method:
-        raise HTTPException(403, detail={"code": "PLATFORM_MFA_REQUIRED"})
+    if identity.session.client != "web" or not identity.session.mfa_verified or identity.user.mfa_method != "totp":
+        raise HTTPException(403, detail={"code": "PLATFORM_TOTP_REQUIRED"})
     return identity
 
 

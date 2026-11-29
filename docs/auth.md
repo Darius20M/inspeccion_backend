@@ -25,7 +25,7 @@ El rol de plataforma se crea mediante un comando administrativo. Los roles opcio
 3. Envía el JWT en el encabezado Bearer. El JWT dura hasta 15 minutos por defecto y la sesión hasta 7 días. Cada sesión mantiene el hash del JWT vigente y se comprueba en cada operación autenticada.
 4. Renueva con `POST /auth/refresh`. La rotación consume el refresh anterior y reemplaza el JWT de esa sesión en una transacción. El cliente debe serializar las renovaciones. Reutilizar un refresh consumido revoca esa sesión.
 
-Para web, el refresh viaja en una cookie HttpOnly y la respuesta contiene `csrf_token`. Envía las cookies y `x-csrf-token` al renovar. Las cookies usan SameSite Strict y son Secure en QA y producción. El portal puede publicar la API en su mismo origen mediante un proxy. Si envía `Origin`, debe figurar en `AUTH_ALLOWED_ORIGINS`. El acceso nativo usa un refresh en JSON que se guarda en SecureStore y se envía como `refresh_token` al renovar.
+Para web, el refresh viaja en una cookie HttpOnly y la respuesta contiene `csrf_token`. Envía las cookies y `x-csrf-token` al renovar. Las cookies usan `Secure`, `SameSite=Strict` y la ruta `/api/v1/auth` en todos los entornos. Usa HTTPS al probar el portal y al desplegarlo. Si envía `Origin`, debe figurar en `AUTH_ALLOWED_ORIGINS`. El acceso nativo usa un refresh en JSON que se guarda en SecureStore y se envía como `refresh_token` al renovar.
 
 | Ruta | Operación |
 | --- | --- |
@@ -36,12 +36,25 @@ Para web, el refresh viaja en una cookie HttpOnly y la respuesta contiene `csrf_
 
 Las respuestas de autenticación incluyen `Cache-Control: no-store`. Un error esperado devuelve un `code` estable. Las validaciones de entrada omiten los valores recibidos y los límites responden `429` con `Retry-After`.
 
+### Límites de intentos
+
+| Flujo | Límites predeterminados |
+| --- | --- |
+| Login | 30 solicitudes por IP en 15 minutos. Desde el quinto fallo de contraseña por cuenta, espera progresiva de 2 a 60 segundos dentro de esa ventana. Los intentos durante la espera conservan el mismo plazo. |
+| Registro y solicitudes de OTP | 30 solicitudes por IP por hora en cada grupo. Los reenvíos de verificación y recuperación comparten cuota por correo. La entrega aplica su propia cuota y espera entre envíos. |
+| Confirmación de OTP y pruebas MFA | 30 solicitudes por IP en 15 minutos por grupo. Se conservan los límites por cuenta y por código o desafío. Los desafíos desconocidos consumen presupuesto de IP. |
+| Configuración y reenvío MFA | 30 solicitudes por IP por hora para iniciar, reenviar o cancelar. Hay límites adicionales por usuario y de entrega. |
+| Renovación | 120 solicitudes por IP y 60 renovaciones por sesión en 15 minutos. La detección de reutilización se mantiene. |
+| Cambio de contraseña y otras operaciones de cuenta | 30 intentos de cambio por IP y 5 por cuenta en 15 minutos. Las demás escrituras comparten 60 solicitudes por IP en 15 minutos. |
+
+Cuando hay un proxy inverso, configura `FORWARDED_ALLOW_IPS` con las IP o redes de los proxies que controlas. La API usa la IP de cliente resuelta por Uvicorn. Conserva el acceso al backend restringido al proxy en el despliegue.
+
 ## Segundo factor y recuperación
 
 - **Login.** Envía `challenge_token` y `code` a `POST /auth/mfa/verify`. Para MFA por correo puedes reenviar con `POST /auth/mfa/resend`. Si se perdió el autenticador o el acceso al correo, envía `challenge_token` y `recovery_code` a `POST /auth/mfa/recover`.
 - **Configurar.** Con Bearer vigente, envía `current_password`, `action: set_method` y `method: email` o `totp` a `POST /auth/mfa/setup`. Si hay un método activo, prueba ese método o un código de recuperación en `/auth/mfa/setup/authorize` antes de recibir el paso del método nuevo.
 - **Confirmar.** Envía `setup_token` y `code` a `/auth/mfa/setup/confirm`. Para TOTP, la respuesta anterior trae `provisioning_uri`. Genera el QR en el dispositivo y valida el código del autenticador. El backend emite diez códigos de recuperación visibles una vez y revoca las sesiones.
-- **Cancelar, reenviar, regenerar o desactivar.** `/auth/mfa/setup/cancel` y `/auth/mfa/setup/resend` reciben `setup_token`. Para regenerar o desactivar usa `action: recovery` o `action: disable` y prueba el método actual en `/auth/mfa/setup/authorize`. Los administradores de plataforma deben conservar MFA.
+- **Cancelar, reenviar, regenerar o desactivar.** `/auth/mfa/setup/cancel` y `/auth/mfa/setup/resend` reciben `setup_token`. Para regenerar o desactivar usa `action: recovery` o `action: disable` y prueba el método actual en `/auth/mfa/setup/authorize`. Los administradores de plataforma deben conservar el autenticador TOTP.
 
 Los OTP duran 10 minutos, los desafíos de login 5 minutos y las configuraciones MFA 10 minutos por defecto. El reenvío de un desafío mantiene su vencimiento. Un OTP se consume una vez. Los códigos TOTP se validan con una ventana de 30 segundos y tolerancia de un paso adyacente. PostgreSQL conserva el último paso aceptado para bloquear su reutilización. Los retos, reenvíos y pruebas de código tienen límites persistentes.
 
@@ -50,7 +63,7 @@ Los OTP duran 10 minutos, los desafíos de login 5 minutos y las configuraciones
 - El titular y los miembros activos consultan su empresa con `GET /companies/{id}`. Para invitar, la empresa debe estar aprobada. El `OWNER` puede invitar un `ADMIN` o un `EVALUATOR`. El `ADMIN` puede invitar evaluadores.
 - `POST /companies/{id}/invitations` recibe `email` y `role`. El token llega al correo del destinatario, dura dos días y se consume mediante `POST /companies/invitations/accept` con `invitation_token`, tras autenticarse con ese mismo correo.
 - `PATCH /companies/{id}/members/{user_id}` recibe `active`. La suspensión se aplica a esa empresa. Un evaluador invitado sin perfil recibe un perfil pendiente, y el rol independiente se solicita por separado.
-- Las revisiones se ejecutan en `PATCH /admin/evaluators/{user_id}/status` y `PATCH /admin/companies/{company_id}/status` con `status: approved`, `rejected` o `suspended`. `PATCH /admin/users/{id}/status` recibe `active`; suspender una cuenta revoca sus sesiones. Las rutas administrativas requieren sesión web, rol `PLATFORM_ADMIN` y segundo factor ya comprobado.
+- Las revisiones se ejecutan en `PATCH /admin/evaluators/{user_id}/status` y `PATCH /admin/companies/{company_id}/status` con `status: approved`, `rejected` o `suspended`. `PATCH /admin/users/{id}/status` recibe `active`. Suspender una cuenta revoca sus sesiones. Las rutas administrativas requieren sesión web, rol `PLATFORM_ADMIN` y TOTP enrolado. El inicio de sesión requiere un código del autenticador o un código de recuperación de un solo uso.
 
 Tras configurar el correo y aplicar las migraciones, crea el primer administrador mediante:
 
@@ -58,7 +71,7 @@ Tras configurar el correo y aplicar las migraciones, crea el primer administrado
 python -m app.commands.bootstrap_admin --email admin@tu-dominio.com --name "Administración"
 ```
 
-El comando solicita la contraseña sin mostrarla, encola la verificación y protege contra un segundo bootstrap. El administrador verifica el correo, entra al portal web para activar MFA y vuelve a iniciar sesión antes de revisar empresas o evaluadores.
+El comando solicita la contraseña sin mostrarla, encola la verificación y protege contra un segundo bootstrap. El administrador verifica el correo, entra al portal web para activar TOTP y vuelve a iniciar sesión antes de revisar empresas o evaluadores. Si tenía MFA por correo, puede iniciar sesión para cambiarlo por TOTP. La recuperación de contraseña por correo para administradores está habilitada después de enrolar TOTP.
 
 ## Configuración y entrega de correo
 
@@ -81,4 +94,4 @@ Las pruebas de transportes SMTP levantan un servidor temporal en loopback y vali
 TEST_DATABASE_URL='postgresql://localhost/inspeccion_auth_test' python -m pytest
 ```
 
-Las pruebas incluyen consumo concurrente de OTP, expiración y límites, rotación y reutilización de refresh, CSRF, revocación por cambio de contraseña, autenticador TOTP, recuperación, cambio de factor, reintento de correo y permisos entre empresas.
+Las pruebas incluyen consumo concurrente de OTP, espera progresiva de login, límites con credenciales desconocidas, rotación y reutilización de refresh, atributos de cookies, CSRF, revocación por cambio de contraseña, TOTP obligatorio en administración, recuperación, reintento de correo, permisos entre empresas y ocultación de parámetros SQL en errores.

@@ -4,12 +4,12 @@ from fastapi import APIRouter, Depends
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
-from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, require_app_key
+from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
 from app.modules.companies.schemas.company import AcceptInvitation, AccountStatus, InvitationInput, MembershipStatus, Review
 from app.modules.companies.services import company
 
-router = APIRouter(prefix="/companies", tags=["companies"], dependencies=[Depends(require_app_key)])
-admin = APIRouter(prefix="/admin", tags=["administration"], dependencies=[Depends(require_app_key)])
+router = APIRouter(prefix="/companies", tags=["companies"], dependencies=[Depends(auth_ip_budget)])
+admin = APIRouter(prefix="/admin", tags=["administration"], dependencies=[Depends(auth_ip_budget)])
 
 
 @router.get("/{company_id}")

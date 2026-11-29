@@ -6,7 +6,7 @@ from sqlalchemy import select
 from app.api.dependencies import Database
 from app.core.security import now
 from app.modules.auth.models.authentication import AuthSession
-from app.modules.auth.repositories.authentication import audit, close_challenges, revoke
+from app.modules.auth.repositories.authentication import audit, close_challenges, is_platform_admin, revoke
 from app.modules.auth.schemas.authentication import (
     ChangePassword, ChallengeProof, ChallengeToken, EmailInput, Factor, Login, MfaChallenge,
     MfaSetupComplete, MfaSetupProgress, Profile, RecoveryProof, Refresh, Register, ResetPassword,
@@ -17,11 +17,11 @@ from app.modules.auth.services.authentication import (
     authenticate, change_password, confirm_current_session, create_session, delete_cookies,
     evaluator_application, login_challenge, refresh_session, register, request_ip,
 )
-from app.modules.auth.services.authorization import CurrentUser, profile, require_app_key
+from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget, profile
 from app.modules.users.models.user import UserRole
 
-auth = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(require_app_key)])
-me = APIRouter(prefix="/me", tags=["identity"], dependencies=[Depends(require_app_key)])
+auth = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(auth_ip_budget)])
+me = APIRouter(prefix="/me", tags=["identity"], dependencies=[Depends(auth_ip_budget)])
 
 
 @auth.post("/register", status_code=202)
@@ -38,9 +38,9 @@ async def email_request(data: EmailInput, request: Request, db: Database):
 
 
 @auth.post("/email-verification/confirm")
-async def email_confirm(data: VerifyEmail, request: Request, db: Database):
+async def email_confirm(data: VerifyEmail, db: Database):
     await otp.confirm_account_code(
-        db, str(data.email).casefold(), "verify_email", data.code, request_ip(request), password=data.password,
+        db, str(data.email).casefold(), "verify_email", data.code, password=data.password,
     )
     return {"next_action": "login"}
 
@@ -53,9 +53,9 @@ async def reset_request(data: EmailInput, request: Request, db: Database):
 
 
 @auth.post("/password-reset/confirm")
-async def reset_confirm(data: ResetPassword, request: Request, db: Database):
+async def reset_confirm(data: ResetPassword, db: Database):
     await otp.confirm_account_code(
-        db, str(data.email).casefold(), "reset_password", data.code, request_ip(request),
+        db, str(data.email).casefold(), "reset_password", data.code,
         password=data.password1,
     )
     return {"next_action": "login"}
@@ -65,11 +65,9 @@ async def reset_confirm(data: ResetPassword, request: Request, db: Database):
 async def login(data: Login, request: Request, response: Response, db: Database):
     if data.client == "mobile" and request.headers.get("origin"):
         raise HTTPException(403, detail={"code": "INVALID_CLIENT"})
-    user = await authenticate(db, str(data.email).casefold(), data.password, request_ip(request))
-    if data.client == "mobile":
-        admin = await db.get(UserRole, (user.id, "PLATFORM_ADMIN"))
-        if admin and admin.status == "active":
-            raise HTTPException(403, detail={"code": "PLATFORM_WEB_REQUIRED"})
+    user = await authenticate(db, str(data.email).casefold(), data.password)
+    if data.client == "mobile" and await is_platform_admin(db, user.id):
+        raise HTTPException(403, detail={"code": "PLATFORM_WEB_REQUIRED"})
     if user.mfa_method:
         return await login_challenge(db, user, data.client, request_ip(request))
     return await create_session(db, user, data.client, request, response, mfa_verified=False)
@@ -152,9 +150,9 @@ async def revoke_one(session_id: UUID, response: Response, db: Database, identit
 
 
 @auth.post("/change-password")
-async def password_change(data: ChangePassword, request: Request, response: Response, db: Database,
+async def password_change(data: ChangePassword, response: Response, db: Database,
                           identity: CurrentUser):
-    await change_password(db, identity, data.current_password, data.password1, request_ip(request))
+    await change_password(db, identity, data.current_password, data.password1)
     delete_cookies(response)
     return {"next_action": "login"}
 
@@ -195,8 +193,8 @@ async def authorize_mfa(data: SetupAuthorization, request: Request, response: Re
 
 
 @auth.post("/mfa/setup/confirm", response_model=MfaSetupComplete, response_model_exclude_none=True)
-async def confirm_mfa(data: SetupProof, request: Request, response: Response, db: Database, identity: CurrentUser):
-    result = await mfa.confirm_setup(db, identity, data.setup_token, data.code, request_ip(request))
+async def confirm_mfa(data: SetupProof, response: Response, db: Database, identity: CurrentUser):
+    result = await mfa.confirm_setup(db, identity, data.setup_token, data.code)
     delete_cookies(response)
     return result
 

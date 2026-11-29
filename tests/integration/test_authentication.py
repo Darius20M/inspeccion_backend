@@ -20,6 +20,7 @@ from app.core.security import now
 from app.db.base import Base
 from app.main import app
 from app.modules.auth.models.authentication import AuthChallenge, EmailOutbox
+from app.modules.auth.repositories import authentication as auth_repository
 from app.modules.auth.services import mfa
 from app.modules.users.models.user import User
 from app.workers import email_tasks
@@ -45,7 +46,7 @@ def runtime(monkeypatch):
         "TOTP_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "MAIL_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "robot@example.com",
-        "AUTH_ALLOWED_ORIGINS": '["http://testserver"]',
+        "AUTH_ALLOWED_ORIGINS": '["https://testserver"]',
     }.items():
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()
@@ -67,7 +68,7 @@ def runtime(monkeypatch):
         run(drain)
         return mail
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="https://testserver") as client:
         client.headers["app-key"] = APP_KEY
         client.headers["user-agent"] = "integration-suite"
         yield client, run, messages
@@ -156,8 +157,10 @@ def test_registration_otp_and_roles(runtime):
     assert PASSWORD not in rejected.text
 
 
-def test_refresh_rotation_and_reuse(runtime):
+def test_refresh_rotation_and_reuse(runtime, monkeypatch):
     client, _, messages = runtime
+    monkeypatch.setenv("REFRESH_SESSION_LIMIT", "1")
+    get_settings.cache_clear()
     email = "mobile@example.com"
     verified(client, messages, email)
     tokens = login(client, email)
@@ -167,6 +170,8 @@ def test_refresh_rotation_and_reuse(runtime):
     new = refreshed.json()["access_token"]
     assert call(client, "/me", method="GET", auth=tokens["access_token"]).status_code == 401
     assert call(client, "/me", method="GET", auth=new).status_code == 200
+    limited = call(client, "/auth/refresh", {"refresh_token": refreshed.json()["refresh_token"]})
+    assert limited.status_code == 429 and "retry-after" in limited.headers
     assert call(client, "/auth/refresh", {"refresh_token": tokens["refresh_token"]}).status_code == 401
     assert call(client, "/me", method="GET", auth=new).status_code == 401
     assert call(client, "/me", method="GET", auth=other["access_token"]).status_code == 200
@@ -178,7 +183,12 @@ def test_web_csrf_and_password_reset(runtime):
     client, _, messages = runtime
     email = "web@example.com"
     verified(client, messages, email)
-    tokens = login(client, email, client_type="web")
+    signed_in = call(client, "/auth/login", {"email": email, "password": PASSWORD, "client": "web"})
+    assert signed_in.status_code == 200
+    cookies = signed_in.headers.get_list("set-cookie")
+    refresh_cookie = next(cookie for cookie in cookies if cookie.startswith("inspeccion_refresh_"))
+    assert all(flag in refresh_cookie.lower() for flag in ("httponly", "secure", "samesite=strict", "path=/api/v1/auth"))
+    tokens = signed_in.json()
     assert "refresh_token" not in tokens
     assert call(client, "/auth/refresh").status_code == 403
     refreshed = call(client, "/auth/refresh", extra={"x-csrf-token": tokens["csrf_token"]})
@@ -294,13 +304,15 @@ def test_otp_expiry_resend_and_failure_limit(runtime):
     assert call(client, "/auth/email-verification/confirm", {"email": email, "code": fresh, "password": PASSWORD}).status_code == 429
 
 
-def test_bootstrap_company_invitation_and_role_isolation(runtime):
+def test_bootstrap_company_invitation_and_role_isolation(runtime, monkeypatch):
     client, _, messages = runtime
     admin_email = "platform@example.com"
     asyncio.run(bootstrap_admin.bootstrap(admin_email, "Platform", PASSWORD))
     assert call(client, "/auth/email-verification/confirm", {
         "email": admin_email, "code": otp_for(messages, admin_email), "password": PASSWORD,
     }).status_code == 200
+    assert call(client, "/auth/password-reset/request", {"email": admin_email}).status_code == 202
+    assert all(subject != "Recupera tu contraseña" for _, subject, _ in messages())
     administrator = login(client, admin_email, client_type="web")["access_token"]
     owner_email, outsider_email, staff_email = "firma@example.com", "otra@example.com", "staff@example.com"
     for email in (owner_email, outsider_email):
@@ -313,15 +325,27 @@ def test_bootstrap_company_invitation_and_role_isolation(runtime):
     )]
     company_id = call(client, "/me", method="GET", auth=owner_token).json()["memberships"][0]["company_id"]
     path = f"/admin/companies/{company_id}/status"
-    assert call(client, path, {"status": "approved"}, auth=administrator, method="PATCH").json()["code"] == "PLATFORM_MFA_REQUIRED"
-    setup = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "method": "email"}, auth=administrator).json()
-    assert call(client, "/auth/mfa/setup/confirm", {
-        "setup_token": setup["setup_token"], "code": otp_for(messages, admin_email, "Verifica tu nuevo método"),
-    }, auth=administrator).status_code == 200
+    assert call(client, path, {"status": "approved"}, auth=administrator, method="PATCH").json()["code"] == "PLATFORM_TOTP_REQUIRED"
+    weaker = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "method": "email"}, auth=administrator)
+    assert weaker.status_code == 403
+    setup = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "method": "totp"}, auth=administrator).json()
+    generator = pyotp.parse_uri(setup["provisioning_uri"])
+    current = now()
+    monkeypatch.setattr(mfa, "now", lambda: current)
+    confirmed = call(client, "/auth/mfa/setup/confirm", {
+        "setup_token": setup["setup_token"], "code": generator.at(current),
+    }, auth=administrator)
+    assert confirmed.status_code == 200
+    advanced = current + timedelta(seconds=30)
+    monkeypatch.setattr(mfa, "now", lambda: advanced)
     step = login(client, admin_email, client_type="web")
     administrator = call(client, "/auth/mfa/verify", {
-        "challenge_token": step["challenge_token"], "code": otp_for(messages, admin_email, "Confirma tu inicio de sesión"),
+        "challenge_token": step["challenge_token"], "code": generator.at(advanced),
     }).json()["access_token"]
+    disable = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "action": "disable"}, auth=administrator)
+    assert disable.status_code == 403
+    switch = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "method": "email"}, auth=administrator)
+    assert switch.status_code == 403
     assert call(client, path, {"status": "approved"}, auth=administrator, method="PATCH").status_code == 200
     invite_path = f"/companies/{company_id}/invitations"
     body = {"email": staff_email, "role": "EVALUATOR"}
@@ -380,3 +404,49 @@ def test_smtp_retries_without_exposing_code(runtime, monkeypatch):
         row = await db.scalar(select(EmailOutbox).where(EmailOutbox.recipient == email))
         assert row.encrypted_body is None and row.delivered_at is not None
     run(delivered)
+
+
+def test_login_uses_progressive_cooldowns(runtime, monkeypatch):
+    client, _, messages = runtime
+    email = "backoff@example.com"
+    verified(client, messages, email)
+    monkeypatch.setenv("LOGIN_EMAIL_LIMIT", "2")
+    get_settings.cache_clear()
+    current = now()
+    monkeypatch.setattr(auth_repository, "now", lambda: current)
+
+    incorrect = {"email": email, "password": "incorrect password"}
+    correct = {"email": email, "password": PASSWORD}
+    for _ in range(2):
+        assert call(client, "/auth/login", incorrect).status_code == 401
+    blocked = call(client, "/auth/login", correct)
+    assert blocked.status_code == 429 and blocked.headers["retry-after"] == "2"
+    current += timedelta(seconds=3)
+    assert call(client, "/auth/login", incorrect).status_code == 401
+    blocked = call(client, "/auth/login", correct)
+    assert blocked.status_code == 429 and blocked.headers["retry-after"] == "4"
+    current += timedelta(seconds=5)
+    assert call(client, "/auth/login", correct).status_code == 200
+
+
+def test_attempt_limits_include_unknown_tokens_and_otp_requests(runtime, monkeypatch):
+    client, _, _ = runtime
+    monkeypatch.setenv("REFRESH_IP_LIMIT", "2")
+    monkeypatch.setenv("OTP_IP_LIMIT", "2")
+    get_settings.cache_clear()
+
+    unknown = "x" * 43
+    refresh_payload = {"refresh_token": unknown}
+    for _ in range(2):
+        assert call(client, "/auth/refresh", refresh_payload).status_code == 401
+    assert call(client, "/auth/refresh", refresh_payload).status_code == 429
+
+    challenge = {"challenge_token": unknown, "code": "000001"}
+    assert call(client, "/auth/mfa/verify", challenge).status_code == 401
+    assert call(client, "/auth/2fa/verify", challenge).status_code == 401
+    assert call(client, "/auth/mfa/verify", challenge).status_code == 429
+
+    mailbox = {"email": "unknown@example.com"}
+    assert call(client, "/auth/password-reset/request", mailbox).status_code == 202
+    assert call(client, "/auth/email-verification/resend", mailbox).status_code == 202
+    assert call(client, "/auth/password-reset/resend", mailbox).status_code == 429

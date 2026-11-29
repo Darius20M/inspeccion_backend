@@ -67,6 +67,7 @@ class AuthRateLimit(Base):
     subject_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     count: Mapped[int]
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AuthAuditEvent(Base):

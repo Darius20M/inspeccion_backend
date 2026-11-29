@@ -12,7 +12,9 @@ from app.core.exceptions import AuthRejected
 from app.core.security import check_password, cipher, digest, fingerprint, hash_password, now
 from app.integrations.email.client import validate_delivery_settings
 from app.modules.auth.models.authentication import AuthChallenge, EmailOutbox
-from app.modules.auth.repositories.authentication import audit, clear_limit, close_challenges, limit, revoke, user_by_email
+from app.modules.auth.repositories.authentication import (
+    audit, clear_limit, close_challenges, is_platform_admin, limit, revoke, user_by_email,
+)
 from app.modules.users.models.user import User
 
 EMAIL_SUBJECTS = {
@@ -103,6 +105,15 @@ def failed_proof(challenge: AuthChallenge) -> None:
     raise AuthRejected(401, "INVALID_CODE")
 
 
+async def account_code_allowed(db: AsyncSession, user: User | None, purpose: str) -> bool:
+    if not user or not user.active:
+        return False
+    if purpose == "verify_email":
+        return user.email_verified_at is None
+    # An inbox alone must not grant control of initial administrator enrollment.
+    return user.mfa_method == "totp" or not await is_platform_admin(db, user.id)
+
+
 async def latest(db: AsyncSession, user: User, purpose: str) -> AuthChallenge | None:
     return await db.scalar(select(AuthChallenge).where(
         AuthChallenge.user_id == user.id, AuthChallenge.purpose == purpose,
@@ -113,10 +124,9 @@ async def latest(db: AsyncSession, user: User, purpose: str) -> AuthChallenge | 
 async def request_account_code(db: AsyncSession, email: str, purpose: str, ip: str) -> None:
     validate_delivery_settings()
     settings = get_settings()
-    await limit(db, "otp_request_ip", ip, settings.otp_ip_limit, 3600)
     await limit(db, "otp_request_email", email, settings.otp_email_limit, 3600)
     user = await user_by_email(db, email, lock=True)
-    if not user or not user.active or (purpose == "verify_email" and user.email_verified_at):
+    if not await account_code_allowed(db, user, purpose):
         return
     await send_account_code(db, user, purpose, ip)
 
@@ -132,13 +142,12 @@ async def send_account_code(db: AsyncSession, user: User, purpose: str, ip: str)
 
 
 async def confirm_account_code(
-    db: AsyncSession, email: str, purpose: str, code: str, ip: str, *, password: str,
+    db: AsyncSession, email: str, purpose: str, code: str, *, password: str,
 ) -> None:
     settings = get_settings()
     user = await user_by_email(db, email, lock=True)
-    await limit(db, "otp_proof_ip", ip, settings.otp_ip_limit, 900)
     await limit(db, "otp_proof_user", email, settings.otp_max_attempts, 900)
-    challenge = await latest(db, user, purpose) if user and user.active else None
+    challenge = await latest(db, user, purpose) if await account_code_allowed(db, user, purpose) else None
     if not usable(challenge):
         raise AuthRejected(401, "INVALID_CODE")
     if not matches_email_code(challenge, code):

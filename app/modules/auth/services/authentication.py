@@ -15,7 +15,7 @@ from app.core.security import check_password, digest, hash_password, issue_acces
 from app.integrations.email.client import validate_delivery_settings
 from app.modules.auth.models.authentication import AuthSession, RefreshToken
 from app.modules.auth.repositories.authentication import (
-    audit, clear_limit, close_challenges, limit, locked_user, revoke, user_by_email,
+    audit, close_challenges, limit, locked_user, login_budget, record_login_failure, revoke, user_by_email,
 )
 from app.modules.auth.schemas.authentication import Register
 from app.modules.auth.services.otp import new_challenge, security_notice, send_account_code, send_code
@@ -60,7 +60,6 @@ async def evaluator_application(db: AsyncSession, user: User) -> EvaluatorProfil
 async def register(db: AsyncSession, data: Register, ip: str) -> None:
     validate_delivery_settings()
     email = str(data.email).casefold()
-    await limit(db, "register_ip", ip, get_settings().otp_ip_limit, 3600)
     password = await hash_password(data.password1)
     stmt = insert(User).values(full_name=data.full_name, email=email, password_hash=password)
     user_id = await db.scalar(stmt.on_conflict_do_nothing(index_elements=[User.email]).returning(User.id))
@@ -80,15 +79,14 @@ async def register(db: AsyncSession, data: Register, ip: str) -> None:
     await send_account_code(db, user, "verify_email", ip)
 
 
-async def authenticate(db: AsyncSession, email: str, password: str, ip: str) -> User:
-    settings = get_settings()
-    await limit(db, "login_ip", ip, settings.login_ip_limit, settings.login_window_seconds)
-    await limit(db, "login_email", email, settings.login_email_limit, settings.login_window_seconds)
+async def authenticate(db: AsyncSession, email: str, password: str) -> User:
+    budget = await login_budget(db, email)
     user = await user_by_email(db, email, lock=True)
     if not await check_password(password, user.password_hash if user else None) or not user.active:
+        record_login_failure(budget)
         audit(db, "login_rejected", user.id if user else None)
         raise AuthRejected(401, "INVALID_CREDENTIALS")
-    await clear_limit(db, "login_email", email)
+    await db.delete(budget)
     if user.email_verified_at is None:
         raise AuthRejected(403, "EMAIL_NOT_VERIFIED")
     return user
@@ -118,7 +116,7 @@ def cookie_names() -> tuple[str, str]:
 
 def delete_cookies(response: Response) -> None:
     for name in cookie_names():
-        response.delete_cookie(name, path=COOKIE_PATH, secure=get_settings().app_env != "dev",
+        response.delete_cookie(name, path=COOKIE_PATH, secure=True,
                                httponly=name == cookie_names()[0], samesite="strict")
 
 
@@ -136,8 +134,7 @@ def mint_tokens(db: AsyncSession, session: AuthSession, response: Response) -> d
     else:
         max_age = int((session.expires_at - now()).total_seconds())
         refresh_cookie, csrf_cookie = cookie_names()
-        cookie_options = {"max_age": max_age, "path": COOKIE_PATH, "samesite": "strict",
-                          "secure": get_settings().app_env != "dev"}
+        cookie_options = {"max_age": max_age, "path": COOKIE_PATH, "samesite": "strict", "secure": True}
         response.set_cookie(refresh_cookie, refresh, httponly=True, **cookie_options)
         response.set_cookie(csrf_cookie, csrf, httponly=False, **cookie_options)
         tokens["csrf_token"] = csrf
@@ -215,14 +212,14 @@ async def refresh_session(
         raise AuthRejected(401, "INVALID_SESSION")
     if session.expires_at - now() < timedelta(seconds=1):
         raise unauthorized()
+    await limit(db, "refresh_session", str(session.id), get_settings().refresh_session_limit, 900)
     record.consumed_at = now()
     return mint_tokens(db, session, response)
 
 
-async def change_password(db: AsyncSession, identity: Principal, current: str, new: str, ip: str) -> None:
+async def change_password(db: AsyncSession, identity: Principal, current: str, new: str) -> None:
     user = await confirm_current_session(db, identity)
     settings = get_settings()
-    await limit(db, "password_change_ip", ip, settings.login_ip_limit, 900)
     await limit(db, "password_change_user", str(user.id), settings.login_email_limit, 900)
     if not await check_password(current, user.password_hash):
         raise AuthRejected(401, "INVALID_CREDENTIALS")
