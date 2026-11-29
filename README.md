@@ -1,0 +1,124 @@
+# Backend de inspección vehicular
+
+API para un marketplace de inspecciones vehiculares. El cliente puede contratar a una empresa o recibir propuestas de evaluadores independientes. La reserva confirmada vincula el proveedor comercial, el evaluador asignado, el horario y el precio acordado.
+
+**Estado actual.** FastAPI arranca con documentación OpenAPI, rutas de salud y un router preparado para `/api/v1`. PostgreSQL y Alembic tienen configuración inicial. Los módulos de dominio, integraciones y workers son archivos base vacíos. [Arquitectura vigente v1.2](docs/Arquitectura_Marketplace_Vehicular_v1.2.md) · [Documento original v1.1 en Word](docs/Arquitectura_Marketplace_Vehicular_v1.1.docx)
+
+## Alcance del MVP
+
+- Identidad, perfiles y verificación. Empresas con membresías y permisos por organización.
+- Catálogo y tarifas por proveedor, servicio y tipo de vehículo, con recargo de desplazamiento y estimado zonal.
+- Solicitudes independientes con hasta cinco propuestas activas. Cada descarte o vencimiento libera un cupo. La elección de una propuesta inicia un bloqueo temporal de agenda.
+- Empresas con asignación manual a miembros autorizados y una agenda global compartida por ambos canales.
+- Inspección con checklist, evidencias privadas e informe. Cobro, conciliación y liquidación por etapas según la integración del mercado piloto.
+
+## Organización
+
+El repositorio sigue la distribución de e-CF. Los módulos de negocio se agrupan por funcionalidad y cada módulo distribuye su código en cinco paquetes.
+
+```text
+inspeccion_backend/
+├── app/
+│   ├── main.py
+│   ├── api/                  # Salud, dependencias y router /api/v1
+│   ├── core/                 # Configuración, seguridad y ámbito de empresa
+│   ├── db/                   # Base declarativa, conexión y salud de PostgreSQL
+│   ├── modules/
+│   │   └── proposals/        # Ejemplo de estructura de un módulo
+│   │       ├── models/
+│   │       ├── schemas/
+│   │       ├── repositories/
+│   │       ├── services/
+│   │       └── routers/
+│   ├── integrations/        # Mapas, pagos, push y almacenamiento
+│   ├── commands/            # Comandos administrativos
+│   └── workers/             # Celery y publicación de eventos
+├── alembic/versions/        # Revisiones de base de datos
+├── tests/
+│   ├── unit/
+│   └── integration/
+├── docs/
+├── infrastructure/docker/
+├── scripts/
+├── .env*.example            # Plantillas de configuración por entorno
+├── alembic.ini
+├── Dockerfile
+├── docker-compose.yml
+└── pyproject.toml
+```
+
+Los `routers` reciben peticiones y aplican autorización. Los `schemas` definen los contratos de entrada y salida. Los `services` coordinan los casos de uso y sus transacciones. Los `repositories` consultan y persisten datos usando los `models` de SQLAlchemy. Los routers se incorporan a `app/api/v1/router.py` cuando estén implementados.
+
+| Área | Módulos |
+| --- | --- |
+| Identidad y organizaciones | `auth`, `users`, `evaluators`, `companies`, `memberships`, `providers` |
+| Oferta y cobertura | `catalog`, `vehicles`, `pricing`, `eligibility`, `markets` |
+| Contratación | `availability`, `calendar`, `requests`, `dispatch`, `proposals`, `bookings` |
+| Ejecución y comunicación | `inspections`, `storage`, `notifications`, `reviews` |
+| Finanzas y auditoría | `payments`, `ledger`, `payouts`, `audit` |
+
+## Ejecutar con Docker
+
+```bash
+test -f .env || cp .env.example .env
+docker compose up --build
+```
+
+La API escucha en el puerto 8000 y PostGIS en el puerto local indicado por `DB_PORT`, ambos accesibles desde la máquina local. Dentro de Compose, la API se comunica con PostgreSQL en `db:5432`. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
+
+```bash
+docker compose --profile workers up -d redis
+```
+
+## Ejecutar la API en local
+
+Requiere Python 3.11 o superior y un servidor PostgreSQL. Puedes levantar únicamente el servicio de base de datos con `docker compose up -d db`.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[test]'
+test -f .env || cp .env.example .env
+uvicorn app.main:app --reload
+```
+
+## Configuración por entorno
+
+| Entorno | Archivos que lee la API | Plantilla |
+| --- | --- | --- |
+| `dev` (predeterminado) | `.env` y opcionalmente `.env.dev`, que puede sobrescribir sus valores | `.env.example` o `.env.dev.example` |
+| `qa` | `.env.qa` | `.env.qa.example` |
+| `prod` | `.env.prod` | `.env.prod.example` |
+
+Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el entorno del proceso. Por ejemplo, `APP_ENV=qa uvicorn app.main:app`. Alembic utiliza la misma selección. Las variables del proceso tienen prioridad sobre el archivo.
+
+| Variables | Uso |
+| --- | --- |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Conexión a PostgreSQL. FastAPI y Alembic construyen la conexión a partir de estos campos. |
+| `DB_SSLMODE` | TLS de PostgreSQL. Desarrollo local usa `disable`. QA y producción parten de `verify-full` y requieren un certificado de servidor válido para su hostname. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
+| `APP_KEY`, `JWT_SECRET` | Claves reservadas para identificar aplicaciones autorizadas y firmar tokens cuando se implemente la autenticación. Usar valores independientes en cada entorno. |
+
+Las variables comentadas en `.env.example` documentan los valores previstos para sesiones, orígenes permitidos, Redis, mapas, almacenamiento, push y pagos.
+
+## Rutas de arranque
+
+| Ruta | Uso |
+| --- | --- |
+| [`/docs`](http://127.0.0.1:8000/docs) | Swagger UI |
+| [`/openapi.json`](http://127.0.0.1:8000/openapi.json) | Contrato OpenAPI |
+| [`/health/live`](http://127.0.0.1:8000/health/live) | Verifica que el proceso responda |
+| [`/health/ready`](http://127.0.0.1:8000/health/ready) | Comprueba conectividad a PostgreSQL y devuelve 503 si falla |
+
+## Migraciones y pruebas
+
+Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La primera revisión se añadirá con los modelos iniciales. Cuando haya revisiones, aplícalas con `alembic upgrade head` en local o `docker compose exec api alembic upgrade head` con Docker.
+
+Las pruebas unitarias irán en `tests/unit/`. Las pruebas con PostgreSQL real, incluidos los casos concurrentes de agenda y propuestas, irán en `tests/integration/`.
+
+## Orden de implementación
+
+1. Identidad, membresías, catálogo, reglas de tarifas y agenda.
+2. Inspección programada con asignación empresarial, evidencias e informe.
+3. Estimado zonal, propuestas independientes y selección con bloqueo temporal.
+4. Pagos, conciliación, liquidaciones y operación del piloto.
