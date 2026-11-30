@@ -12,6 +12,8 @@ from app.modules.pricing.schemas.rate import Modality, QuoteCenter
 Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")]
+Channel = Literal["automatic", "direct"]
+SearchStage = Literal["exact", "nearby_center", "wider_radius", "wider_center", "next_slot", "unavailable"]
 
 
 class Weights(Input):
@@ -91,7 +93,7 @@ class SearchInput(Input):
 
 
 class CheckoutInput(SearchInput):
-    channel: Literal["automatic", "direct"]
+    channel: Channel
     provider_id: UUID | None = None
     center_id: UUID | None = None
     extras: set[Tag] = Field(default_factory=set, max_length=12)
@@ -100,9 +102,13 @@ class CheckoutInput(SearchInput):
     def validate_provider(self):
         if (self.channel == "direct") != (self.provider_id is not None):
             raise ValueError("Direct booking requires a provider")
-        if self.center_id is not None and (self.channel != "direct" or self.modality != "center"):
-            raise ValueError("A selected center is only supported for direct center bookings")
+        if self.center_id is not None and self.modality != "center":
+            raise ValueError("A selected center requires center service")
         return self
+
+
+class GuidedSearchInput(SearchInput):
+    channel: Channel
 
 
 class CustomerPrice(BaseModel):
@@ -148,6 +154,22 @@ class LocationOption(BaseModel):
     center_id: UUID | None
     center: QuoteCenter | None
     distance_meters: int
+
+
+class GuidedSearchOption(LocationOption):
+    reputation_bps: int | None
+    experience_bps: int | None
+    fulfillment_bps: int | None
+    available_evaluators: int
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime
+    price: CustomerPrice
+    quote_input: CheckoutInput
+
+
+class GuidedSearchView(BaseModel):
+    stage: SearchStage
+    options: list[GuidedSearchOption]
 
 
 class CheckoutQuoteView(BaseModel):

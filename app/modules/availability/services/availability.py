@@ -68,14 +68,9 @@ async def update_availability(db: AsyncSession, evaluator_id: UUID, data: Availa
     audit(db, "availability_updated", evaluator_id, data.company_id)
 
 
-def free_evaluator_schedules(
-    provider: Provider, starts_at: datetime, ends_at: datetime, *, capabilities: list[str] | None = None,
-):
-    busy = exists(select(CalendarBlock.id).where(
-        CalendarBlock.evaluator_id == Availability.evaluator_id, *overlapping_blocks(starts_at, ends_at),
-    ))
+def eligible_evaluator_schedules(provider: Provider, *, capabilities: list[str] | None = None):
     query = select(Availability.hours).join(User, User.id == Availability.evaluator_id).where(
-        Availability.company_id == provider.company_id, ~busy,
+        Availability.company_id == provider.company_id,
         User.active.is_(True), User.email_verified_at.is_not(None),
     )
     if provider.company_id:
@@ -95,6 +90,15 @@ def free_evaluator_schedules(
         ).correlate(Availability))
         query = query.where(qualified)
     return query
+
+
+def free_evaluator_schedules(
+    provider: Provider, starts_at: datetime, ends_at: datetime, *, capabilities: list[str] | None = None,
+):
+    busy = exists(select(CalendarBlock.id).where(
+        CalendarBlock.evaluator_id == Availability.evaluator_id, *overlapping_blocks(starts_at, ends_at),
+    ))
+    return eligible_evaluator_schedules(provider, capabilities=capabilities).where(~busy)
 
 
 async def evaluator_is_available(

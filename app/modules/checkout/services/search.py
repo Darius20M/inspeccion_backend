@@ -66,14 +66,16 @@ def service_slot(data: SearchInput, rules: Rules) -> ServiceSlot:
                        destination=data.location if data.modality == "home" else None)
 
 
-async def load_candidates(
-    db: AsyncSession, data: SearchInput, slot: ServiceSlot, rules: Rules, *,
-    automatic: bool, provider_id: UUID | None, center_id: UUID | None,
-) -> list[Match]:
+async def candidate_rows(
+    db: AsyncSession, data: SearchInput, slot: ServiceSlot, provider_id: UUID | None = None,
+    center_id: UUID | None = None,
+):
     near = (data.location.latitude, data.location.longitude)
     query = priced_providers(slot).where(Provider.market_id == data.market_id)
     if provider_id is not None:
         query = query.where(Provider.id == provider_id)
+    if center_id is not None:
+        query = query.where(Provider.id == select(Center.provider_id).where(Center.id == center_id).scalar_subquery())
     if slot.modality == "home":
         lat = HomeCoverage.latitude - near[0]
         lng = HomeCoverage.longitude - near[1]
@@ -87,7 +89,15 @@ async def load_candidates(
         ).correlate(Provider).scalar_subquery()
         query = query.order_by(nearest.asc().nulls_last())
 
-    rows = (await db.execute(query.order_by(Provider.id).limit(MAX_CANDIDATES))).all()
+    return (await db.execute(query.order_by(Provider.id).limit(MAX_CANDIDATES))).all()
+
+
+async def load_candidates(
+    db: AsyncSession, data: SearchInput, slot: ServiceSlot, rules: Rules, *,
+    automatic: bool, provider_id: UUID | None = None, center_id: UUID | None = None,
+) -> list[Match]:
+    near = (data.location.latitude, data.location.longitude)
+    rows = await candidate_rows(db, data, slot, provider_id, center_id)
     if not rows:
         return []
     matching_ids = [row[0].id for row in rows]
@@ -137,7 +147,7 @@ async def load_candidates(
 
 
 async def rank_matches(
-    data: SearchInput, slot: ServiceSlot, rules: Rules, matches: list[Match], *, restrict_radius: bool,
+    slot: ServiceSlot, rules: Rules, matches: list[Match], *, restrict_radius: bool,
 ) -> list[Match]:
     gate = asyncio.Semaphore(MAP_CONCURRENCY)
 
@@ -185,7 +195,7 @@ async def search(
     matches = await load_candidates(db, data, slot, rules, automatic=automatic,
                                     provider_id=provider_id, center_id=center_id)
     await db.commit()
-    ranked = await rank_matches(data, slot, rules, matches, restrict_radius=provider_id is None)
+    ranked = await rank_matches(slot, rules, matches, restrict_radius=provider_id is None)
     return policy, rules, slot, ranked
 
 

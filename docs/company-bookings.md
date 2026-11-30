@@ -2,6 +2,14 @@
 
 El cliente envía una solicitud a partir de una cotización de una empresa. La empresa asigna un evaluador aprobado y el backend confirma la reserva en una transacción. El flujo admite inspecciones a domicilio o en un local de la empresa.
 
+## Equipo de la empresa
+
+Una empresa aprobada puede invitar evaluadores por correo con `POST /companies/{company_id}/invitations` y `role: EVALUATOR`. Pueden hacerlo su `OWNER` o un `ADMIN`. Solo el `OWNER` puede invitar administradores. El destinatario inicia sesión con el correo invitado y acepta mediante `POST /companies/invitations/accept`. La invitación vence a los dos días y se consume una sola vez.
+
+La aceptación crea la membresía. Si el evaluador todavía no tiene perfil profesional, se crea pendiente de aprobación de plataforma. Para aparecer en una asignación debe tener perfil aprobado, membresía activa y disponibilidad para esa empresa. El evaluador configura sus horas con `PUT /me/availability` y el `company_id` correspondiente. La agenda global también tiene en cuenta compromisos de otros canales y empresas. Un gestor autorizado puede suspender o reactivar la membresía con `PATCH /companies/{company_id}/members/{user_id}`.
+
+La bandeja de reservas permite consultar los evaluadores elegibles para cada solicitud. El contrato actual incluye la creación y aceptación de invitaciones y la actualización de membresías individuales. Para una pantalla general de equipo todavía falta un listado administrativo de miembros e invitaciones. Consulta la [guía de autenticación](auth.md#acceso-por-empresa-y-plataforma).
+
 ## Flujo
 
 1. El cliente obtiene una cotización en `POST /quotes` y envía su `quote_id` a `POST /inspection-requests` antes de que venza.
@@ -13,6 +21,8 @@ El cliente envía una solicitud a partir de una cotización de una empresa. La e
 El precio, los impuestos, la modalidad y el local o destino provienen de la cotización. Los cambios posteriores de tarifa no alteran esos importes. Si cambia la dirección del local antes de la asignación, se requiere una nueva cotización para que el cliente confirme el nuevo lugar.
 
 El plazo para enviar la solicitud es el vencimiento de la cotización. Una vez enviada, la empresa puede asignarla hasta la hora prevista de inicio, aunque la cotización ya haya vencido. Una solicitud que llega al inicio sin asignación se muestra como `expired`. La asignación y la cancelación cierran al comenzar la inspección. El flujo actual confirma el horario al asignar y no efectúa cobros.
+
+Con políticas administradas, el cliente confirma el checkout antes de que la solicitud quede en la bandeja de la empresa. En selección directa se usa la misma ruta empresarial de asignación. En despacho automático, un gestor consulta los técnicos elegibles de la oferta y selecciona uno al aceptarla. El procesador simulado captura al entregar la inspección. Consulta la [guía de contratación](checkout.md).
 
 ## API
 

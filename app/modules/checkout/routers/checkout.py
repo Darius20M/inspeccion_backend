@@ -9,10 +9,10 @@ from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, 
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.models.checkout import Checkout
 from app.modules.checkout.schemas.checkout import (
-    Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, ProfileInput,
+    Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
 )
-from app.modules.checkout.services import fulfillment, policy, search
+from app.modules.checkout.services import alternatives, fulfillment, policy, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
@@ -59,6 +59,11 @@ async def find_checkout_options(data: SearchInput, db: Database, identity: Curre
     _, rules, _, matches = await search.search(db, identity.user.id, data)
     return [search.match_view(match, search.price_match(rules, data, match, automatic=False, extras=set()))
             for match in matches]
+
+
+@router.post("/checkout-search", response_model=GuidedSearchView)
+async def find_checkout_alternatives(data: GuidedSearchInput, db: Database, identity: CurrentUser):
+    return await alternatives.guided_search(db, identity.user.id, data)
 
 
 @router.post("/checkout-quotes", status_code=201, response_model=CheckoutQuoteView)

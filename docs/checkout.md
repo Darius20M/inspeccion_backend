@@ -52,6 +52,7 @@ Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace
 
 | Acción | Ruta |
 | --- | --- |
+| Buscar y sugerir alternativas | `POST /checkout-search` |
 | Comparar independientes o empresas | `POST /checkout-options` |
 | Obtener el precio definitivo | `POST /checkout-quotes` |
 | Cotizar a partir de una propuesta activa | `POST /independent-requests/{request_id}/proposals/{proposal_id}/checkout-quote` |
@@ -61,9 +62,26 @@ Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace
 
 Usa `market_id`, `service_type_id`, `vehicle_class_id`, `modality` (`home` o `center`), `location` (latitud y longitud) y `timing` (`now` o `scheduled`). Para `scheduled` envía `starts_at`. En `now` el servidor calcula la primera hora de inicio tras el plazo operativo configurado y la comunica antes de confirmar. A domicilio, `location` es el destino. En local, es la referencia para buscar locales cercanos.
 
-Para cotizar, añade `channel` (`automatic` o `direct`) y los códigos opcionales de `extras`. El canal directo también requiere `provider_id` y permite elegir un `center_id`. Si se reserva una empresa directamente, su gestor recibe la solicitud y asigna un técnico autorizado usando el flujo de [reservas empresariales](company-bookings.md). Los clientes que buscan propuestas todavía pueden comparar hasta cinco propuestas vigentes y pasar la ganadora al checkout. Cuando existe una política administrativa, las rutas antiguas de confirmación devuelven `USE_MANAGED_CHECKOUT` para exigir la autorización.
+Para cotizar, añade `channel` (`automatic` o `direct`) y los códigos opcionales de `extras`. El canal directo requiere `provider_id`. En ambas modalidades de contratación se puede elegir un `center_id` cuando la inspección es en local. Si se reserva una empresa directamente, su gestor recibe la solicitud y asigna un técnico autorizado usando el flujo de [reservas empresariales](company-bookings.md). Los clientes que buscan propuestas todavía pueden comparar hasta cinco propuestas vigentes y pasar la ganadora al checkout. Cuando existe una política administrativa, las rutas antiguas de confirmación devuelven `USE_MANAGED_CHECKOUT` para exigir la autorización.
 
 El cliente paga evaluación, desplazamiento, cargo de servicio, extras elegidos e impuestos aplicables. La comisión se calcula sobre la evaluación y se resta del neto del proveedor. El proveedor recibe el desplazamiento y los extras. La plataforma absorbe el procesamiento simulado. La tarifa automática a domicilio usa la distancia facturable de la política, común a todos los candidatos. La selección directa usa el recorrido del proveedor. En local el desplazamiento facturado es cero. El importe confirmado queda fijo durante asignación y reasignación. Un cambio de importe exige una nueva cotización y una nueva confirmación del cliente.
+
+## Búsqueda y alternativas
+
+`POST /checkout-search` recibe los mismos criterios de `POST /checkout-options` más `channel` (`automatic` o `direct`). Devuelve la primera etapa con resultados y hasta cinco opciones.
+
+| `stage` | Resultado |
+| --- | --- |
+| `exact` | Coincide la modalidad y el horario dentro del primer radio de la política. |
+| `nearby_center` | Para una solicitud a domicilio, muestra locales cercanos con el mismo servicio y categoría. |
+| `wider_radius` | Conserva la modalidad y considera los radios siguientes del mismo mercado. A domicilio, el proveedor debe cubrir la dirección del cliente por carretera. |
+| `wider_center` | Para una solicitud a domicilio, muestra locales de los radios siguientes cuando las opciones anteriores no están disponibles. |
+| `next_slot` | Muestra el primer intervalo encontrado en una cuadrícula de 30 minutos, hasta siete días después y dentro del horizonte de cotización. Prefiere la modalidad solicitada y puede sugerir un local para una búsqueda a domicilio. |
+| `unavailable` | La búsqueda no encontró opciones en ese alcance. |
+
+La respuesta incluye el horario, la distancia, el precio estimado y un objeto `quote_input` por opción. La app debe mostrar cualquier cambio de modalidad u horario y esperar a que el cliente elija. Después puede enviar el objeto a `POST /checkout-quotes`. La selección directa conserva el proveedor elegido. Cualquier opción en local conserva el establecimiento elegido. La asignación automática a domicilio devuelve una sola opción por etapa y el proveedor mostrado es un candidato. El despacho decide la asignación. Para `now`, el servidor vuelve a calcular la hora al cotizar.
+
+La búsqueda conserva el mercado, el servicio y la categoría. Los horarios se comprueban contra la agenda de los evaluadores y, en local, también contra el horario y la capacidad del establecimiento. Consultar alternativas no crea una cotización, no bloquea agenda y no autoriza pagos. La cotización posterior vuelve a validar disponibilidad y precio. El precio mostrado en la búsqueda excluye extras opcionales, que pueden añadirse al cotizar.
 
 ## Asignación automática
 

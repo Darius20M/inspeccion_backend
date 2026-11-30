@@ -12,7 +12,7 @@ API para un marketplace de inspecciones vehiculares. El cliente puede solicitar 
 
 **Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. El cliente puede descargar el PDF tras la entrega. [Guía de inspecciones](docs/inspections.md).
 
-**Contratación y pagos simulados.** Las reglas administrativas generan cotizaciones con precio fijo, rondas de asignación, retenciones, cobro al entregar la inspección, conciliación, reembolso y liquidación simulada. [Guía de contratación y pagos](docs/checkout.md).
+**Contratación y pagos simulados.** Las reglas administrativas generan cotizaciones con precio fijo, rondas de asignación, retenciones, cobro al entregar la inspección, conciliación, reembolso y liquidación simulada. La búsqueda puede sugerir locales, radios más amplios u horarios posteriores para que el cliente elija antes de cotizar. [Guía de contratación y pagos](docs/checkout.md).
 
 ## Alcance del MVP
 

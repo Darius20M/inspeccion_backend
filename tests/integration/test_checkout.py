@@ -8,9 +8,11 @@ from sqlalchemy import select, update
 from app.core.config import get_settings
 from app.core.security import now
 from app.modules.availability.models.availability import Availability
+from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.centers.models.center import Center
-from app.modules.checkout.models.checkout import Checkout, CheckoutOffer
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.checkout.services.fulfillment import run_round
+from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
 from app.modules.pricing.models.rate import ProviderRate
@@ -75,7 +77,7 @@ def inbox(client, actors):
 def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(dispatch_market):
     client, run, actors, slot, reviewers = dispatch_market
     customer = actors["customer"]
-    publish(client, actors, slot, "home")
+    publish(client, actors, slot, "home", round_seconds=120)
     data = {**slot, "modality": "home", "channel": "automatic", "timing": "scheduled",
             "location": LOCATION, "extras": ["scan"]}
     quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
@@ -102,7 +104,9 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = dict(zip(offers, pool.map(accept, offers)))
-    assert sorted(response.status_code for response in responses.values()) == [200, 409]
+    assert sorted(response.status_code for response in responses.values()) == [200, 409], [
+        response.json() for response in responses.values()
+    ]
     winner = next(name for name, response in responses.items() if response.status_code == 200)
     booking = expect(responses[winner])
     assert expect(accept(winner)) == booking
@@ -290,3 +294,100 @@ def test_automatic_company_chooses_only_qualified_technician(company_offer):
     expect(call(client, f"/companies/{company_id}/inspection-requests/{request_id}/cancel", auth=owner))
     status = expect(call(client, f"/checkouts/{quote['id']}", auth=customer, method="GET"))
     assert status["status"] == "unfulfilled" and status["payment"]["status"] == "released"
+
+
+def test_guided_search_prefers_exact_then_center_then_wider_radius(dispatch_market):
+    client, run, actors, slot, _ = dispatch_market
+    customer = actors["customer"]
+    publish(client, actors, slot, "home")
+    publish(client, actors, slot, "center", radii_km=[2, 20, 40])
+    data = {**slot, "modality": "home", "timing": "scheduled", "channel": "direct", "location": LOCATION}
+
+    def browse():
+        return expect(call(client, "/checkout-search", data, auth=customer))
+
+    assert call(client, "/checkout-search", data, auth=actors["owner"]).status_code == 403
+    assert browse()["stage"] == "exact"
+    publish(client, actors, slot, "home", radii_km=[2, 20, 40])
+    alternatives = browse()
+    assert alternatives["stage"] == "nearby_center"
+    assert len(alternatives["options"]) == 5
+    choice = alternatives["options"][0]
+    assert choice["center"] and choice["price"]["travel_minor"] == 0
+    assert choice["quote_input"]["modality"] == "center"
+    assert choice["quote_input"]["location"] == LOCATION
+
+    async def existing_quotes(db):
+        return (await db.scalars(select(CheckoutQuote.id))).all()
+
+    assert run(existing_quotes) == []
+    quote = expect(call(client, "/checkout-quotes", choice["quote_input"], auth=customer), 201)
+    assert quote["location_options"][0]["center_id"] == choice["center_id"]
+
+    automatic = expect(call(client, "/checkout-search", {**data, "channel": "automatic"}, auth=customer))
+    assert automatic["stage"] == "nearby_center"
+    automatic_choice = automatic["options"][0]
+    assert automatic_choice["quote_input"]["provider_id"] is None
+    quote = expect(call(client, "/checkout-quotes", automatic_choice["quote_input"], auth=customer), 201)
+    assert [option["center_id"] for option in quote["location_options"]] == [automatic_choice["center_id"]]
+
+    async def move_centers(db):
+        await db.execute(update(Center).values(latitude=18.69))
+    run(move_centers)
+    wider = browse()
+    assert wider["stage"] == "wider_radius"
+    assert all(option["quote_input"]["location"] == LOCATION and option["quote_input"]["modality"] == "home"
+               for option in wider["options"])
+
+    async def move_home_base(db):
+        await db.execute(update(HomeCoverage).values(latitude=20))
+    run(move_home_base)
+    assert browse()["stage"] == "wider_center"
+
+    async def open_nearby_centers(db):
+        hours = [{"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)]
+        await db.execute(update(Availability).values(hours=hours))
+        await db.execute(update(Center).values(hours=hours, latitude=18.48))
+        await db.execute(update(Market).values(timezone=local_noon_timezone()))
+    run(open_nearby_centers)
+    data.pop("starts_at")
+    data["timing"] = "now"
+    immediate = browse()
+    assert immediate["stage"] == "nearby_center"
+    assert immediate["options"][0]["quote_input"]["timing"] == "now"
+
+
+def test_guided_search_next_slot_respects_calendar_and_keeps_checkout_mode(dispatch_market):
+    client, run, actors, slot, _ = dispatch_market
+    customer = actors["customer"]
+    publish(client, actors, slot, "center")
+    original = datetime.fromisoformat(slot["starts_at"])
+    opens = original + timedelta(hours=2)
+    window = [{"weekday": (opens - timedelta(hours=4)).weekday(), "start_minute": 780, "end_minute": 960}]
+
+    async def constrain_schedule(db):
+        provider = await db.scalar(select(Provider).order_by(Provider.id).limit(1))
+        await db.execute(update(Provider).where(Provider.id != provider.id).values(active=False))
+        await db.execute(update(Availability).values(hours=window))
+        await db.execute(update(Center).values(hours=window))
+        db.add(CalendarBlock(evaluator_id=provider.evaluator_id, starts_at=opens,
+                             ends_at=opens + timedelta(minutes=30), status="confirmed", source="manual"))
+    run(constrain_schedule)
+
+    data = {**slot, "modality": "center", "timing": "scheduled", "channel": "automatic", "location": LOCATION}
+    alternatives = expect(call(client, "/checkout-search", data, auth=customer))
+    assert alternatives["stage"] == "next_slot"
+    [choice] = alternatives["options"]
+    assert datetime.fromisoformat(choice["starts_at"]) == opens + timedelta(minutes=30)
+    assert choice["quote_input"]["timing"] == "scheduled"
+    assert choice["quote_input"]["channel"] == "automatic"
+    assert choice["quote_input"]["provider_id"] is None
+    assert choice["quote_input"]["center_id"] == choice["center_id"]
+    quote = expect(call(client, "/checkout-quotes", choice["quote_input"], auth=customer), 201)
+    assert datetime.fromisoformat(quote["starts_at"]) == opens + timedelta(minutes=30)
+    assert [option["center_id"] for option in quote["location_options"]] == [choice["center_id"]]
+
+    async def close_centers(db):
+        await db.execute(update(Center).values(active=False))
+    run(close_centers)
+    assert expect(call(client, "/checkout-search", data, auth=customer)) == {"stage": "unavailable", "options": []}

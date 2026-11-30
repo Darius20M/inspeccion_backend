@@ -1,4 +1,5 @@
 import asyncio
+import sys
 
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -7,6 +8,9 @@ from sqlalchemy.pool import NullPool
 from alembic import context
 from app.core.config import get_settings
 from app.db.base import Base
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 from app.modules.auth.models import authentication  # noqa: F401
 from app.modules.availability.models import availability  # noqa: F401
 from app.modules.bookings.models import booking  # noqa: F401
