@@ -8,7 +8,19 @@ Una empresa aprobada puede invitar evaluadores por correo con `POST /companies/{
 
 La aceptación crea la membresía. Si el evaluador todavía no tiene perfil profesional, se crea pendiente de aprobación de plataforma. Para aparecer en una asignación debe tener perfil aprobado, membresía activa y disponibilidad para esa empresa. El evaluador configura sus horas con `PUT /me/availability` y el `company_id` correspondiente. La agenda global también tiene en cuenta compromisos de otros canales y empresas. Un gestor autorizado puede suspender o reactivar la membresía con `PATCH /companies/{company_id}/members/{user_id}`.
 
-La bandeja de reservas permite consultar los evaluadores elegibles para cada solicitud. El contrato actual incluye la creación y aceptación de invitaciones y la actualización de membresías individuales. Para una pantalla general de equipo todavía falta un listado administrativo de miembros e invitaciones. Consulta la [guía de autenticación](auth.md#acceso-por-empresa-y-plataforma).
+La pantalla «Mi equipo» puede usar las siguientes rutas. Tanto el propietario como un administrador activo pueden consultar el equipo de una empresa aprobada. Las invitaciones para el rol `ADMIN` solo las puede crear, reenviar o revocar el propietario.
+
+| Ruta bajo `/api/v1` | Operación |
+| --- | --- |
+| `GET /companies/{company_id}/members` | Lista miembros activos e inactivos, con nombre, correo, rol, estado de membresía (`active`), estado de cuenta (`account_active`) y aprobación profesional (`evaluator_status`) para el rol `EVALUATOR`. |
+| `GET /companies/{company_id}/invitations` | Lista invitaciones con su ID, correo, rol y estado, junto con las fechas de vencimiento y cierre. |
+| `POST /companies/{company_id}/invitations` | Encola un correo nuevo y devuelve los datos de la invitación con `202`. |
+| `POST /companies/{company_id}/invitations/{id}/resend` | Reemplaza una invitación pendiente con otra que tiene un ID, token y vencimiento nuevos. Devuelve `202`. |
+| `POST /companies/{company_id}/invitations/{id}/revoke` | Revoca una invitación pendiente e invalida su token. Repetir una revocación devuelve el registro ya revocado. |
+
+Ambos listados admiten `limit` (1 a 100, con 30 por defecto) y `after`. Usa el `user_id` del último miembro o el `id` de la última invitación como cursor. Los estados de invitación son `pending`, `accepted`, `expired`, `revoked` y `superseded`. Las invitaciones cerradas antes de la migración se muestran como `closed` porque su motivo de cierre no se registraba. Para volver a invitar a una persona después del vencimiento, crea una invitación nueva. El token se entrega por correo. La API de gestión devuelve metadatos de la invitación.
+
+Para asignar una inspección, usa la lista de evaluadores elegibles de la solicitud. Esa consulta comprueba disponibilidad para el intervalo concreto. Consulta la [guía de autenticación](auth.md#acceso-por-empresa-y-plataforma) para el registro y la verificación previa a la aceptación.
 
 ## Flujo
 
@@ -48,7 +60,7 @@ Los listados ordenan por solicitud más reciente y admiten `before` y `limit`. U
 
 La base admite una solicitud por cotización, una reserva por solicitud y un bloqueo por reserva. La asignación bloquea la solicitud y, para un local, serializa la comprobación de capacidad. También bloquea el perfil profesional al revalidar su horario. PostgreSQL protege la agenda global con una restricción de exclusión entre intervalos. Una operación fallida revierte toda la asignación. Los eventos de creación, confirmación y cancelación quedan en la auditoría.
 
-Aplica la migración `0004_company_bookings` con `alembic upgrade head`. Las pruebas usan PostgreSQL temporal, datos sintéticos y transporte de mapas simulado. Cubren propiedad de cotización y reserva, permisos de empresa, idempotencia, vencimiento, concurrencia, cupo y liberación de agenda.
+Aplica las migraciones con `alembic upgrade head`. La revisión `0008_company_team` registra los motivos de cierre de invitaciones. Las pruebas usan PostgreSQL temporal, datos sintéticos, correo de prueba y transporte de mapas simulado. Cubren el ciclo de invitación hasta la primera asignación, propiedad de cotización y reserva, permisos de empresa, vencimiento, concurrencia, cupo y liberación de agenda.
 
 ```bash
 TEST_DATABASE_URL='postgresql://localhost/inspeccion_bookings_test' \

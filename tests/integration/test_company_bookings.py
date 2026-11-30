@@ -10,12 +10,12 @@ from app.integrations.maps import client as maps
 from app.modules.auth.models.authentication import AuthAuditEvent
 from app.modules.bookings.services import booking as booking_service
 from app.modules.calendar.models.calendar_block import CalendarBlock
-from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.memberships.models.membership import CompanyInvitation, CompanyMembership
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.services import inspection_request as request_service
 from tests.integration import test_catalog_pricing as catalog_test
-from tests.integration.test_authentication import call, login
+from tests.integration.test_authentication import PASSWORD, call, login, otp_for, register
 from tests.integration.test_catalog_pricing import HOURS, center_fields, expect
 
 pytestmark = catalog_test.pytestmark
@@ -57,6 +57,101 @@ def quote_and_submit(client, slot, bearer):
     quote = expect(call(client, "/quotes", slot, auth=bearer), 201)
     request = expect(call(client, "/inspection-requests", {"quote_id": quote["id"]}, auth=bearer), 201)
     return quote, request
+
+
+def test_company_team_manages_invitations_and_assigns_new_evaluator(company_offer, runtime):
+    client, run, _, actors, company_id, local, _, _ = company_offer
+    _, _, messages = runtime
+    invitations = f"/companies/{company_id}/invitations"
+    members = f"/companies/{company_id}/members"
+    accept = "/companies/invitations/accept"
+    owner, admin = actors["owner"], actors["admin"]
+    email = "new-evaluator@example.com"
+
+    def invitation_token(recipient):
+        bodies = [body for to, subject, body in messages()
+                  if to == recipient and subject == "Invitación a una empresa"]
+        return bodies[-1].rsplit(" ", 1)[1]
+
+    def send(recipient, role="EVALUATOR"):
+        return expect(call(client, invitations, {"email": recipient, "role": role}, auth=owner), 202)
+
+    assert call(client, members, method="GET", auth=actors["outsider"]).status_code == 404
+    assert call(client, invitations, method="GET", auth=actors["team"]).status_code == 403
+    first = send(email)
+    assert first["status"] == "pending"
+    assert "token_hash" not in first and "invitation_token" not in first
+    old_token = invitation_token(email)
+    path = f"{invitations}/{first['id']}"
+    assert call(client, path + "/resend", auth=actors["outsider"]).status_code == 404
+    second = expect(call(client, path + "/resend", auth=owner), 202)
+    assert second["id"] != first["id"]
+    new_token = invitation_token(email)
+    assert old_token != new_token
+    assert call(client, path + "/resend", auth=owner).status_code == 409
+    assert call(client, accept, {"invitation_token": new_token}, auth=actors["outsider"]).status_code == 404
+
+    register(client, email)
+    unverified = call(client, "/auth/login", {"email": email, "password": PASSWORD, "client": "mobile"})
+    assert unverified.status_code == 403 and unverified.json()["code"] == "EMAIL_NOT_VERIFIED"
+    expect(call(client, "/auth/email-verification/confirm", {
+        "email": email, "password": PASSWORD, "code": otp_for(messages, email, "Verifica tu correo"),
+    }))
+    evaluator = login(client, email)["access_token"]
+    assert call(client, accept, {"invitation_token": old_token}, auth=evaluator).status_code == 404
+    membership = expect(call(client, accept, {"invitation_token": new_token}, auth=evaluator))
+    assert membership == {"company_id": company_id, "role": "EVALUATOR", "active": True}
+    assert call(client, accept, {"invitation_token": new_token}, auth=evaluator).status_code == 404
+    evaluator_id = expect(call(client, "/me", method="GET", auth=evaluator))["id"]
+    team = expect(call(client, members, method="GET", auth=owner))
+    by_id = {member["user_id"]: member for member in team}
+    assert by_id[evaluator_id]["evaluator_status"] == "pending"
+    next_page = expect(call(client, f"{members}?after={team[0]['user_id']}&limit=1", method="GET", auth=owner))
+    assert next_page == team[1:2]
+
+    _, request = quote_and_submit(client, local, actors["customer"])
+    request_path = f"/companies/{company_id}/inspection-requests/{request['id']}"
+    eligible = request_path + "/eligible-evaluators"
+    assert evaluator_id not in {row["id"] for row in expect(call(client, eligible, method="GET", auth=owner))}
+    expect(call(client, f"/admin/evaluators/{evaluator_id}/status", {"status": "approved"},
+                method="PATCH", auth=admin))
+    expect(call(client, "/me/availability", {"company_id": company_id, "hours": HOURS}, method="PUT", auth=evaluator))
+    assert evaluator_id in {row["id"] for row in expect(call(client, eligible, method="GET", auth=owner))}
+    booking = expect(call(client, request_path + "/assign", {"evaluator_id": evaluator_id}, auth=owner), 201)
+    assert booking["status"] == "confirmed" and booking["evaluator"]["id"] == evaluator_id
+    assert expect(call(client, "/me/assigned-bookings", method="GET", auth=evaluator)) == [booking]
+    team = expect(call(client, members, method="GET", auth=owner))
+    assert {member["user_id"]: member["evaluator_status"] for member in team}[evaluator_id] == "approved"
+
+    manager_invite = send("outsider@example.com", "ADMIN")
+    manager = actors["outsider"]
+    expect(call(client, accept, {"invitation_token": invitation_token(manager_invite["email"])}, auth=manager))
+    protected = send("manager@example.com", "ADMIN")
+    protected_path = f"{invitations}/{protected['id']}"
+    assert call(client, protected_path + "/resend", auth=manager).status_code == 403
+    assert call(client, protected_path + "/revoke", auth=manager).status_code == 403
+    assert call(client, invitations, {"email": protected["email"], "role": "EVALUATOR"},
+                auth=manager).status_code == 403
+
+    revocable = send("team@example.com")
+    revoked_token = invitation_token(revocable["email"])
+    revoke = f"{invitations}/{revocable['id']}/revoke"
+    revoked = expect(call(client, revoke, auth=manager))
+    assert revoked["status"] == "revoked" and expect(call(client, revoke, auth=manager)) == revoked
+    assert call(client, accept, {"invitation_token": revoked_token}, auth=actors["team"]).status_code == 404
+    expired = send("expired@example.com")
+
+    async def expire(db):
+        row = await db.get(CompanyInvitation, UUID(expired["id"]))
+        row.expires_at = now() - timedelta(seconds=1)
+    run(expire)
+    assert call(client, f"{invitations}/{expired['id']}/resend", auth=owner).status_code == 409
+    rows = expect(call(client, invitations, method="GET", auth=manager))
+    states = {row["id"]: row["status"] for row in rows}
+    assert states == {
+        first["id"]: "superseded", second["id"]: "accepted", manager_invite["id"]: "accepted",
+        protected["id"]: "pending", revocable["id"]: "revoked", expired["id"]: "expired",
+    }
 
 
 def test_book_home_from_quote_preserving_price_and_permissions(company_offer):

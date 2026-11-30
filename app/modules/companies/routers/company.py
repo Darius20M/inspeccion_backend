@@ -5,7 +5,10 @@ from fastapi import APIRouter, Depends
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
-from app.modules.companies.schemas.company import AcceptInvitation, AccountStatus, InvitationInput, MembershipStatus, Review
+from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.companies.schemas.company import (
+    AcceptInvitation, AccountStatus, InvitationInput, InvitationView, MembershipStatus, MemberView, Review,
+)
 from app.modules.companies.services import company
 
 router = APIRouter(prefix="/companies", tags=["companies"], dependencies=[Depends(auth_ip_budget)])
@@ -19,11 +22,36 @@ async def get_company(company_id: UUID, db: Database, identity: CurrentUser):
             "country_code": row.country_code, "status": row.status, "role": membership.role}
 
 
-@router.post("/{company_id}/invitations", status_code=202)
+@router.get("/{company_id}/members", response_model=list[MemberView])
+async def list_members(
+    company_id: UUID, db: Database, identity: CurrentUser, after: UUID | None = None, limit: PageLimit = 30,
+):
+    return await company.list_members(db, company_id, identity.user.id, after, limit)
+
+
+@router.get("/{company_id}/invitations", response_model=list[InvitationView])
+async def list_invitations(
+    company_id: UUID, db: Database, identity: CurrentUser, after: UUID | None = None, limit: PageLimit = 30,
+):
+    return await company.list_invitations(db, company_id, identity.user.id, after, limit)
+
+
+@router.post("/{company_id}/invitations", status_code=202, response_model=InvitationView)
 async def create_invitation(company_id: UUID, data: InvitationInput, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
-    invitation = await company.invite(db, company_id, user, str(data.email).casefold(), data.role)
-    return {"role": invitation.role, "expires_at": invitation.expires_at}
+    return await company.invite(db, company_id, user, str(data.email).casefold(), data.role)
+
+
+@router.post("/{company_id}/invitations/{invitation_id}/resend", status_code=202, response_model=InvitationView)
+async def resend_invitation(company_id: UUID, invitation_id: UUID, db: Database, identity: CurrentUser):
+    user = await confirm_current_session(db, identity)
+    return await company.manage_invitation(db, company_id, invitation_id, user.id, resend=True)
+
+
+@router.post("/{company_id}/invitations/{invitation_id}/revoke", response_model=InvitationView)
+async def revoke_invitation(company_id: UUID, invitation_id: UUID, db: Database, identity: CurrentUser):
+    user = await confirm_current_session(db, identity)
+    return await company.manage_invitation(db, company_id, invitation_id, user.id, resend=False)
 
 
 @router.post("/invitations/accept")

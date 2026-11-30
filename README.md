@@ -8,6 +8,8 @@ API para un marketplace de inspecciones vehiculares. El cliente puede solicitar 
 
 **Reservas programadas.** El cliente puede enviar una solicitud desde una cotización propia. La empresa puede asignar un evaluador, confirmar el horario y cancelar. [Guía de reservas con empresa](docs/company-bookings.md).
 
+**Equipo de empresa.** Los gestores pueden consultar miembros e invitaciones, reenviar o revocar invitaciones pendientes y asignar a los evaluadores elegibles desde la bandeja de reservas. [Guía de equipo](docs/company-bookings.md#equipo-de-la-empresa).
+
 **Evaluadores independientes.** El cliente puede solicitar una inspección programada, comparar hasta cinco propuestas vigentes y elegir una para confirmar. [Guía de solicitudes independientes](docs/independent-dispatch.md).
 
 **Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. El cliente puede descargar el PDF tras la entrega. [Guía de inspecciones](docs/inspections.md).

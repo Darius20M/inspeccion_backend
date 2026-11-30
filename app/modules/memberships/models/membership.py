@@ -30,7 +30,12 @@ class CompanyInvitation(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closure: Mapped[str | None] = mapped_column(String(12))
 
     __table_args__ = (
         CheckConstraint("role IN ('ADMIN', 'EVALUATOR')", name="ck_company_invitation_role"),
+        CheckConstraint(
+            "closure IS NULL OR (closed_at IS NOT NULL AND closure IN ('accepted', 'revoked', 'superseded'))",
+            name="ck_company_invitation_closure",
+        ),
     )
