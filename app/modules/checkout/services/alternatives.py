@@ -34,7 +34,7 @@ def result(stage: SearchStage, data: GuidedSearchInput, rules: Rules, matches: l
     options = []
     for match in matches[:limit]:
         quote_input = CheckoutInput(
-            **data.model_dump(),
+            **data.model_dump(exclude={"company_only"}),
             provider_id=None if automatic else match.basis.provider_id,
             center_id=match.basis.center_id,
         )
@@ -47,7 +47,9 @@ def result(stage: SearchStage, data: GuidedSearchInput, rules: Rules, matches: l
 async def at_requested_time(
     db: AsyncSession, data: GuidedSearchInput, slot: ServiceSlot, rules: Rules,
 ) -> list[search.Match]:
-    matches = await search.load_candidates(db, data, slot, rules, automatic=data.channel == "automatic")
+    matches = await search.load_candidates(
+        db, data, slot, rules, automatic=data.channel == "automatic", company_only=data.company_only,
+    )
     await db.commit()
     return await search.rank_matches(slot, rules, matches, restrict_radius=True)
 
@@ -62,7 +64,7 @@ async def future_probes(
     if not times:
         return []
 
-    rows = await search.candidate_rows(db, data, slot)
+    rows = await search.candidate_rows(db, data, slot, company_only=data.company_only)
     automatic = data.channel == "automatic"
     providers = [row for row in rows if automatic or within_band(row[3].base_minor, rules)]
     if not providers:
@@ -138,7 +140,7 @@ async def next_available(
         for _, provider_id, center_id in group:
             matches.extend(await search.load_candidates(
                 db, scheduled, next_slot, rules, automatic=data.channel == "automatic",
-                provider_id=provider_id, center_id=center_id,
+                provider_id=provider_id, center_id=center_id, company_only=data.company_only,
             ))
         await db.commit()
         ranked = await search.rank_matches(next_slot, rules, matches, restrict_radius=True)

@@ -68,7 +68,7 @@ El cliente paga evaluación, desplazamiento, cargo de servicio, extras elegidos 
 
 ## Búsqueda y alternativas
 
-`POST /checkout-search` recibe los mismos criterios de `POST /checkout-options` más `channel` (`automatic` o `direct`). Devuelve la primera etapa con resultados y hasta cinco opciones.
+`POST /checkout-search` recibe los mismos criterios de `POST /checkout-options` más `channel` (`automatic` o `direct`). En selección directa, usa `company_only: true` para buscar exclusivamente empresas en todas las etapas. Devuelve la primera etapa con resultados y hasta cinco opciones.
 
 | `stage` | Resultado |
 | --- | --- |

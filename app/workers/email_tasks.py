@@ -1,5 +1,6 @@
 """Deliver encrypted auth outbox messages using the configured SMTP relay."""
 import asyncio
+import sys
 from datetime import timedelta
 from logging import getLogger
 
@@ -61,4 +62,9 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    if sys.platform == "win32":
+        # Psycopg needs a selector loop on Windows.
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            runner.run(run())
+    else:
+        asyncio.run(run())

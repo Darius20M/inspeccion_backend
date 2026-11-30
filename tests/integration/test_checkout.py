@@ -180,14 +180,39 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     options.update(timing="scheduled", location=LOCATION)
     [offer] = expect(call(client, "/checkout-options", options, auth=customer))
     assert offer["available_evaluators"] == 2 and offer["price"]["total_minor"] == 222_000
-    quote = expect(call(client, "/checkout-quotes", {**slot, "channel": "direct", "timing": "scheduled",
-                                                    "location": LOCATION}, auth=customer), 201)
+    independent = actors["independent"]
+    shop = expect(call(client, "/me/provider", {
+        "market_id": slot["market_id"], "display_name": "Independent",
+    }, method="PUT", auth=independent))
+    expect(call(client, f"/providers/{shop['id']}/centers", {
+        **catalog_tests.center_fields(slot["service_type_id"]), **LOCATION,
+    }, auth=independent), 201)
+    expect(call(client, f"/providers/{shop['id']}/rates/{slot['service_type_id']}/{slot['vehicle_class_id']}/center",
+                {"base_minor": 200_000}, method="PUT", auth=independent))
+    expect(call(client, "/me/availability", {"hours": catalog_tests.HOURS}, method="PUT", auth=independent))
+    publish(client, actors, slot, "center", radii_km=[1, 20, 40])
+    criteria = {**options, "channel": "direct"}
+    unfiltered = expect(call(client, "/checkout-search", criteria, auth=customer))
+    assert unfiltered["stage"] == "exact" and unfiltered["options"][0]["provider_id"] == shop["id"]
+    filtered = expect(call(client, "/checkout-search", {**criteria, "company_only": True}, auth=customer))
+    assert filtered["stage"] == "wider_radius"
+    [choice] = filtered["options"]
+    assert choice["company_id"] == company_id and choice["center_id"] == slot["center_id"]
+    quote = expect(call(client, "/checkout-quotes", choice["quote_input"], auth=customer), 201)
+    assert confirm(client, quote["id"], customer, "sim_declined").status_code == 402
     checkout = expect(confirm(client, quote["id"], customer), 201)
     assert checkout["status"] == "awaiting_assignment"
+    request_path = f"/inspection-requests/{checkout['request_id']}"
+    pending = expect(call(client, request_path, method="GET", auth=customer))
+    assert pending["status"] == "awaiting_assignment" and pending["evaluator"] is None
+    assert call(client, request_path, method="GET", auth=actors["outsider"]).status_code == 404
     payment_path = f"/admin/simulated-payments/{checkout['id']}"
     assert call(client, payment_path, auth=owner, method="GET").status_code == 403
     booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{checkout['request_id']}/assign",
                           {"evaluator_id": str(ids["team"])}, auth=owner), 201)
+    updated = expect(call(client, request_path, method="GET", auth=customer))
+    assert updated["status"] == "confirmed" and updated["evaluator"]["id"] == str(ids["team"])
+    assert expect(call(client, "/inspection-requests", method="GET", auth=customer)) == [updated]
     service_path = f"/admin/service-types/{local['service_type_id']}/inspection-templates"
     expect(call(client, service_path, {"title": "Prueba", "required_photos": 0,
         "fields": [{"key": "brakes", "label": "Frenos", "kind": "check"}]}, auth=admin))

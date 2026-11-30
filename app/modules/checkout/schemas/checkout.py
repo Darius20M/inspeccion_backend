@@ -109,6 +109,13 @@ class CheckoutInput(SearchInput):
 
 class GuidedSearchInput(SearchInput):
     channel: Channel
+    company_only: bool = False
+
+    @model_validator(mode="after")
+    def validate_company_filter(self):
+        if self.company_only and self.channel != "direct":
+            raise ValueError("Company-only searches use direct selection")
+        return self
 
 
 class CustomerPrice(BaseModel):

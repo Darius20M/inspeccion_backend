@@ -68,10 +68,12 @@ def service_slot(data: SearchInput, rules: Rules) -> ServiceSlot:
 
 async def candidate_rows(
     db: AsyncSession, data: SearchInput, slot: ServiceSlot, provider_id: UUID | None = None,
-    center_id: UUID | None = None,
+    center_id: UUID | None = None, *, company_only: bool = False,
 ):
     near = (data.location.latitude, data.location.longitude)
     query = priced_providers(slot).where(Provider.market_id == data.market_id)
+    if company_only:
+        query = query.where(Provider.company_id.is_not(None))
     if provider_id is not None:
         query = query.where(Provider.id == provider_id)
     if center_id is not None:
@@ -94,10 +96,10 @@ async def candidate_rows(
 
 async def load_candidates(
     db: AsyncSession, data: SearchInput, slot: ServiceSlot, rules: Rules, *,
-    automatic: bool, provider_id: UUID | None = None, center_id: UUID | None = None,
+    automatic: bool, provider_id: UUID | None = None, center_id: UUID | None = None, company_only: bool = False,
 ) -> list[Match]:
     near = (data.location.latitude, data.location.longitude)
-    rows = await candidate_rows(db, data, slot, provider_id, center_id)
+    rows = await candidate_rows(db, data, slot, provider_id, center_id, company_only=company_only)
     if not rows:
         return []
     matching_ids = [row[0].id for row in rows]
