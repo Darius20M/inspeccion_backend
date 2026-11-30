@@ -1,10 +1,27 @@
 from fastapi import APIRouter
 
 from app.modules.auth.routers.authentication import auth, me
-from app.modules.companies.routers.company import admin, router as companies
+from app.modules.availability.routers.availability import router as availability
+from app.modules.calendar.routers.calendar_block import router as calendar
+from app.modules.catalog.routers.service_type import router as catalog
+from app.modules.centers.routers.center import router as centers
+from app.modules.companies.routers.company import admin
+from app.modules.companies.routers.company import router as companies
+from app.modules.eligibility.routers.coverage import router as coverage
+from app.modules.markets.routers.market import router as markets
+from app.modules.pricing.routers.rate import router as pricing
+from app.modules.providers.routers.provider import router as providers
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(auth)
 router.include_router(me)
 router.include_router(companies)
 router.include_router(admin)
+router.include_router(catalog)
+router.include_router(markets)
+router.include_router(providers)
+router.include_router(centers)
+router.include_router(coverage)
+router.include_router(availability)
+router.include_router(calendar)
+router.include_router(pricing)

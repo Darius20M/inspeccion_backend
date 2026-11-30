@@ -13,7 +13,7 @@ Basada en la especificación funcional y técnica v1.1. La app móvil y el porta
 
 Un evaluador puede operar como independiente y pertenecer a varias empresas. Tiene una agenda global y puede declarar disponibilidad por canal. El proveedor comercial, el profesional asignado y la cuenta que recibe la liquidación se modelan por separado. La empresa gestiona la remuneración interna de su equipo.
 
-El diseño contempla servicios inmediatos y programados. El primer piloto propuesto usa una ciudad, servicios programados a domicilio y un catálogo reducido. Los centros, la atención inmediata y el despliegue en otros mercados se incorporan conforme se validen sus reglas operativas.
+El diseño contempla servicios inmediatos y programados. El primer piloto propuesto usa una ciudad, un catálogo reducido e inspecciones programadas a domicilio o en local según las modalidades que publique cada proveedor. La atención inmediata y el despliegue en otros mercados se incorporan conforme se validen sus reglas operativas.
 
 ## 2. Identidad, permisos y verificación
 
@@ -26,7 +26,7 @@ El diseño contempla servicios inmediatos y programados. El primer piloto propue
 
 ### Tarifa base y desplazamiento
 
-Cada proveedor configura su tarifa base por tipo de inspección y categoría de vehículo, en la moneda del mercado. Puede definir tarifas distintas para sedanes, SUV o camionetas. La plataforma administra las categorías, la política de desplazamiento y las condiciones por mercado. Las tarifas y políticas tienen versión y vigencia.
+Cada proveedor configura su tarifa base por tipo de inspección, categoría de vehículo y modalidad, en la moneda del mercado. Puede definir tarifas distintas para sedanes, SUV o camionetas. La plataforma administra las categorías, la política de desplazamiento y las condiciones por mercado. Las tarifas y políticas tienen versión y vigencia.
 
 Para el piloto se propone una regla de desplazamiento común por mercado. La política admite kilómetros incluidos, importe por kilómetro adicional y redondeo. Los importes concretos se deciden al configurar el piloto.
 
@@ -210,10 +210,10 @@ La estructura propuesta del monorepo conserva `apps/api`, `apps/mobile`, `apps/w
 | Fase | Entregable verificable |
 | --- | --- |
 | 1. Fundamentos | Identidad, permisos por organización, perfiles, catálogo, tarifas versionadas, cobertura y agenda global. |
-| 2. Primer flujo operativo | Una empresa asigna manualmente una inspección programada a domicilio y el cliente obtiene el informe. Pago técnico en sandbox. |
+| 2. Primer flujo operativo | Una empresa asigna manualmente una inspección programada a domicilio o en local y el cliente obtiene el informe. Pago técnico en sandbox. |
 | 3. Marketplace independiente | Estimado zonal, invitaciones, cinco propuestas activas, reemplazo por descarte o vencimiento y elección con bloqueo temporal. |
 | 4. Finanzas y lanzamiento | Procesador definido, confirmaciones y reversos, ledger, conciliación, liquidación, administración y piloto comercial. |
-| 5. Evolución | Atención inmediata, centros con capacidad, GPS en vivo, otros mercados y asignación interna avanzada según operación. |
+| 5. Evolución | Atención inmediata, GPS en vivo, otros mercados y asignación interna avanzada según operación. |
 
 ## 16. Criterios de aceptación
 

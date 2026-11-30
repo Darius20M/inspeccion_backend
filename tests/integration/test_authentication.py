@@ -1,13 +1,13 @@
 import asyncio
-from datetime import timedelta
 import os
 import re
+from datetime import timedelta
 from uuid import uuid4
 
-from cryptography.fernet import Fernet
-from fastapi.testclient import TestClient
 import pyotp
 import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -34,18 +34,20 @@ pytestmark = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="Set 
 def runtime(monkeypatch):
     schema = f"test_auth_{uuid4().hex}"
     url = make_url(os.environ["TEST_DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    root_engine = create_engine(url, poolclass=NullPool)
-    args = {"options": f"-c search_path={schema}"}
-    metadata_engine = create_engine(url, connect_args=args, poolclass=NullPool)
+    root_engine = create_engine(url, poolclass=NullPool, hide_parameters=True)
+    args = {"options": f"-c search_path={schema},public"}
+    metadata_engine = create_engine(url, connect_args=args, poolclass=NullPool, hide_parameters=True)
     with root_engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public"))
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    Base.metadata.create_all(metadata_engine)
-    engine = create_async_engine(url, connect_args=args, poolclass=NullPool)
+    Base.metadata.create_all(metadata_engine, checkfirst=False)
+    engine = create_async_engine(url, connect_args=args, poolclass=NullPool, hide_parameters=True)
     for key, value in {
         "APP_ENV": "dev", "APP_KEY": APP_KEY, "JWT_SECRET": "j" * 64, "OTP_SECRET": "o" * 64,
         "TOTP_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "MAIL_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "robot@example.com",
+        "SMTP_USER": "test-worker", "SMTP_PASSWORD": "test-worker-password",
         "AUTH_ALLOWED_ORIGINS": '["https://testserver"]',
     }.items():
         monkeypatch.setenv(key, value)

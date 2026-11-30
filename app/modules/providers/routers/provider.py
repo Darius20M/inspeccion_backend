@@ -1,0 +1,69 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import select
+
+from app.api.dependencies import Database
+from app.modules.auth.services.authentication import confirm_current_session
+from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.companies.services.company import company_access
+from app.modules.providers.models.provider import Provider
+from app.modules.providers.repositories.provider import published_providers
+from app.modules.providers.schemas.provider import ProviderInput, ProviderView
+from app.modules.providers.services.provider import (
+    get_public_provider,
+    provider_not_found,
+    provider_view,
+    require_independent,
+    upsert_provider,
+)
+
+router = APIRouter(tags=["providers"], dependencies=[Depends(auth_ip_budget)])
+
+
+@router.get("/providers", response_model=list[ProviderView])
+async def list_providers(
+    db: Database, market_id: UUID, after: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+):
+    query = published_providers().where(Provider.market_id == market_id)
+    if after:
+        query = query.where(Provider.id > after)
+    rows = (await db.scalars(query.order_by(Provider.id).limit(limit))).all()
+    return [provider_view(row) for row in rows]
+
+
+@router.get("/providers/{provider_id}", response_model=ProviderView)
+async def read_provider(provider_id: UUID, db: Database):
+    return provider_view(await get_public_provider(db, provider_id))
+
+
+@router.put("/me/provider", response_model=ProviderView)
+async def save_independent(data: ProviderInput, db: Database, identity: CurrentUser):
+    user = await confirm_current_session(db, identity)
+    return await upsert_provider(db, user.id, data)
+
+
+@router.get("/me/provider", response_model=ProviderView)
+async def read_independent(db: Database, identity: CurrentUser):
+    await require_independent(db, identity.user.id)
+    row = await db.scalar(select(Provider).where(Provider.evaluator_id == identity.user.id))
+    if row is None:
+        raise provider_not_found()
+    return provider_view(row)
+
+
+@router.put("/companies/{company_id}/provider", response_model=ProviderView)
+async def save_company(company_id: UUID, data: ProviderInput, db: Database, identity: CurrentUser):
+    user = await confirm_current_session(db, identity)
+    return await upsert_provider(db, user.id, data, company_id)
+
+
+@router.get("/companies/{company_id}/provider", response_model=ProviderView)
+async def read_company_provider(company_id: UUID, db: Database, identity: CurrentUser):
+    await company_access(db, company_id, identity.user.id, manage=True)
+    row = await db.scalar(select(Provider).where(Provider.company_id == company_id))
+    if row is None:
+        raise provider_not_found()
+    return provider_view(row)

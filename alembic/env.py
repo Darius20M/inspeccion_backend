@@ -1,17 +1,25 @@
 import asyncio
 
-from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from alembic import context
 from app.core.config import get_settings
 from app.db.base import Base
-from app.modules.auth.models import authentication  # registers auth tables
-from app.modules.companies.models import company  # registers company tables
-from app.modules.evaluators.models import evaluator  # registers evaluator tables
-from app.modules.memberships.models import membership  # registers membership tables
-from app.modules.users.models import user  # registers user tables
+from app.modules.auth.models import authentication  # noqa: F401
+from app.modules.availability.models import availability  # noqa: F401
+from app.modules.calendar.models import calendar_block  # noqa: F401
+from app.modules.catalog.models import service_type  # noqa: F401
+from app.modules.centers.models import center  # noqa: F401
+from app.modules.companies.models import company  # noqa: F401
+from app.modules.eligibility.models import coverage  # noqa: F401
+from app.modules.evaluators.models import evaluator  # noqa: F401
+from app.modules.markets.models import market  # noqa: F401
+from app.modules.memberships.models import membership  # noqa: F401
+from app.modules.pricing.models import rate  # noqa: F401
+from app.modules.providers.models import provider  # noqa: F401
+from app.modules.users.models import user  # noqa: F401
 
 target_metadata = Base.metadata
 

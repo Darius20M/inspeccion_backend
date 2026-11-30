@@ -11,7 +11,12 @@ from app.api.dependencies import Database
 from app.core.config import get_settings
 from app.core.security import secret
 from app.modules.auth.repositories.authentication import is_platform_admin, limit
-from app.modules.auth.services.authentication import Principal, principal, request_ip, unauthorized
+from app.modules.auth.services.authentication import (
+    Principal,
+    principal,
+    request_ip,
+    unauthorized,
+)
 from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyMembership
@@ -59,6 +64,10 @@ async def auth_ip_budget(
         scope, quota = "refresh_ip", settings.refresh_ip_limit
     elif name == "password_change":
         scope, quota = "password_change_ip", settings.login_ip_limit
+    elif name == "quote_inspection":
+        scope, quota = "quote_ip", settings.quote_ip_limit
+    elif name == "estimate_inspection":
+        scope, quota = "estimate_ip", settings.estimate_ip_limit
 
     # Use a short transaction so a later invalid credential, token or payload
     # consumes its budget without holding the IP counter during hashing.

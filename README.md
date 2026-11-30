@@ -4,6 +4,8 @@ API para un marketplace de inspecciones vehiculares. El cliente puede contratar 
 
 **Estado actual.** FastAPI expone identidad y autenticación en `/api/v1`. Están implementados los tres registros, la verificación de correo, el OTP de recuperación, MFA por correo o TOTP, JWT, sesiones y permisos de empresa. La migración inicial crea las tablas de identidad y el worker SMTP procesa el correo cifrado. [Guía de autenticación](docs/auth.md). [Arquitectura vigente v1.2](docs/Arquitectura_Marketplace_Vehicular_v1.2.md) · [Documento original v1.1 en Word](docs/Arquitectura_Marketplace_Vehicular_v1.1.docx)
 
+**Catálogo y tarifas.** Ya se pueden configurar mercados, servicios, categorías de vehículo, cobertura, locales y horarios. La API cotiza inspecciones programadas a domicilio o en local y calcula estimados del canal independiente. [Guía de catálogo y tarifas](docs/catalog-pricing.md).
+
 ## Alcance del MVP
 
 - Identidad, perfiles y verificación. Empresas con membresías y permisos por organización.
@@ -97,12 +99,13 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Conexión a PostgreSQL. FastAPI y Alembic construyen la conexión a partir de estos campos. |
 | `DB_SSLMODE` | TLS de PostgreSQL. Desarrollo local usa `disable`. QA y producción parten de `verify-full` y requieren un certificado de servidor válido para su hostname. |
 | `DB_CHANNEL_BINDING` | Vincula la autenticación de PostgreSQL con TLS. Configura `require` cuando la cadena de conexión de Neon indique `channel_binding=require`. |
+| `MAPS_API_KEY`, `MAPS_TIMEOUT_SECONDS` | Clave y tiempo de espera del cálculo de rutas a domicilio. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
 | `APP_KEY`, `JWT_SECRET` | Clave de aplicación y firma de los JWT. Usar valores independientes en cada entorno. |
 | `OTP_SECRET`, `MAIL_ENCRYPTION_KEY`, `TOTP_ENCRYPTION_KEY` | HMAC de OTP, cifrado de correo pendiente y cifrado de secretos del autenticador. |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TIMEOUT` | Transporte para verificación por correo, MFA por correo, recuperación e invitaciones. |
 
-Las variables comentadas en `.env.example` documentan valores para ajustar sesiones y preparar Redis, mapas, almacenamiento, push y pagos.
+Las variables comentadas en `.env.example` documentan valores para ajustar sesiones y preparar Redis, almacenamiento, push y pagos.
 
 Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB_*` de `.env` según la cadena de conexión del panel. Los campos de base de datos que se definan en `.env.dev` tienen prioridad. FastAPI y Alembic usan Psycopg en modo asíncrono. Docker Compose carga `.env` en el contenedor y usa la conexión definida allí.
 
@@ -117,13 +120,13 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 
 ## Migraciones y pruebas
 
-Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
+Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
 
 Las pruebas de autenticación viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
 
 ## Orden de implementación
 
-1. Identidad, membresías, catálogo, reglas de tarifas y agenda.
-2. Inspección programada con asignación empresarial, evidencias e informe.
-3. Estimado zonal, propuestas independientes y selección con bloqueo temporal.
+1. Identidad, catálogo, tarifas, disponibilidad y cotización a domicilio o en local.
+2. Reservas programadas, asignación empresarial, evidencias e informe.
+3. Solicitudes independientes, propuestas y selección con bloqueo temporal.
 4. Pagos, conciliación, liquidaciones y operación del piloto.
