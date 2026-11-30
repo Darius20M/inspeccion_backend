@@ -1,6 +1,6 @@
 # Backend de inspección vehicular
 
-API para un marketplace de inspecciones vehiculares. El cliente puede contratar a una empresa o recibir propuestas de evaluadores independientes. La reserva confirmada vincula el proveedor comercial, el evaluador asignado, el horario y el precio acordado.
+API para un marketplace de inspecciones vehiculares. El cliente puede solicitar asignación automática, contratar a un evaluador o empresa por selección directa o comparar propuestas. Las reservas admiten atención inmediata y programada. La reserva confirmada vincula el proveedor comercial, el evaluador asignado, el horario y el precio acordado.
 
 **Estado actual.** FastAPI expone identidad y autenticación en `/api/v1`. Están implementados los tres registros, la verificación de correo, el OTP de recuperación, MFA por correo o TOTP, JWT, sesiones y permisos de empresa. La migración inicial crea las tablas de identidad y el worker SMTP procesa el correo cifrado. [Guía de autenticación](docs/auth.md). [Arquitectura vigente v1.2](docs/Arquitectura_Marketplace_Vehicular_v1.2.md) · [Documento original v1.1 en Word](docs/Arquitectura_Marketplace_Vehicular_v1.1.docx)
 
@@ -12,17 +12,19 @@ API para un marketplace de inspecciones vehiculares. El cliente puede contratar 
 
 **Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. El cliente puede descargar el PDF tras la entrega. [Guía de inspecciones](docs/inspections.md).
 
+**Contratación y pagos simulados.** Las reglas administrativas generan cotizaciones con precio fijo, rondas de asignación, retenciones, cobro al entregar la inspección, conciliación, reembolso y liquidación simulada. [Guía de contratación y pagos](docs/checkout.md).
+
 ## Alcance del MVP
 
 - Identidad, perfiles y verificación. Empresas con membresías y permisos por organización.
 - Catálogo y tarifas por proveedor, servicio y tipo de vehículo, con recargo de desplazamiento y estimado zonal.
-- Solicitudes independientes con hasta cinco propuestas activas. Cada descarte o vencimiento libera un cupo. La elección de una propuesta inicia un bloqueo temporal de agenda.
+- Solicitudes independientes con hasta cinco propuestas activas. Cada descarte o vencimiento libera un cupo. La confirmación de una propuesta reserva la agenda en una transacción.
 - Empresas con asignación manual a miembros autorizados y una agenda global compartida por ambos canales.
-- Inspección con checklist, evidencias privadas e informe. Cobro, conciliación y liquidación por etapas según la integración del mercado piloto.
+- Inspección con checklist, evidencias privadas e informe. Cobro, conciliación y liquidación simulados en desarrollo y QA.
 
 ## Organización
 
-El repositorio sigue la distribución de e-CF. Los módulos de negocio se agrupan por funcionalidad y cada módulo distribuye su código en cinco paquetes.
+El repositorio sigue la distribución de e-CF. Los módulos de negocio se agrupan por funcionalidad y cada módulo distribuye su código por responsabilidad.
 
 ```text
 inspeccion_backend/
@@ -61,7 +63,7 @@ Los `routers` reciben peticiones y aplican autorización. Los `schemas` definen 
 | --- | --- |
 | Identidad y organizaciones | `auth`, `users`, `evaluators`, `companies`, `memberships`, `providers` |
 | Oferta y cobertura | `catalog`, `vehicles`, `pricing`, `eligibility`, `markets` |
-| Contratación | `availability`, `calendar`, `requests`, `dispatch`, `proposals`, `bookings` |
+| Contratación | `availability`, `calendar`, `requests`, `dispatch`, `proposals`, `bookings`, `checkout` |
 | Ejecución y comunicación | `inspections`, `storage`, `notifications`, `reviews` |
 | Finanzas y auditoría | `payments`, `ledger`, `payouts`, `audit` |
 
@@ -72,7 +74,7 @@ test -f .env || cp .env.example .env
 docker compose up --build
 ```
 
-La API escucha en el puerto 8000 y lee la conexión a PostgreSQL directamente de `.env`. Con los datos de Neon en ese archivo, `docker compose up --build` arranca la API usando Neon. El perfil `local-db` permite levantar PostGIS cuando necesites una base local. Junto a la API se inician `dispatch-worker` para invitaciones e `inspection-worker` para informes y limpieza de cargas. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
+La API escucha en el puerto 8000 y lee la conexión a PostgreSQL directamente de `.env`. Con los datos de Neon en ese archivo, `docker compose up --build` arranca la API usando Neon. El perfil `local-db` permite levantar PostGIS cuando necesites una base local. Junto a la API se inician `dispatch-worker` para invitaciones, ofertas automáticas y vencimientos, e `inspection-worker` para informes y limpieza de cargas. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
 
 ```bash
 docker compose --profile workers up -d redis
@@ -108,6 +110,7 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `MAPS_API_KEY`, `MAPS_TIMEOUT_SECONDS` | Clave y tiempo de espera del cálculo de rutas a domicilio. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
 | `APP_KEY`, `JWT_SECRET` | Clave de aplicación y firma de los JWT. Usar valores independientes en cada entorno. |
+| `PAYMENT_SIMULATION_ENABLED` | Activa el simulador de pagos en dev y QA. Producción lo bloquea. |
 | `OBJECT_STORAGE_*`, `STORAGE_URL_TTL_SECONDS` | R2 y vigencia de los enlaces a evidencias e informes. |
 | `OTP_SECRET`, `MAIL_ENCRYPTION_KEY`, `TOTP_ENCRYPTION_KEY` | HMAC de OTP, cifrado de correo pendiente y cifrado de secretos del autenticador. |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TIMEOUT` | Transporte para verificación por correo, MFA por correo, recuperación e invitaciones. |
@@ -127,13 +130,14 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 
 ## Migraciones y pruebas
 
-Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. La revisión `0004_company_bookings` añade solicitudes y reservas de empresa. La revisión `0005_independent_dispatch` incorpora rondas, invitaciones y propuestas independientes. La revisión `0006_inspection_reports` agrega plantillas, inspecciones, evidencias e informes. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
+Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. La revisión `0004_company_bookings` añade solicitudes y reservas de empresa. La revisión `0005_independent_dispatch` incorpora rondas, invitaciones y propuestas independientes. La revisión `0006_inspection_reports` agrega plantillas, inspecciones, evidencias e informes. La revisión `0007_managed_checkout` añade las reglas de contratación, las ofertas automáticas y el registro financiero simulado. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
 
-Las pruebas de autenticación viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
+Las pruebas viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
 
 ## Orden de implementación
 
 1. Identidad, catálogo, tarifas, disponibilidad y cotización a domicilio o en local.
 2. Reservas programadas, asignación empresarial, evidencias e informe.
 3. Solicitudes independientes, propuestas y selección con bloqueo temporal.
-4. Pagos, conciliación, liquidaciones y operación del piloto.
+4. Contratación automática y directa, y pagos simulados.
+5. Integración del procesador real, notificaciones push y operación del piloto.

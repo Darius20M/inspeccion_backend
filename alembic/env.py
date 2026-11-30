@@ -13,13 +13,16 @@ from app.modules.bookings.models import booking  # noqa: F401
 from app.modules.calendar.models import calendar_block  # noqa: F401
 from app.modules.catalog.models import service_type  # noqa: F401
 from app.modules.centers.models import center  # noqa: F401
+from app.modules.checkout.models import checkout  # noqa: F401
 from app.modules.companies.models import company  # noqa: F401
 from app.modules.dispatch.models import invitation  # noqa: F401
 from app.modules.eligibility.models import coverage  # noqa: F401
 from app.modules.evaluators.models import evaluator  # noqa: F401
 from app.modules.inspections.models import inspection, report  # noqa: F401
+from app.modules.ledger.models import entry  # noqa: F401
 from app.modules.markets.models import market  # noqa: F401
 from app.modules.memberships.models import membership  # noqa: F401
+from app.modules.payments.models import payment  # noqa: F401
 from app.modules.pricing.models import rate  # noqa: F401
 from app.modules.proposals.models import proposal  # noqa: F401
 from app.modules.providers.models import provider  # noqa: F401

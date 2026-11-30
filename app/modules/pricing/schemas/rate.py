@@ -85,6 +85,8 @@ class QuoteView(BaseModel):
     currency: str
     base_minor: int
     travel_minor: int
+    service_minor: int = 0
+    extras_minor: int = 0
     tax_minor: int
     total_minor: int
     starts_at: datetime

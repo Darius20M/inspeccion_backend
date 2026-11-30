@@ -1,4 +1,4 @@
-"""Expire invitations and refill scheduled independent requests."""
+"""Advance checkout offers and scheduled marketplace proposals."""
 import asyncio
 from logging import getLogger
 
@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_engine
+from app.modules.checkout.services.fulfillment import run_round
 from app.modules.dispatch.services.invitation import run_dispatch_round
 
 
@@ -15,9 +16,12 @@ async def run() -> None:
         while True:
             try:
                 async with AsyncSession(engine) as db, db.begin():
-                    processed = await run_dispatch_round(db)
+                    processed_checkout = await run_round(db)
+                async with AsyncSession(engine) as db, db.begin():
+                    processed_proposal = await run_dispatch_round(db)
+                processed = processed_checkout or processed_proposal
             except SQLAlchemyError as error:
-                getLogger(__name__).warning("Independent dispatch unavailable (%s)", type(error).__name__)
+                getLogger(__name__).warning("Dispatch unavailable (%s)", type(error).__name__)
                 processed = False
             if not processed:
                 await asyncio.sleep(5)

@@ -9,7 +9,10 @@ from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
 from app.modules.bookings.models.booking import Booking
 from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
+from app.modules.checkout.services.policy import current_policy
 from app.modules.eligibility.schemas.coverage import Coordinates
+from app.modules.payments.services import payment as payments
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.pricing.services.quote import quote_view, require_customer
 from app.modules.providers.models.provider import Provider
@@ -104,6 +107,11 @@ async def create_request(db: AsyncSession, customer_id: UUID, quote_id: UUID) ->
     if provider.company_id is None:
         raise HTTPException(409, detail={"code": "COMPANY_QUOTE_REQUIRED"})
 
+    if await current_policy(db, quote.market_id, rate.service_type_id, rate.vehicle_class_id, rate.modality):
+        raise HTTPException(409, detail={"code": "USE_MANAGED_CHECKOUT"})
+    if await db.scalar(select(CheckoutOffer.id).where(CheckoutOffer.booking_quote_id == quote.id)):
+        raise HTTPException(409, detail={"code": "USE_MANAGED_CHECKOUT"})
+
     request = InspectionRequest(quote_id=quote.id, company_id=provider.company_id,
                                 provider_name=provider.display_name, status="awaiting_assignment", created_at=timestamp)
     db.add(request)
@@ -115,7 +123,21 @@ async def create_request(db: AsyncSession, customer_id: UUID, quote_id: UUID) ->
 async def cancel_request(
     db: AsyncSession, record: RequestRecord, actor_id: UUID, kind: ActorKind, reason: str | None,
 ) -> RequestView:
+    if kind == "company" and record.request.status == "confirmed":
+        checkout = await payments.request_checkout(db, record.request.id, lock=True)
+        if checkout is not None:
+            quote = await db.get(CheckoutQuote, checkout.id)
+            if quote.channel == "automatic":
+                from app.modules.checkout.services.fulfillment import relinquish
+
+                offer_id = await db.scalar(select(CheckoutOffer.id).where(
+                    CheckoutOffer.checkout_id == checkout.id, CheckoutOffer.status == "accepted",
+                ))
+                await relinquish(db, actor_id, offer_id, reason)
+                return request_view(record)
+
     cancel_inspection(db, record.request, record.quote.starts_at, actor_id, kind, reason, record.block)
+    await payments.cancel_request_payment(db, record.request.id, kind)
     return request_view(record)
 
 

@@ -67,6 +67,8 @@ class Quote(Base):
     destination_longitude: Mapped[float | None]
     base_minor: Mapped[int] = mapped_column(BigInteger)
     travel_minor: Mapped[int] = mapped_column(BigInteger)
+    service_minor: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    extras_minor: Mapped[int] = mapped_column(BigInteger, server_default="0")
     tax_minor: Mapped[int] = mapped_column(BigInteger)
     total_minor: Mapped[int] = mapped_column(BigInteger)
     distance_meters: Mapped[int]
@@ -81,8 +83,8 @@ class Quote(Base):
                                                           "provider_rate_versions.version"]),
         ForeignKeyConstraint(["market_id", "policy_version"], ["travel_policies.market_id",
                                                              "travel_policies.version"]),
-        CheckConstraint("total_minor = base_minor + travel_minor + tax_minor AND "
-                        "base_minor > 0 AND travel_minor >= 0 AND tax_minor >= 0 AND distance_meters >= 0",
+        CheckConstraint("total_minor = base_minor + travel_minor + service_minor + extras_minor + tax_minor AND "
+                        "base_minor > 0 AND travel_minor >= 0 AND service_minor >= 0 AND extras_minor >= 0 AND tax_minor >= 0 AND distance_meters >= 0",
                         name="ck_quote_amounts"),
         CheckConstraint("(center_id IS NOT NULL AND center_snapshot IS NOT NULL "
                         "AND destination_latitude IS NULL AND destination_longitude IS NULL) OR "

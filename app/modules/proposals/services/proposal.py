@@ -17,6 +17,7 @@ from app.modules.bookings.services.booking import (
     eligible_evaluators,
     validate_location,
 )
+from app.modules.checkout.services.policy import current_policy
 from app.modules.dispatch.models.invitation import DispatchInvitation
 from app.modules.dispatch.services.invitation import (
     close_dispatch,
@@ -154,6 +155,8 @@ async def select_proposal(
         return booking_view(await read_request(db, request_id, InspectionRequest.company_id.is_(None))), False
     require_collecting(request, details)
     require_active(proposal)
+    if await current_policy(db, quote.market_id, rate.service_type_id, rate.vehicle_class_id, rate.modality):
+        raise HTTPException(409, detail={"code": "USE_MANAGED_CHECKOUT"})
     invitation = await db.get(DispatchInvitation, proposal.invitation_id)
 
     # A savepoint rolls back the attempted booking, including a failed GiST

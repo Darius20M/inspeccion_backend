@@ -1,0 +1,87 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from sqlalchemy import func, select
+
+from app.api.dependencies import Database
+from app.core.security import now
+from app.integrations.payments.client import require_simulator
+from app.modules.auth.repositories.authentication import audit
+from app.modules.auth.services.authentication import confirm_current_session
+from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
+from app.modules.checkout.models.checkout import CheckoutQuote
+from app.modules.checkout.schemas.checkout import SimulationReconciliation
+from app.modules.ledger.models.entry import PaymentEntry
+from app.modules.payments.models.payment import Payment
+from app.modules.payments.services.payment import payment_for_admin, payment_view, refund, settle
+from app.modules.providers.services.provider import manage_provider
+
+router = APIRouter(tags=["simulated payments"], dependencies=[Depends(auth_ip_budget)])
+Currency = Annotated[str, Path(pattern=r"^[A-Z]{3}$")]
+
+
+@router.get("/admin/simulated-payments/{checkout_id}")
+async def payment_detail(checkout_id: UUID, db: Database, identity: PlatformAdmin):
+    payment = await db.get(Payment, checkout_id)
+    if payment is None:
+        raise HTTPException(404, detail={"code": "PAYMENT_NOT_FOUND"})
+    quote = await db.get(CheckoutQuote, checkout_id)
+    rows = (await db.scalars(select(PaymentEntry).where(
+        PaymentEntry.checkout_id == checkout_id,
+    ).order_by(PaymentEntry.created_at, PaymentEntry.kind))).all()
+    return {
+        **payment_view(payment), "price": quote.price, "provider_id": payment.provider_id,
+        "entries": [{
+            "kind": row.kind, "amount_minor": row.amount_minor, "processor_minor": row.processor_minor,
+            "provider_minor": row.provider_minor, "platform_minor": row.platform_minor,
+            "processing_minor": row.processing_minor, "tax_minor": row.tax_minor,
+            "settlement_id": row.settlement_id, "created_at": row.created_at,
+        } for row in rows],
+    }
+
+
+@router.post("/admin/simulated-payments/{checkout_id}/reconcile")
+async def reconcile_payment(checkout_id: UUID, data: SimulationReconciliation, db: Database, identity: PlatformAdmin):
+    require_simulator()
+    actor = await confirm_current_session(db, identity)
+    payment = await payment_for_admin(db, checkout_id)
+    expected = payment.captured_minor if payment.status == "captured" else 0
+    if payment.status == "authorized" or (payment.reference, expected, payment.currency) != (
+        data.reference, data.captured_minor, data.currency,
+    ):
+        raise HTTPException(409, detail={"code": "SIMULATED_RECONCILIATION_MISMATCH"})
+    if payment.reconciled_at is None:
+        payment.reconciled_at = now()
+        audit(db, "checkout_payment_reconciled", actor.id, checkout_id)
+    return payment_view(payment)
+
+
+@router.post("/admin/simulated-payments/{checkout_id}/refund")
+async def refund_payment(checkout_id: UUID, db: Database, identity: PlatformAdmin):
+    require_simulator()
+    actor = await confirm_current_session(db, identity)
+    payment = await payment_for_admin(db, checkout_id)
+    if payment.status != "refunded":
+        payment = await refund(db, checkout_id)
+        audit(db, "checkout_payment_refunded", actor.id, checkout_id)
+    return payment_view(payment)
+
+
+@router.post("/admin/providers/{provider_id}/simulated-settlements/{currency}", status_code=201)
+async def create_settlement(provider_id: UUID, currency: Currency, db: Database, identity: PlatformAdmin):
+    require_simulator()
+    actor = await confirm_current_session(db, identity)
+    row = await settle(db, provider_id, currency, actor.id)
+    audit(db, "checkout_provider_settled", actor.id, row.id)
+    return {"id": row.id, "provider_id": row.provider_id, "currency": row.currency,
+            "amount_minor": row.amount_minor, "created_at": row.created_at, "mode": "simulated"}
+
+
+@router.get("/providers/{provider_id}/simulated-balance/{currency}")
+async def provider_balance(provider_id: UUID, currency: Currency, db: Database, identity: CurrentUser):
+    await manage_provider(db, provider_id, identity.user.id)
+    outstanding = await db.scalar(select(func.coalesce(func.sum(PaymentEntry.provider_minor), 0)).join(
+        Payment, Payment.checkout_id == PaymentEntry.checkout_id,
+    ).where(Payment.provider_id == provider_id, Payment.currency == currency))
+    return {"provider_id": provider_id, "currency": currency, "pending_minor": outstanding, "mode": "simulated"}

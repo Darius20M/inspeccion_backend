@@ -26,6 +26,7 @@ from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.payments.services import payment as payments
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.repositories.inspection_request import RequestRecord
@@ -67,10 +68,12 @@ async def current_provider(db: AsyncSession, record: RequestRecord) -> tuple[Pro
 
 async def eligible_evaluators(
     db: AsyncSession, record: RequestRecord, provider: Provider, market: Market,
-    evaluator_id: UUID | None = None,
+    evaluator_id: UUID | None = None, *, capabilities: list[str] | None = None,
 ) -> list[EvaluatorView]:
     quote = record.quote
-    query = free_evaluator_schedules(provider, quote.starts_at, quote.ends_at).add_columns(
+    if capabilities is None and record.request.id is not None:
+        capabilities = await payments.request_technician_requirements(db, record.request.id)
+    query = free_evaluator_schedules(provider, quote.starts_at, quote.ends_at, capabilities=capabilities).add_columns(
         Availability.evaluator_id, User.full_name,
     )
     if evaluator_id is not None:
@@ -120,6 +123,7 @@ async def confirm_booking(
     if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
         return booking_view(record), False
     validate_pending(record)
+    await payments.require_request_authorization(db, request.id)
     provider, market = await current_provider(db, record)
     await validate_location(db, record, provider, market, lock=True)
 
@@ -157,5 +161,6 @@ async def confirm_booking(
         request.provider_name = provider_name or provider.display_name
     request.status = "confirmed"
     await db.flush()
+    await payments.mark_assigned(db, request.id, provider.id)
     audit(db, "booking_confirmed", actor_id, booking.id)
     return booking_view(RequestRecord(request, quote, record.rate, booking, block)), True

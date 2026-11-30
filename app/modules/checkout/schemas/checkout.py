@@ -1,0 +1,182 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
+
+from app.modules.auth.schemas.authentication import Input
+from app.modules.eligibility.schemas.coverage import Coordinates
+from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MINOR
+from app.modules.pricing.schemas.rate import Modality, QuoteCenter
+
+Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
+Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
+Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")]
+
+
+class Weights(Input):
+    proximity: Bps
+    reputation: Bps
+    fulfillment: Bps
+    availability: Bps
+    experience: Bps
+    fairness: Bps
+
+    @model_validator(mode="after")
+    def require_total(self):
+        if sum(self.model_dump().values()) != 10_000:
+            raise ValueError("Dispatch weights must sum to 10000 basis points")
+        return self
+
+
+class Rules(Input):
+    base_minor: Annotated[int, Field(ge=1, le=MAX_BASE_MINOR, strict=True)]
+    variation_bps: Bps
+    commission_bps: Bps
+    service_minor: Amount
+    extras: dict[Tag, Amount] = Field(max_length=12)
+    included_meters: Annotated[int, Field(ge=0, le=200_000, strict=True)]
+    per_km_minor: Annotated[int, Field(ge=0, le=MAX_TRAVEL_PER_KM_MINOR, strict=True)]
+    automatic_billable_meters: Annotated[int, Field(ge=0, le=200_000, strict=True)]
+    tax_bps: Bps
+    processing_bps: Bps
+    processing_fixed_minor: Amount
+    cancellation_window_minutes: Annotated[int, Field(ge=0, le=10_080)]
+    cancellation_fee_bps: Bps
+    duration_minutes: Annotated[int, Field(ge=5, le=480)]
+    now_lead_minutes: Annotated[int, Field(ge=1, le=120)]
+    search_minutes: Annotated[int, Field(ge=1, le=180)]
+    round_seconds: Annotated[int, Field(ge=5, le=900)]
+    round_size: Annotated[int, Field(ge=1, le=10)]
+    radii_km: list[Annotated[int, Field(ge=1, le=200, strict=True)]] = Field(min_length=1, max_length=8)
+    weights: Weights
+    required_capabilities: set[Tag] = Field(max_length=32)
+    required_technician_capabilities: set[Tag] = Field(default_factory=set, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_radii(self):
+        if self.radii_km != sorted(set(self.radii_km)):
+            raise ValueError("Dispatch radii must be unique and increasing")
+        if self.round_seconds >= 60 * min(self.search_minutes, self.now_lead_minutes):
+            raise ValueError("A dispatch round must fit inside the search and immediate booking window")
+        if self.automatic_billable_meters > self.radii_km[-1] * 1000:
+            raise ValueError("The automatic travel reference must fit inside the largest radius")
+        return self
+
+
+class TechnicianCapabilities(Input):
+    capabilities: set[Tag] = Field(max_length=64)
+
+
+class ProfileInput(TechnicianCapabilities):
+    reputation_bps: Bps
+    fulfillment_bps: Bps
+    experience_bps: Bps
+
+
+class SearchInput(Input):
+    market_id: UUID
+    service_type_id: UUID
+    vehicle_class_id: UUID
+    modality: Modality
+    timing: Literal["now", "scheduled"]
+    starts_at: AwareDatetime | None = None
+    location: Coordinates
+
+    @model_validator(mode="after")
+    def validate_time(self):
+        if (self.timing == "scheduled") != (self.starts_at is not None):
+            raise ValueError("Scheduled service requires starts_at. Immediate service uses server time.")
+        return self
+
+
+class CheckoutInput(SearchInput):
+    channel: Literal["automatic", "direct"]
+    provider_id: UUID | None = None
+    center_id: UUID | None = None
+    extras: set[Tag] = Field(default_factory=set, max_length=12)
+
+    @model_validator(mode="after")
+    def validate_provider(self):
+        if (self.channel == "direct") != (self.provider_id is not None):
+            raise ValueError("Direct booking requires a provider")
+        if self.center_id is not None and (self.channel != "direct" or self.modality != "center"):
+            raise ValueError("A selected center is only supported for direct center bookings")
+        return self
+
+
+class CustomerPrice(BaseModel):
+    currency: str
+    base_minor: int
+    travel_minor: int
+    service_minor: int
+    extras: dict[str, int]
+    tax_minor: int
+    total_minor: int
+    billable_meters: int
+
+
+class PriceView(CustomerPrice):
+    commission_minor: int
+    processing_minor: int
+    provider_net_minor: int
+    platform_net_minor: int
+
+
+class ProposalCheckoutInput(Input):
+    extras: set[Tag] = Field(default_factory=set, max_length=12)
+
+
+class Confirmation(Input):
+    payment_method: Literal["sim_approved", "sim_declined"]
+
+
+class Acceptance(Input):
+    evaluator_id: UUID | None = None
+
+
+class SimulationReconciliation(Input):
+    reference: UUID
+    captured_minor: Annotated[int, Field(ge=0, le=10_000_000_000, strict=True)]
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+
+
+class LocationOption(BaseModel):
+    provider_id: UUID
+    provider_name: str
+    company_id: UUID | None
+    center_id: UUID | None
+    center: QuoteCenter | None
+    distance_meters: int
+
+
+class CheckoutQuoteView(BaseModel):
+    id: UUID
+    channel: str
+    timing: str
+    starts_at: datetime
+    expires_at: datetime
+    price: CustomerPrice
+    policy_version: int
+    duration_minutes: int
+    cancellation_window_minutes: int
+    cancellation_fee_bps: int
+    location_options: list[LocationOption]
+
+
+class PaymentView(BaseModel):
+    mode: Literal["simulated"]
+    status: str
+    reference: UUID
+    amount_minor: int
+    captured_minor: int
+    currency: str
+    reconciled_at: datetime | None
+
+
+class CheckoutView(CheckoutQuoteView):
+    status: str
+    request_id: UUID | None
+    booking_id: UUID | None
+    assignment_deadline: datetime
+    payment: PaymentView

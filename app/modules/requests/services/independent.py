@@ -16,6 +16,7 @@ from app.modules.dispatch.services.invitation import (
     refill_dispatch,
 )
 from app.modules.markets.models.market import Market
+from app.modules.payments.services.payment import cancel_request_payment
 from app.modules.pricing.services.quote import require_customer, validate_slot
 from app.modules.requests.models.independent import IndependentRequest
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -128,5 +129,6 @@ async def cancel_independent(db: AsyncSession, customer_id: UUID, request_id: UU
         record = await read_request(db, request_id, InspectionRequest.company_id.is_(None))
         block = record.block
     cancel_inspection(db, request, details.starts_at, customer_id, "customer", reason, block)
+    await cancel_request_payment(db, request_id, "customer")
     await close_dispatch(db, request_id, status="closed")
     return independent_view(request, details, booking_id)

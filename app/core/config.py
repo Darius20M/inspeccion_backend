@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     dispatch_window_minutes: int = Field(default=45, ge=1, le=180)
     invitation_ttl_minutes: int = Field(default=10, ge=1, le=60)
     proposal_ttl_minutes: int = Field(default=15, ge=1, le=60)
+    payment_simulation_enabled: bool = False
     maps_api_key: SecretStr | None = None
     maps_timeout_seconds: int = Field(default=5, ge=1, le=15)
     object_storage_endpoint: str | None = None

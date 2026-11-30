@@ -17,6 +17,7 @@ from app.modules.inspections.schemas.inspection import (
     TemplateInput,
     TemplateView,
 )
+from app.modules.payments.services.payment import capture_request
 from app.modules.storage.models.evidence import Evidence
 
 CHECK_VALUES = {"pass", "fail", "not_applicable"}
@@ -171,6 +172,7 @@ async def submit_inspection(
     if await evidence_count(db, inspection.id, "verified") < template.required_photos:
         raise HTTPException(422, detail={"code": "INSPECTION_PHOTOS_REQUIRED",
                                          "required_photos": template.required_photos})
+    await capture_request(db, access.record.request.id)
     timestamp = now()
     inspection.status = "submitted"
     inspection.submitted_at = timestamp

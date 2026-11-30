@@ -1,5 +1,7 @@
 # Arquitectura del marketplace de evaluación vehicular
 
+La implementación de contratación automática y directa, reglas administrativas y pagos simulados se describe en la [guía de contratación y pagos](checkout.md).
+
 **Versión 1.2 · 28 de noviembre de 2026 · Especificación para el MVP**
 
 Basada en la especificación funcional y técnica v1.1. La app móvil y el portal comparten una API central para contratar, ejecutar y pagar inspecciones vehiculares a domicilio o en centros autorizados. Este documento incorpora tarifas configuradas por los proveedores, un estimado zonal y un flujo de selección entre hasta cinco propuestas activas.

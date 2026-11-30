@@ -1,0 +1,84 @@
+# Contratación, asignación y pagos simulados
+
+CHEQUEAO ofrece asignación automática y selección directa. Cada modalidad admite una cita inmediata o programada, a domicilio o en un local. Los importes de la API se expresan en unidades menores de la moneda del mercado. Las fechas programadas requieren zona horaria u offset.
+
+## Habilitar un entorno de prueba
+
+Aplica `alembic upgrade head` en la base de pruebas. Activa `PAYMENT_SIMULATION_ENABLED=true` con `APP_ENV=dev` o `qa`, y ejecuta `python -m app.workers.dispatch_tasks` o el servicio `dispatch-worker` en Docker Compose. Con Compose, exporta la opción en `.env` y recrea los contenedores. Configura `MAPS_API_KEY` para calcular recorridos a domicilio. La selección en local usa la distancia geográfica al local.
+
+Las rutas usan el prefijo `/api/v1`, una clave de aplicación y un token de acceso. Las operaciones administrativas requieren sesión web con TOTP y rol de plataforma. El simulador solo recibe `sim_approved` o `sim_declined`. Producción bloquea la autorización simulada incluso si la opción de entorno está activa.
+
+## Publicar reglas
+
+`PUT /admin/checkout-policies/{market_id}/{service_id}/{vehicle_id}/{modality}` publica una versión para esa combinación. `GET` en la misma ruta devuelve la versión vigente. Cada publicación mantiene las reglas anteriores y las cotizaciones emitidas conservan su versión. Este es un ejemplo de configuración para el piloto.
+
+```json
+{
+  "base_minor": 200000,
+  "variation_bps": 2000,
+  "commission_bps": 1500,
+  "service_minor": 12000,
+  "extras": {"scan": 3000},
+  "included_meters": 2000,
+  "per_km_minor": 7000,
+  "automatic_billable_meters": 4000,
+  "tax_bps": 0,
+  "processing_bps": 300,
+  "processing_fixed_minor": 50,
+  "cancellation_window_minutes": 30,
+  "cancellation_fee_bps": 1000,
+  "duration_minutes": 60,
+  "now_lead_minutes": 10,
+  "search_minutes": 20,
+  "round_seconds": 20,
+  "round_size": 2,
+  "radii_km": [10, 20, 40],
+  "required_capabilities": [],
+  "required_technician_capabilities": [],
+  "weights": {
+    "proximity": 3500,
+    "reputation": 2000,
+    "fulfillment": 1500,
+    "availability": 1000,
+    "experience": 1000,
+    "fairness": 1000
+  }
+}
+```
+
+Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace se aplica a la tarifa de evaluación publicada por el proveedor. Las nuevas tarifas activas fuera de banda se rechazan y las tarifas existentes fuera de la banda vigente se ocultan de las opciones de compra. El perfil administrativo de despacho, en `PUT /admin/providers/{provider_id}/dispatch-profile`, mantiene `capabilities`, `reputation_bps`, `experience_bps` y `fulfillment_bps`. Las señales sin historial tienen valor neutral en el ranking. Las capacidades técnicas personales se verifican en el perfil del técnico mediante `PUT /admin/evaluators/{evaluator_id}/checkout-capabilities`. Las capacidades requeridas pueden quedar vacías para un servicio que no exige certificación adicional.
+
+## Cotizar y confirmar
+
+| Acción | Ruta |
+| --- | --- |
+| Comparar independientes o empresas | `POST /checkout-options` |
+| Obtener el precio definitivo | `POST /checkout-quotes` |
+| Cotizar a partir de una propuesta activa | `POST /independent-requests/{request_id}/proposals/{proposal_id}/checkout-quote` |
+| Confirmar el precio y simular la autorización | `POST /checkout-quotes/{id}/confirm` |
+| Consultar el estado y obtener la reserva | `GET /checkouts/{id}` |
+| Cancelar | `POST /checkouts/{id}/cancel` |
+
+Usa `market_id`, `service_type_id`, `vehicle_class_id`, `modality` (`home` o `center`), `location` (latitud y longitud) y `timing` (`now` o `scheduled`). Para `scheduled` envía `starts_at`. En `now` el servidor calcula la primera hora de inicio tras el plazo operativo configurado y la comunica antes de confirmar. A domicilio, `location` es el destino. En local, es la referencia para buscar locales cercanos.
+
+Para cotizar, añade `channel` (`automatic` o `direct`) y los códigos opcionales de `extras`. El canal directo también requiere `provider_id` y permite elegir un `center_id`. Si se reserva una empresa directamente, su gestor recibe la solicitud y asigna un técnico autorizado usando el flujo de [reservas empresariales](company-bookings.md). Los clientes que buscan propuestas todavía pueden comparar hasta cinco propuestas vigentes y pasar la ganadora al checkout. Cuando existe una política administrativa, las rutas antiguas de confirmación devuelven `USE_MANAGED_CHECKOUT` para exigir la autorización.
+
+El cliente paga evaluación, desplazamiento, cargo de servicio, extras elegidos e impuestos aplicables. La comisión se calcula sobre la evaluación y se resta del neto del proveedor. El proveedor recibe el desplazamiento y los extras. La plataforma absorbe el procesamiento simulado. La tarifa automática a domicilio usa la distancia facturable de la política, común a todos los candidatos. La selección directa usa el recorrido del proveedor. En local el desplazamiento facturado es cero. El importe confirmado queda fijo durante asignación y reasignación. Un cambio de importe exige una nueva cotización y una nueva confirmación del cliente.
+
+## Asignación automática
+
+La preautorización habilita las rondas de ofertas. La búsqueda verifica cuenta, disponibilidad, capacidad, cobertura, servicio, vehículo y capacidades. Ordena por radio y puntaje dentro del radio. La equidad considera asignaciones recientes de checkout, y la disponibilidad considera técnicos elegibles para el horario. El conjunto de candidatos se obtiene al cotizar. La reserva vuelve a verificar las condiciones y el calendario al aceptar.
+
+La bandeja `GET /me/checkout-offers` muestra las ofertas vigentes con distancia, duración, vehículo, zona aproximada y ganancia neta. Los gestores pueden consultar `GET /checkout-offers/{id}/eligible-evaluators` para elegir un técnico. El primer intento válido de `POST /checkout-offers/{id}/accept` reserva en la misma transacción. Las ofertas permiten `/decline` y el ganador puede usar `/withdraw` antes de la cita. La retirada del ganador vuelve a abrir la búsqueda para ese horario y conserva la autorización. Si se agotan los candidatos o vence el plazo, la retención se libera. Cambiar modalidad, fecha o ubicación requiere una nueva elección del cliente.
+
+## Ciclo del pago
+
+La confirmación aprobada crea una sola retención simulada por cotización. La entrega de la inspección captura el pago y registra el asiento. El simulador conserva la retención de una reserva asignada hasta la entrega o cancelación, incluso en citas futuras. Para cancelaciones del cliente dentro de la ventana configurada, el sistema puede capturar el cargo previsto y liberar el remanente. La falta de asignación, el desistimiento del proveedor y la cancelación fuera de ventana liberan la retención tras agotarse cualquier reasignación aplicable.
+
+- `GET /admin/simulated-payments/{checkout_id}` devuelve el desglose y los asientos.
+- `POST /admin/simulated-payments/{checkout_id}/reconcile` compara `reference`, `currency` y `captured_minor` del resultado externo simulado con el saldo neto recibido.
+- `POST /admin/simulated-payments/{checkout_id}/refund` registra un reembolso total. Si ya se simuló la liquidación, registra también su reverso.
+- `GET /providers/{provider_id}/simulated-balance/{currency}` muestra el saldo pendiente al gestor autorizado.
+- `POST /admin/providers/{provider_id}/simulated-settlements/{currency}` agrupa las capturas conciliadas pendientes de ese proveedor y moneda. Si el proveedor es una empresa, el saldo pertenece a la empresa.
+
+La API entrega las ofertas en su bandeja. El envío push y la conexión a un procesador real quedan para la integración siguiente. El procesador real deberá definir vencimiento de autorizaciones, confirmación por webhooks y costos efectivos de liquidación.

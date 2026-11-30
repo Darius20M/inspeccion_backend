@@ -6,12 +6,14 @@ from app.modules.bookings.routers.booking import router as bookings
 from app.modules.calendar.routers.calendar_block import router as calendar
 from app.modules.catalog.routers.service_type import router as catalog
 from app.modules.centers.routers.center import router as centers
+from app.modules.checkout.routers.checkout import router as checkout
 from app.modules.companies.routers.company import admin
 from app.modules.companies.routers.company import router as companies
 from app.modules.dispatch.routers.invitation import router as dispatch
 from app.modules.eligibility.routers.coverage import router as coverage
 from app.modules.inspections.routers.inspection import router as inspections
 from app.modules.markets.routers.market import router as markets
+from app.modules.payments.routers.payment import router as payments
 from app.modules.pricing.routers.rate import router as pricing
 from app.modules.proposals.routers.proposal import router as proposals
 from app.modules.providers.routers.provider import router as providers
@@ -41,3 +43,5 @@ router.include_router(dispatch)
 router.include_router(proposals)
 router.include_router(inspections)
 router.include_router(evidence)
+router.include_router(checkout)
+router.include_router(payments)

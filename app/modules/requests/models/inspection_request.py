@@ -18,7 +18,7 @@ class InspectionRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
-    cancelled_by_kind: Mapped[str | None] = mapped_column(String(8))
+    cancelled_by_kind: Mapped[str | None] = mapped_column(String(9))
     cancellation_reason: Mapped[str | None] = mapped_column(String(250))
 
     __table_args__ = (
@@ -32,7 +32,7 @@ class InspectionRequest(Base):
         ),
         CheckConstraint(
             "(status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL "
-            "AND cancelled_by_kind IS NOT NULL AND cancelled_by_kind IN ('customer', 'company')) OR "
+            "AND cancelled_by_kind IS NOT NULL AND cancelled_by_kind IN ('customer', 'company', 'evaluator')) OR "
             "(status <> 'cancelled' AND cancelled_at IS NULL AND cancelled_by IS NULL "
             "AND cancelled_by_kind IS NULL AND cancellation_reason IS NULL)",
             name="ck_inspection_request_cancellation",

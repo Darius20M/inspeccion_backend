@@ -9,7 +9,7 @@ from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.schemas.rate import QuoteView
 
 RequestStatus = Literal["awaiting_assignment", "confirmed", "cancelled", "expired"]
-ActorKind = Literal["customer", "company"]
+ActorKind = Literal["customer", "company", "evaluator"]
 
 
 class CreateRequest(Input):

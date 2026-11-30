@@ -1,0 +1,133 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import select
+
+from app.api.dependencies import Database
+from app.modules.auth.services.authentication import confirm_current_session
+from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
+from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.checkout.models.checkout import Checkout
+from app.modules.checkout.schemas.checkout import (
+    Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, ProfileInput,
+    ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
+)
+from app.modules.checkout.services import fulfillment, policy, search
+from app.modules.checkout.services.proposal import preview_proposal
+from app.modules.pricing.schemas.rate import Modality
+from app.modules.pricing.services.quote import require_customer
+from app.modules.requests.schemas.inspection_request import CancelRequest
+
+router = APIRouter(tags=["checkout"], dependencies=[Depends(auth_ip_budget)])
+POLICY = "/admin/checkout-policies/{market_id}/{service_id}/{vehicle_id}/{modality}"
+
+
+@router.put(POLICY)
+async def publish_policy(
+    market_id: UUID, service_id: UUID, vehicle_id: UUID, modality: Modality, data: Rules,
+    db: Database, identity: PlatformAdmin,
+):
+    actor = await confirm_current_session(db, identity)
+    return policy.policy_view(await policy.publish(db, market_id, service_id, vehicle_id, modality, data, actor.id))
+
+
+@router.get(POLICY)
+async def read_policy(market_id: UUID, service_id: UUID, vehicle_id: UUID, modality: Modality,
+                      db: Database, identity: PlatformAdmin):
+    row = await policy.current_policy(db, market_id, service_id, vehicle_id, modality)
+    if row is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_POLICY_NOT_FOUND"})
+    return policy.policy_view(row)
+
+
+@router.put("/admin/providers/{provider_id}/dispatch-profile")
+async def write_profile(provider_id: UUID, data: ProfileInput, db: Database, identity: PlatformAdmin):
+    actor = await confirm_current_session(db, identity)
+    return await policy.update_profile(db, provider_id, data, actor.id)
+
+
+@router.put("/admin/evaluators/{evaluator_id}/checkout-capabilities")
+async def write_technician_capabilities(
+    evaluator_id: UUID, data: TechnicianCapabilities, db: Database, identity: PlatformAdmin,
+):
+    actor = await confirm_current_session(db, identity)
+    return await policy.update_technician(db, evaluator_id, data.capabilities, actor.id)
+
+
+@router.post("/checkout-options")
+async def find_checkout_options(data: SearchInput, db: Database, identity: CurrentUser):
+    _, rules, _, matches = await search.search(db, identity.user.id, data)
+    return [search.match_view(match, search.price_match(rules, data, match, automatic=False, extras=set()))
+            for match in matches]
+
+
+@router.post("/checkout-quotes", status_code=201, response_model=CheckoutQuoteView)
+async def preview_checkout(data: CheckoutInput, db: Database, identity: CurrentUser):
+    quote, version = await search.preview(db, identity.user.id, data)
+    return fulfillment.quote_view(quote, version)
+
+
+@router.post("/checkout-quotes/{checkout_id}/confirm", status_code=201, response_model=CheckoutView)
+async def confirm_checkout(checkout_id: UUID, data: Confirmation, response: Response, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    await require_customer(db, actor.id)
+    result, created = await fulfillment.confirm(db, checkout_id, actor.id, data.payment_method)
+    if not created:
+        response.status_code = 200
+    return result
+
+
+@router.get("/checkouts/{checkout_id}", response_model=CheckoutView)
+async def get_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
+    quote = await fulfillment.owned_quote(db, checkout_id, identity.user.id)
+    checkout = await db.scalar(select(Checkout).where(Checkout.id == checkout_id))
+    if checkout is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
+    return await fulfillment.checkout_view(db, checkout, quote)
+
+
+@router.post("/checkouts/{checkout_id}/cancel", response_model=CheckoutView)
+async def cancel_checkout(
+    checkout_id: UUID, db: Database, identity: CurrentUser, data: CancelRequest | None = None,
+):
+    actor = await confirm_current_session(db, identity)
+    return await fulfillment.cancel_owned(db, checkout_id, actor.id, data.reason if data else None)
+
+
+@router.get("/me/checkout-offers")
+async def checkout_offers(db: Database, identity: CurrentUser, limit: PageLimit = 30):
+    return await fulfillment.inbox(db, identity.user.id, limit)
+
+
+@router.get("/checkout-offers/{offer_id}/eligible-evaluators")
+async def offer_evaluators(offer_id: UUID, db: Database, identity: CurrentUser):
+    return await fulfillment.offer_technicians(db, identity.user.id, offer_id)
+
+
+@router.post("/checkout-offers/{offer_id}/accept")
+async def accept_offer(offer_id: UUID, db: Database, identity: CurrentUser, data: Acceptance | None = None):
+    actor = await confirm_current_session(db, identity)
+    return await fulfillment.respond(db, actor.id, offer_id, True, data.evaluator_id if data else None)
+
+
+@router.post("/checkout-offers/{offer_id}/decline")
+async def decline_offer(offer_id: UUID, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    return await fulfillment.respond(db, actor.id, offer_id, False)
+
+
+@router.post("/checkout-offers/{offer_id}/withdraw")
+async def withdraw_offer(offer_id: UUID, db: Database, identity: CurrentUser, data: CancelRequest | None = None):
+    actor = await confirm_current_session(db, identity)
+    return await fulfillment.relinquish(db, actor.id, offer_id, data.reason if data else None)
+
+
+@router.post(
+    "/independent-requests/{request_id}/proposals/{proposal_id}/checkout-quote",
+    status_code=201, response_model=CheckoutQuoteView,
+)
+async def checkout_from_proposal(
+    request_id: UUID, proposal_id: UUID, db: Database, identity: CurrentUser, data: ProposalCheckoutInput | None = None,
+):
+    quote, version = await preview_proposal(db, identity.user.id, request_id, proposal_id, data.extras if data else set())
+    return fulfillment.quote_view(quote, version)

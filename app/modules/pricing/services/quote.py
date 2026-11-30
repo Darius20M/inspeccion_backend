@@ -65,6 +65,8 @@ class Price:
     tax_minor: int
     total_minor: int
     distance_meters: int
+    service_minor: int = 0
+    extras_minor: int = 0
 
 
 def price_for(basis: QuoteBasis, meters: int) -> Price:
@@ -109,7 +111,7 @@ async def charge_quote_budget(db: AsyncSession, customer_id: UUID, *, estimate: 
 
 async def choose_center(
     db: AsyncSession, provider_id: UUID, slot: ServiceSlot, starts_at: datetime, ends_at: datetime,
-    timezone: str, center_id: UUID | None,
+    timezone: str, center_id: UUID | None, near: maps.Point | None = None,
 ) -> Center | None:
     query = (
         select(Center).join(CenterService, CenterService.center_id == Center.id)
@@ -118,6 +120,10 @@ async def choose_center(
     )
     if center_id is not None:
         query = query.where(Center.id == center_id)
+    if near is not None:
+        lat = Center.latitude - near[0]
+        lng = Center.longitude - near[1]
+        query = query.order_by(lat * lat + lng * lng)
     for center in (await db.scalars(query.order_by(Center.id))).all():
         if fits_weekly_hours(center.hours, starts_at, ends_at, timezone) and await center_has_capacity(
             db, center.id, center.capacity, starts_at, ends_at,
@@ -128,9 +134,10 @@ async def choose_center(
 
 async def candidate(
     db: AsyncSession, slot: ServiceSlot, row, starts_at: datetime, center_id: UUID | None = None,
+    *, duration_minutes: int | None = None, near: maps.Point | None = None,
 ) -> QuoteBasis | None:
     provider, market, rate, revision, policy = row
-    ends_at = starts_at + timedelta(minutes=revision.duration_minutes)
+    ends_at = starts_at + timedelta(minutes=duration_minutes or revision.duration_minutes)
     origin = None
     max_drive_meters = None
     center_snapshot = None
@@ -147,7 +154,7 @@ async def candidate(
     if not await evaluator_is_available(db, provider, starts_at, ends_at, market.timezone):
         return None
     if slot.modality == "center":
-        center = await choose_center(db, provider.id, slot, starts_at, ends_at, market.timezone, center_id)
+        center = await choose_center(db, provider.id, slot, starts_at, ends_at, market.timezone, center_id, near)
         if not center:
             return None
         center_id = center.id
@@ -187,7 +194,7 @@ def quote_view(quote: Quote, rate: ProviderRate) -> QuoteView:
         center_id=quote.center_id, center=quote.center_snapshot,
         distance_meters=quote.distance_meters, currency=quote.currency,
         base_minor=quote.base_minor, travel_minor=quote.travel_minor, tax_minor=quote.tax_minor,
-        total_minor=quote.total_minor, starts_at=quote.starts_at.astimezone(UTC),
+        total_minor=quote.total_minor, service_minor=quote.service_minor, extras_minor=quote.extras_minor, starts_at=quote.starts_at.astimezone(UTC),
         ends_at=quote.ends_at.astimezone(UTC), expires_at=quote.expires_at.astimezone(UTC),
     )
 
@@ -215,9 +222,9 @@ async def create_quote(db: AsyncSession, customer_id: UUID, data: QuoteInput) ->
 
 async def store_quote(
     db: AsyncSession, customer_id: UUID, data: ServiceSlot, basis: QuoteBasis, meters: int,
-    *, deadline: datetime | None = None,
+    *, deadline: datetime | None = None, price: Price | None = None,
 ) -> Quote:
-    price = price_for(basis, meters)
+    price = price or price_for(basis, meters)
     timestamp = now()
     expires_at = min(basis.starts_at, timestamp + timedelta(minutes=get_settings().quote_ttl_minutes))
     if deadline is not None:
@@ -231,7 +238,7 @@ async def store_quote(
         destination_latitude=data.destination.latitude if data.destination else None,
         destination_longitude=data.destination.longitude if data.destination else None,
         currency=basis.currency, base_minor=price.base_minor, travel_minor=price.travel_minor,
-        tax_minor=price.tax_minor, total_minor=price.total_minor, distance_meters=price.distance_meters,
+        tax_minor=price.tax_minor, total_minor=price.total_minor, service_minor=price.service_minor, extras_minor=price.extras_minor, distance_meters=price.distance_meters,
         starts_at=basis.starts_at, ends_at=basis.ends_at, created_at=timestamp, expires_at=expires_at,
     )
     db.add(quote)
