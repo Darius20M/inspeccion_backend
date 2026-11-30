@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     proposal_ttl_minutes: int = Field(default=15, ge=1, le=60)
     maps_api_key: SecretStr | None = None
     maps_timeout_seconds: int = Field(default=5, ge=1, le=15)
+    object_storage_endpoint: str | None = None
+    object_storage_access_key: SecretStr | None = None
+    object_storage_secret_key: SecretStr | None = None
+    object_storage_bucket: str | None = None
+    object_storage_region: str = "auto"
+    storage_url_ttl_seconds: int = Field(default=300, ge=30, le=900)
     otp_minutes: int = Field(default=10, ge=1, le=30)
     otp_max_attempts: int = Field(default=5, ge=1, le=10)
     otp_resend_seconds: int = Field(default=60, ge=1)

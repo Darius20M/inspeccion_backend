@@ -35,28 +35,31 @@ def request_records():
     )
 
 
-def booking_access(user_id: UUID):
+def company_booking_member(user_id: UUID, roles: tuple[str, ...]):
+    return select(CompanyMembership.company_id).join(Company).where(
+        CompanyMembership.company_id == InspectionRequest.company_id,
+        CompanyMembership.user_id == user_id, CompanyMembership.active.is_(True),
+        CompanyMembership.role.in_(roles), Company.status == "approved",
+    ).correlate(InspectionRequest).exists()
+
+
+def assigned_evaluator_access(user_id: UUID):
     approved = select(EvaluatorProfile.user_id).where(
         EvaluatorProfile.user_id == user_id, EvaluatorProfile.status == "approved",
     ).exists()
-    member = select(CompanyMembership.company_id).join(Company).where(
-        CompanyMembership.company_id == InspectionRequest.company_id,
-        CompanyMembership.user_id == user_id, CompanyMembership.active.is_(True),
-        Company.status == "approved",
-        or_(
-            CompanyMembership.role.in_(SHOP_MANAGERS),
-            and_(CompanyMembership.role == "EVALUATOR", CalendarBlock.evaluator_id == user_id,
-                 InspectionRequest.status == "confirmed", approved),
-        ),
-    ).correlate(InspectionRequest, CalendarBlock).exists()
     global_evaluator = select(UserRole.user_id).where(
         UserRole.user_id == user_id, UserRole.role == "EVALUATOR", UserRole.status == "active",
     ).exists()
-    independent = and_(
-        InspectionRequest.company_id.is_(None), CalendarBlock.evaluator_id == user_id,
-        InspectionRequest.status == "confirmed", approved, global_evaluator,
+    independent = and_(InspectionRequest.company_id.is_(None), global_evaluator)
+    return and_(
+        CalendarBlock.evaluator_id == user_id, InspectionRequest.status == "confirmed", approved,
+        or_(company_booking_member(user_id, ("EVALUATOR",)), independent),
     )
-    return or_(Quote.customer_id == user_id, member, independent)
+
+
+def booking_access(user_id: UUID):
+    return or_(Quote.customer_id == user_id, company_booking_member(user_id, SHOP_MANAGERS),
+               assigned_evaluator_access(user_id))
 
 
 async def request_page(

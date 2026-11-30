@@ -10,6 +10,8 @@ API para un marketplace de inspecciones vehiculares. El cliente puede contratar 
 
 **Evaluadores independientes.** El cliente puede solicitar una inspección programada, comparar hasta cinco propuestas vigentes y elegir una para confirmar. [Guía de solicitudes independientes](docs/independent-dispatch.md).
 
+**Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. El cliente puede descargar el PDF tras la entrega. [Guía de inspecciones](docs/inspections.md).
+
 ## Alcance del MVP
 
 - Identidad, perfiles y verificación. Empresas con membresías y permisos por organización.
@@ -70,7 +72,7 @@ test -f .env || cp .env.example .env
 docker compose up --build
 ```
 
-La API escucha en el puerto 8000 y lee la conexión a PostgreSQL directamente de `.env`. Con los datos de Neon en ese archivo, `docker compose up --build` arranca la API usando Neon. El perfil `local-db` permite levantar PostGIS cuando necesites una base local. El proceso `dispatch-worker` se inicia junto a la API para renovar las rondas de invitaciones. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
+La API escucha en el puerto 8000 y lee la conexión a PostgreSQL directamente de `.env`. Con los datos de Neon en ese archivo, `docker compose up --build` arranca la API usando Neon. El perfil `local-db` permite levantar PostGIS cuando necesites una base local. Junto a la API se inician `dispatch-worker` para invitaciones e `inspection-worker` para informes y limpieza de cargas. El perfil `workers` permite levantar Redis cuando empiece el trabajo de integración con Celery.
 
 ```bash
 docker compose --profile workers up -d redis
@@ -106,10 +108,11 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `MAPS_API_KEY`, `MAPS_TIMEOUT_SECONDS` | Clave y tiempo de espera del cálculo de rutas a domicilio. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
 | `APP_KEY`, `JWT_SECRET` | Clave de aplicación y firma de los JWT. Usar valores independientes en cada entorno. |
+| `OBJECT_STORAGE_*`, `STORAGE_URL_TTL_SECONDS` | R2 y vigencia de los enlaces a evidencias e informes. |
 | `OTP_SECRET`, `MAIL_ENCRYPTION_KEY`, `TOTP_ENCRYPTION_KEY` | HMAC de OTP, cifrado de correo pendiente y cifrado de secretos del autenticador. |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TIMEOUT` | Transporte para verificación por correo, MFA por correo, recuperación e invitaciones. |
 
-Las variables comentadas en `.env.example` documentan valores para ajustar sesiones y preparar Redis, almacenamiento, push y pagos.
+Las variables comentadas en `.env.example` documentan valores para ajustar sesiones y preparar Redis, push y pagos.
 
 Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB_*` de `.env` según la cadena de conexión del panel. Los campos de base de datos que se definan en `.env.dev` tienen prioridad. FastAPI y Alembic usan Psycopg en modo asíncrono. Docker Compose carga `.env` en el contenedor y usa la conexión definida allí.
 
@@ -124,7 +127,7 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 
 ## Migraciones y pruebas
 
-Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. La revisión `0004_company_bookings` añade solicitudes y reservas de empresa. La revisión `0005_independent_dispatch` incorpora rondas, invitaciones y propuestas independientes. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
+Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. La revisión `0004_company_bookings` añade solicitudes y reservas de empresa. La revisión `0005_independent_dispatch` incorpora rondas, invitaciones y propuestas independientes. La revisión `0006_inspection_reports` agrega plantillas, inspecciones, evidencias e informes. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
 
 Las pruebas de autenticación viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
 

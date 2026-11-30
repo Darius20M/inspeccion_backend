@@ -15,6 +15,14 @@ services:
     healthcheck:
       disable: true
 
+  inspection-worker:
+    build: .
+    env_file: .env
+    command: ["python", "-m", "app.workers.inspection_tasks"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
   db:
     image: postgis/postgis:16-3.5
     profiles: ["local-db"]

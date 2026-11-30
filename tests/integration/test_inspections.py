@@ -1,0 +1,222 @@
+from datetime import datetime, timedelta
+from hashlib import sha256
+from io import BytesIO
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import pytest
+from PIL import Image
+from pypdf import PdfReader
+from sqlalchemy import select
+
+from app.core.security import now
+from app.integrations.storage import client as storage
+from app.modules.inspections.models.report import InspectionReport
+from app.modules.inspections.services import inspection as inspection_service
+from app.modules.inspections.services import report as report_service
+from app.modules.inspections.services.report import render_pending_report
+from app.modules.storage.models.evidence import Evidence
+from app.modules.storage.services.evidence import clean_evidence
+from tests.integration import test_company_bookings as bookings_test
+from tests.integration import test_independent_dispatch as dispatch_test
+from tests.integration.test_authentication import call
+from tests.integration.test_catalog_pricing import expect
+from tests.integration.test_company_bookings import quote_and_submit
+from tests.integration.test_independent_dispatch import invitations, preview
+
+pytestmark = bookings_test.pytestmark
+runtime = bookings_test.runtime
+marketplace = bookings_test.marketplace
+company_offer = bookings_test.company_offer
+dispatch_market = dispatch_test.dispatch_market
+
+CHECKLIST = {
+    "title": "Precompra de prueba",
+    "fields": [
+        {"key": "brakes", "label": "Frenos", "kind": "check"},
+        {"key": "mileage", "label": "Kilometraje", "kind": "integer"},
+        {"key": "body", "label": "Carrocería", "kind": "text", "required": False},
+    ],
+    "required_photos": 1,
+}
+
+
+@pytest.fixture
+def fake_storage(monkeypatch):
+    objects = {}
+
+    def url(key, *arguments):
+        return f"https://mock-r2.invalid/{key}"
+
+    def read(key, size):
+        if key not in objects:
+            raise storage.ObjectMissing
+        value = objects[key]
+        if len(value) != size:
+            raise storage.InvalidObjectSize
+        return value
+
+    def write(key, contents, mime):
+        objects[key] = contents
+
+    def delete(key):
+        objects.pop(key, None)
+
+    monkeypatch.setattr(storage, "upload_url", url)
+    monkeypatch.setattr(storage, "download_url", url)
+    monkeypatch.setattr(storage, "read_object", read)
+    monkeypatch.setattr(storage, "write_object", write)
+    monkeypatch.setattr(storage, "delete_object", delete)
+    return objects
+
+
+def start_payload(photo, client_id, content_type="image/jpeg"):
+    return {"client_id": str(client_id), "content_type": content_type,
+            "size_bytes": len(photo), "sha256": sha256(photo).hexdigest(), "caption": "Vista frontal"}
+
+
+def sample_photo():
+    with Image.new("RGB", (64, 48), "#b33834") as image, BytesIO() as stream:
+        metadata = Image.Exif()
+        metadata[0x010E] = "sensitive metadata for testing"
+        image.save(stream, format="JPEG", exif=metadata)
+        return stream.getvalue()
+
+
+def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_offer, fake_storage, monkeypatch):
+    client, run, ids, actor, company_id, local, _, _ = company_offer
+    _, request = quote_and_submit(client, local, actor["customer"])
+    booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{request['id']}/assign",
+                          {"evaluator_id": str(ids["team"])}, auth=actor["owner"]), 201)
+    template_endpoint = f"/admin/service-types/{local['service_type_id']}/inspection-templates"
+    assert call(client, template_endpoint, CHECKLIST, auth=actor["owner"]).status_code == 403
+    created = expect(call(client, template_endpoint, CHECKLIST, auth=actor["admin"]))
+    assert expect(call(client, template_endpoint, CHECKLIST, auth=actor["admin"])) == created
+    start = f"/bookings/{booking['id']}/inspection/start"
+    assert call(client, start, auth=actor["team"]).status_code == 409
+    starts = datetime.fromisoformat(local["starts_at"]) + timedelta(seconds=1)
+    monkeypatch.setattr(inspection_service, "now", lambda: starts)
+    monkeypatch.setattr(report_service, "now", lambda: starts)
+    assert call(client, start, auth=actor["owner"]).status_code == 404
+    assert call(client, start, auth=actor["busy"]).status_code == 404
+    draft = expect(call(client, start, auth=actor["team"]), 201)
+    assert expect(call(client, start, auth=actor["team"])) == draft
+    assert draft["template"]["version"] == 1 and draft["status"] == "draft"
+    modified = expect(call(client, template_endpoint, {**CHECKLIST, "title": "Otra revisión"}, auth=actor["admin"]))
+    assert modified["version"] == 2
+
+    endpoint = f"/inspections/{draft['id']}"
+    assert call(client, endpoint, method="GET", auth=actor["customer"]).status_code == 404
+    assert call(client, endpoint + "/submit", {"revision": 1}, auth=actor["team"]).json()["code"] == "CHECKLIST_INCOMPLETE"
+    assert call(client, endpoint, {"revision": 1, "answers": {"mileage": {"value": "100"}}},
+                method="PATCH", auth=actor["team"]).status_code == 422
+    draft = expect(call(client, endpoint, {"revision": 1, "answers": {"mileage": {"value": 42_100},
+                "brakes": {"value": "pass", "note": "Observación <literal>"}}, "notes": "Prueba completa"},
+                method="PATCH", auth=actor["team"]))
+    assert draft["revision"] == 2 and draft["template"]["version"] == 1
+    assert call(client, endpoint, {"revision": 1, "notes": "borrador antiguo"},
+                method="PATCH", auth=actor["team"]).status_code == 409
+    assert call(client, endpoint + "/submit", {"revision": 2},
+                auth=actor["team"]).json()["code"] == "INSPECTION_PHOTOS_REQUIRED"
+
+    photo = sample_photo()
+    upload = endpoint + "/evidence/upload-url"
+    upload_data = start_payload(photo, uuid4())
+    assert call(client, upload, upload_data, auth=actor["customer"]).status_code == 404
+    grant = expect(call(client, upload, upload_data, auth=actor["team"]))
+    assert expect(call(client, upload, upload_data, auth=actor["team"]))["evidence_id"] == grant["evidence_id"]
+    assert grant["headers"] == {"Content-Type": "image/jpeg", "Content-Length": str(len(photo))}
+    assert call(client, upload, {**upload_data, "sha256": "a" * 64}, auth=actor["team"]).status_code == 409
+    evidence = f"{endpoint}/evidence/{grant['evidence_id']}"
+    staging = urlsplit(grant["upload_url"]).path.lstrip("/")
+    assert call(client, evidence + "/confirm", auth=actor["team"]).status_code == 409
+    fake_storage[staging] = photo[:-1] + (b"0" if photo[-1:] != b"0" else b"1")
+    assert call(client, evidence + "/confirm", auth=actor["team"]).status_code == 422
+    fake_storage[staging] = photo
+    verified = expect(call(client, evidence + "/confirm", auth=actor["team"]))
+    assert verified["status"] == "verified"
+    [key] = [key for key in fake_storage if "/photos/" in key]
+    committed = fake_storage[key]
+    assert verified["sha256"] == sha256(committed).hexdigest()
+    with Image.open(BytesIO(committed)) as normalized:
+        assert normalized.format == "JPEG" and not normalized.getexif()
+    fake_storage[staging] = b"unexpected overwrite of the temporary object"
+    assert expect(call(client, evidence + "/confirm", auth=actor["team"])) == verified
+    assert fake_storage[key] == committed
+
+    invalid = b"not an image even when declared as JPEG"
+    extra = expect(call(client, upload, start_payload(invalid, uuid4()), auth=actor["team"]))
+    extra_path = f"{endpoint}/evidence/{extra['evidence_id']}"
+    fake_storage[urlsplit(extra["upload_url"]).path.lstrip("/")] = invalid
+    assert call(client, extra_path + "/confirm", auth=actor["team"]).status_code == 422
+    assert call(client, endpoint + "/submit", {"revision": 2},
+                auth=actor["team"]).json()["code"] == "INSPECTION_UPLOADS_PENDING"
+    assert call(client, extra_path, method="DELETE", auth=actor["team"]).status_code == 204
+
+    submitted = expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"]))
+    assert submitted["status"] == "submitted" and submitted["report_status"] == "pending"
+    assert expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"])) == submitted
+    assert call(client, endpoint, {"revision": 3, "notes": "alteración"},
+                method="PATCH", auth=actor["team"]).status_code == 409
+    assert call(client, evidence, method="DELETE", auth=actor["team"]).status_code == 409
+    assert call(client, evidence + "/download", method="GET", auth=actor["outsider"]).status_code == 404
+    assert expect(call(client, evidence + "/download", method="GET", auth=actor["customer"]))["download_url"]
+    assert call(client, endpoint + "/report", method="GET", auth=actor["busy"]).status_code == 404
+
+    write = storage.write_object
+
+    def fail_report(key, content, content_type):
+        if content_type == "application/pdf":
+            raise storage.StorageUnavailable
+        write(key, content, content_type)
+
+    monkeypatch.setattr(storage, "write_object", fail_report)
+    assert run(render_pending_report)
+    pending = expect(call(client, endpoint + "/report", method="GET", auth=actor["customer"]))
+    assert pending["status"] == "pending" and pending["download_url"] is None
+
+    async def force_due(db):
+        report = await db.scalar(select(InspectionReport))
+        assert report.attempts == 1
+        report.next_attempt_at = now()
+        for item in (await db.scalars(select(Evidence))).all():
+            item.cleanup_at = now()
+    run(force_due)
+    monkeypatch.setattr(storage, "write_object", write)
+    assert run(render_pending_report)
+    while run(clean_evidence):
+        pass
+    assert staging not in fake_storage and fake_storage[key] == committed
+
+    ready = expect(call(client, endpoint + "/report", method="GET", auth=actor["customer"]))
+    assert ready["status"] == "ready"
+    binary = fake_storage[urlsplit(ready["download_url"]).path.lstrip("/")]
+    assert ready["size_bytes"] == len(binary) and ready["sha256"] == sha256(binary).hexdigest()
+    pdf = PdfReader(BytesIO(binary))
+    text = "".join(page.extract_text() for page in pdf.pages)
+    assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text
+    assert any(page.images for page in pdf.pages)
+    assert expect(call(client, endpoint, method="GET", auth=actor["owner"]))["report_status"] == "ready"
+
+
+def test_independent_booking_can_be_inspected_by_its_assigned_provider(dispatch_market, fake_storage, monkeypatch):
+    client, _, actors, slot, reviewers = dispatch_market
+    customer = actors["customer"]
+    expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
+                {**CHECKLIST, "required_photos": 0}, auth=actors["admin"]))
+    request = expect(call(client, "/independent-requests", {**slot, "modality": "center"}, auth=customer,
+                          extra={"Idempotency-Key": "independent-inspection"}), 201)
+    assigned, invitation = next(iter(invitations(client, reviewers).items()))
+    price = preview(client, reviewers[assigned], invitation["id"])
+    proposal = expect(call(client, f"/dispatch-invitations/{invitation['id']}/proposals",
+                           {"quote_id": price["id"]}, auth=reviewers[assigned]), 201)
+    booking = expect(call(client, f"/independent-requests/{request['id']}/proposals/{proposal['id']}/select",
+                          auth=customer), 201)
+    due = datetime.fromisoformat(slot["starts_at"]) + timedelta(seconds=1)
+    monkeypatch.setattr(inspection_service, "now", lambda: due)
+    booking_path = f"/bookings/{booking['id']}/inspection"
+    another = next(name for name in reviewers if name != assigned)
+    assert call(client, booking_path + "/start", auth=reviewers[another]).status_code == 404
+    active = expect(call(client, booking_path + "/start", auth=reviewers[assigned]), 201)
+    assert active["booking_id"] == booking["id"]
+    assert call(client, booking_path, method="GET", auth=customer).status_code == 404

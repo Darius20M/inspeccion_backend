@@ -1,0 +1,31 @@
+"""Generate submitted inspection reports and clean temporary R2 uploads."""
+import asyncio
+from logging import getLogger
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_engine
+from app.modules.inspections.services.report import render_pending_report
+from app.modules.storage.services.evidence import clean_evidence
+
+
+async def run() -> None:
+    engine = get_engine()
+    try:
+        while True:
+            worked = False
+            for task in (render_pending_report, clean_evidence):
+                try:
+                    async with AsyncSession(engine) as db, db.begin():
+                        worked = await task(db) or worked
+                except SQLAlchemyError as error:
+                    getLogger(__name__).warning("Inspection worker database operation failed (%s)", type(error).__name__)
+            if not worked:
+                await asyncio.sleep(5)
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

@@ -17,6 +17,7 @@ from app.modules.companies.models import company  # noqa: F401
 from app.modules.dispatch.models import invitation  # noqa: F401
 from app.modules.eligibility.models import coverage  # noqa: F401
 from app.modules.evaluators.models import evaluator  # noqa: F401
+from app.modules.inspections.models import inspection, report  # noqa: F401
 from app.modules.markets.models import market  # noqa: F401
 from app.modules.memberships.models import membership  # noqa: F401
 from app.modules.pricing.models import rate  # noqa: F401
@@ -26,6 +27,7 @@ from app.modules.requests.models import (
     independent,  # noqa: F401
     inspection_request,  # noqa: F401
 )
+from app.modules.storage.models import evidence  # noqa: F401
 from app.modules.users.models import user  # noqa: F401
 
 target_metadata = Base.metadata
