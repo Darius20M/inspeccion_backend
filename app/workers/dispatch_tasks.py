@@ -1,0 +1,29 @@
+"""Expire invitations and refill scheduled independent requests."""
+import asyncio
+from logging import getLogger
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_engine
+from app.modules.dispatch.services.invitation import run_dispatch_round
+
+
+async def run() -> None:
+    engine = get_engine()
+    try:
+        while True:
+            try:
+                async with AsyncSession(engine) as db, db.begin():
+                    processed = await run_dispatch_round(db)
+            except SQLAlchemyError as error:
+                getLogger(__name__).warning("Independent dispatch unavailable (%s)", type(error).__name__)
+                processed = False
+            if not processed:
+                await asyncio.sleep(5)
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

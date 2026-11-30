@@ -11,9 +11,9 @@ class InspectionRequest(Base):
     __tablename__ = "inspection_requests"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    quote_id: Mapped[UUID] = mapped_column(ForeignKey("quotes.id"), unique=True)
-    company_id: Mapped[UUID] = mapped_column(ForeignKey("companies.id"))
-    provider_name: Mapped[str] = mapped_column(String(120))
+    quote_id: Mapped[UUID | None] = mapped_column(ForeignKey("quotes.id"), unique=True)
+    company_id: Mapped[UUID | None] = mapped_column(ForeignKey("companies.id"))
+    provider_name: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(24))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -22,8 +22,14 @@ class InspectionRequest(Base):
     cancellation_reason: Mapped[str | None] = mapped_column(String(250))
 
     __table_args__ = (
-        CheckConstraint("status IN ('awaiting_assignment', 'confirmed', 'cancelled')",
-                        name="ck_inspection_request_status"),
+        CheckConstraint(
+            "(company_id IS NOT NULL AND quote_id IS NOT NULL AND provider_name IS NOT NULL "
+            "AND status IN ('awaiting_assignment', 'confirmed', 'cancelled')) OR "
+            "(company_id IS NULL AND ((quote_id IS NULL AND provider_name IS NULL "
+            "AND status IN ('collecting', 'expired', 'cancelled')) OR "
+            "(quote_id IS NOT NULL AND provider_name IS NOT NULL AND status IN ('confirmed', 'cancelled'))))",
+            name="ck_inspection_request_channel",
+        ),
         CheckConstraint(
             "(status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL "
             "AND cancelled_by_kind IS NOT NULL AND cancelled_by_kind IN ('customer', 'company')) OR "

@@ -8,10 +8,13 @@ from app.modules.catalog.routers.service_type import router as catalog
 from app.modules.centers.routers.center import router as centers
 from app.modules.companies.routers.company import admin
 from app.modules.companies.routers.company import router as companies
+from app.modules.dispatch.routers.invitation import router as dispatch
 from app.modules.eligibility.routers.coverage import router as coverage
 from app.modules.markets.routers.market import router as markets
 from app.modules.pricing.routers.rate import router as pricing
+from app.modules.proposals.routers.proposal import router as proposals
 from app.modules.providers.routers.provider import router as providers
+from app.modules.requests.routers.independent import router as independent_requests
 from app.modules.requests.routers.inspection_request import (
     router as inspection_requests,
 )
@@ -31,3 +34,6 @@ router.include_router(calendar)
 router.include_router(pricing)
 router.include_router(inspection_requests)
 router.include_router(bookings)
+router.include_router(independent_requests)
+router.include_router(dispatch)
+router.include_router(proposals)

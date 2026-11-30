@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
+from sqlalchemy import and_
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
@@ -35,7 +36,8 @@ COMPANY_REQUEST = "/companies/{company_id}/inspection-requests/{request_id}"
 
 @router.get("/inspection-requests", response_model=list[RequestView])
 async def customer_requests(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
-    records = await request_page(db, Quote.customer_id == identity.user.id, before, limit)
+    records = await request_page(db, and_(Quote.customer_id == identity.user.id,
+                                          InspectionRequest.company_id.is_not(None)), before, limit)
     return [request_view(record) for record in records]
 
 
@@ -50,7 +52,8 @@ async def submit_request(data: CreateRequest, response: Response, db: Database, 
 
 @router.get("/inspection-requests/{request_id}", response_model=RequestView)
 async def customer_request(request_id: UUID, db: Database, identity: CurrentUser):
-    record = await read_request(db, request_id, Quote.customer_id == identity.user.id)
+    record = await read_request(db, request_id, and_(Quote.customer_id == identity.user.id,
+                                                 InspectionRequest.company_id.is_not(None)))
     return request_view(record)
 
 
@@ -59,7 +62,8 @@ async def customer_cancel_request(
     request_id: UUID, db: Database, identity: CurrentUser, data: CancelRequest | None = None,
 ):
     user = await confirm_current_session(db, identity)
-    record = await read_request(db, request_id, Quote.customer_id == user.id, lock=True)
+    record = await read_request(db, request_id, and_(Quote.customer_id == user.id,
+                                                 InspectionRequest.company_id.is_not(None)), lock=True)
     return await cancel_request(db, record, user.id, "customer", data.reason if data else None)
 
 

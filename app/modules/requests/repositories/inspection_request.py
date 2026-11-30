@@ -11,6 +11,7 @@ from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
+from app.modules.users.models.user import UserRole
 
 SHOP_MANAGERS = ("OWNER", "ADMIN")
 
@@ -48,7 +49,14 @@ def booking_access(user_id: UUID):
                  InspectionRequest.status == "confirmed", approved),
         ),
     ).correlate(InspectionRequest, CalendarBlock).exists()
-    return or_(Quote.customer_id == user_id, member)
+    global_evaluator = select(UserRole.user_id).where(
+        UserRole.user_id == user_id, UserRole.role == "EVALUATOR", UserRole.status == "active",
+    ).exists()
+    independent = and_(
+        InspectionRequest.company_id.is_(None), CalendarBlock.evaluator_id == user_id,
+        InspectionRequest.status == "confirmed", approved, global_evaluator,
+    )
+    return or_(Quote.customer_id == user_id, member, independent)
 
 
 async def request_page(

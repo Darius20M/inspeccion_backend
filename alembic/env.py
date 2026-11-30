@@ -14,13 +14,18 @@ from app.modules.calendar.models import calendar_block  # noqa: F401
 from app.modules.catalog.models import service_type  # noqa: F401
 from app.modules.centers.models import center  # noqa: F401
 from app.modules.companies.models import company  # noqa: F401
+from app.modules.dispatch.models import invitation  # noqa: F401
 from app.modules.eligibility.models import coverage  # noqa: F401
 from app.modules.evaluators.models import evaluator  # noqa: F401
 from app.modules.markets.models import market  # noqa: F401
 from app.modules.memberships.models import membership  # noqa: F401
 from app.modules.pricing.models import rate  # noqa: F401
+from app.modules.proposals.models import proposal  # noqa: F401
 from app.modules.providers.models import provider  # noqa: F401
-from app.modules.requests.models import inspection_request  # noqa: F401
+from app.modules.requests.models import (
+    independent,  # noqa: F401
+    inspection_request,  # noqa: F401
+)
 from app.modules.users.models import user  # noqa: F401
 
 target_metadata = Base.metadata

@@ -36,7 +36,7 @@ class CancellationView(BaseModel):
 
 
 class FulfillmentView(BaseModel):
-    company_id: UUID
+    company_id: UUID | None
     provider_name: str
     quote: QuoteView
     destination: Coordinates | None

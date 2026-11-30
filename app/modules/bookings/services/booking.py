@@ -47,7 +47,7 @@ def booking_view(record: RequestRecord) -> BookingView:
 
 
 def validate_pending(record: RequestRecord) -> None:
-    if record.request.status != "awaiting_assignment":
+    if record.request.status not in {"awaiting_assignment", "collecting"}:
         raise HTTPException(409, detail={"code": "REQUEST_NOT_ASSIGNABLE"})
     if record.quote.starts_at <= now():
         raise HTTPException(409, detail={"code": "REQUEST_EXPIRED"})
@@ -114,6 +114,7 @@ async def validate_location(
 
 async def confirm_booking(
     db: AsyncSession, record: RequestRecord, evaluator_id: UUID, actor_id: UUID,
+    *, provider_name: str | None = None,
 ) -> tuple[BookingView, bool]:
     request, quote = record.request, record.quote
     if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
@@ -124,8 +125,11 @@ async def confirm_booking(
 
     # Lock the professional before re-reading their work schedule. Calendar
     # writers take the same lock, and PostgreSQL enforces the global overlap rule.
-    member = await db.get(CompanyMembership, (request.company_id, evaluator_id))
-    if not member or not member.active or member.role != "EVALUATOR":
+    if request.company_id is not None:
+        member = await db.get(CompanyMembership, (request.company_id, evaluator_id))
+        if not member or not member.active or member.role != "EVALUATOR":
+            raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
+    elif provider.evaluator_id != evaluator_id:
         raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
     profile = await db.get(EvaluatorProfile, evaluator_id, with_for_update=True)
     if not profile or profile.status != "approved":
@@ -148,6 +152,9 @@ async def confirm_booking(
     booking = Booking(request_id=request.id, calendar_block_id=block.id, evaluator_name=available[0].full_name,
                       confirmed_at=now())
     db.add(booking)
+    if request.company_id is None:
+        request.quote_id = quote.id
+        request.provider_name = provider_name or provider.display_name
     request.status = "confirmed"
     await db.flush()
     audit(db, "booking_confirmed", actor_id, booking.id)

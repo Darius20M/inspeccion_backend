@@ -1,4 +1,4 @@
-from datetime import UTC
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -89,7 +89,9 @@ async def create_request(db: AsyncSession, customer_id: UUID, quote_id: UUID) ->
         raise HTTPException(404, detail={"code": "QUOTE_NOT_FOUND"})
     quote, rate = row
 
-    existing = (await db.execute(request_records().where(InspectionRequest.quote_id == quote_id))).one_or_none()
+    existing = (await db.execute(request_records().where(
+        InspectionRequest.quote_id == quote_id, InspectionRequest.company_id.is_not(None),
+    ))).one_or_none()
     if existing:
         return request_view(RequestRecord(*existing)), False
 
@@ -113,13 +115,20 @@ async def create_request(db: AsyncSession, customer_id: UUID, quote_id: UUID) ->
 async def cancel_request(
     db: AsyncSession, record: RequestRecord, actor_id: UUID, kind: ActorKind, reason: str | None,
 ) -> RequestView:
-    request = record.request
+    cancel_inspection(db, record.request, record.quote.starts_at, actor_id, kind, reason, record.block)
+    return request_view(record)
+
+
+def cancel_inspection(
+    db: AsyncSession, request: InspectionRequest, starts_at: datetime, actor_id: UUID,
+    kind: ActorKind, reason: str | None, block: CalendarBlock | None = None,
+) -> None:
     if request.status == "cancelled":
-        return request_view(record)
+        return
     timestamp = now()
-    if timestamp >= record.quote.starts_at:
+    if timestamp >= starts_at or request.status == "expired":
         raise HTTPException(409, detail={"code": "CANCELLATION_WINDOW_CLOSED"})
-    if record.block and record.block.status != "confirmed":
+    if block and block.status != "confirmed":
         raise HTTPException(409, detail={"code": "BOOKING_NOT_CANCELLABLE"})
 
     request.status = "cancelled"
@@ -127,7 +136,6 @@ async def cancel_request(
     request.cancelled_by = actor_id
     request.cancelled_by_kind = kind
     request.cancellation_reason = reason
-    if record.block:
-        record.block.status = "cancelled"
+    if block:
+        block.status = "cancelled"
     audit(db, "inspection_cancelled", actor_id, request.id)
-    return request_view(record)

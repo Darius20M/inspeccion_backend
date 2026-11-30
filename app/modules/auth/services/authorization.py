@@ -64,7 +64,7 @@ async def auth_ip_budget(
         scope, quota = "refresh_ip", settings.refresh_ip_limit
     elif name == "password_change":
         scope, quota = "password_change_ip", settings.login_ip_limit
-    elif name == "quote_inspection":
+    elif name in {"quote_inspection", "preview_proposal"}:
         scope, quota = "quote_ip", settings.quote_ip_limit
     elif name == "estimate_inspection":
         scope, quota = "estimate_ip", settings.estimate_ip_limit

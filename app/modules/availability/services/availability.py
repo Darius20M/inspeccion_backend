@@ -72,15 +72,16 @@ def free_evaluator_schedules(provider: Provider, starts_at: datetime, ends_at: d
     busy = exists(select(CalendarBlock.id).where(
         CalendarBlock.evaluator_id == Availability.evaluator_id, *overlapping_blocks(starts_at, ends_at),
     ))
-    query = select(Availability.hours).where(Availability.company_id == provider.company_id, ~busy)
+    query = select(Availability.hours).join(User, User.id == Availability.evaluator_id).where(
+        Availability.company_id == provider.company_id, ~busy,
+        User.active.is_(True), User.email_verified_at.is_not(None),
+    )
     if provider.company_id:
         query = (
             query.join(CompanyMembership, and_(CompanyMembership.user_id == Availability.evaluator_id,
                                               CompanyMembership.company_id == provider.company_id))
-            .join(User, User.id == Availability.evaluator_id)
             .join(EvaluatorProfile, EvaluatorProfile.user_id == Availability.evaluator_id)
             .where(CompanyMembership.active.is_(True), CompanyMembership.role == "EVALUATOR",
-                   User.active.is_(True), User.email_verified_at.is_not(None),
                    EvaluatorProfile.status == "approved")
         )
     else:

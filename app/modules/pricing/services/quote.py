@@ -209,9 +209,19 @@ async def create_quote(db: AsyncSession, customer_id: UUID, data: QuoteInput) ->
     else:
         meters = 0
 
+    quote = await store_quote(db, customer_id, data, basis, meters)
+    return quote_view(quote, await db.get(ProviderRate, quote.rate_id))
+
+
+async def store_quote(
+    db: AsyncSession, customer_id: UUID, data: ServiceSlot, basis: QuoteBasis, meters: int,
+    *, deadline: datetime | None = None,
+) -> Quote:
     price = price_for(basis, meters)
     timestamp = now()
     expires_at = min(basis.starts_at, timestamp + timedelta(minutes=get_settings().quote_ttl_minutes))
+    if deadline is not None:
+        expires_at = min(expires_at, deadline)
     if expires_at <= timestamp:
         raise HTTPException(409, detail={"code": "OFFER_OR_SLOT_UNAVAILABLE"})
     quote = Quote(
@@ -226,7 +236,7 @@ async def create_quote(db: AsyncSession, customer_id: UUID, data: QuoteInput) ->
     )
     db.add(quote)
     await db.flush()
-    return quote_view(quote, await db.get(ProviderRate, quote.rate_id))
+    return quote
 
 
 async def load_quote(db: AsyncSession, customer_id: UUID, quote_id: UUID) -> QuoteView:

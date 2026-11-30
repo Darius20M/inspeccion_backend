@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     estimate_user_limit: int = Field(default=8, ge=1)
     quote_ttl_minutes: int = Field(default=15, ge=1, le=60)
     quote_horizon_days: int = Field(default=180, ge=1, le=365)
+    dispatch_window_minutes: int = Field(default=45, ge=1, le=180)
+    invitation_ttl_minutes: int = Field(default=10, ge=1, le=60)
+    proposal_ttl_minutes: int = Field(default=15, ge=1, le=60)
     maps_api_key: SecretStr | None = None
     maps_timeout_seconds: int = Field(default=5, ge=1, le=15)
     otp_minutes: int = Field(default=10, ge=1, le=30)
