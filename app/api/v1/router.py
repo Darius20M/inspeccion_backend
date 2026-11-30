@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.modules.auth.routers.authentication import auth, me
 from app.modules.availability.routers.availability import router as availability
+from app.modules.bookings.routers.booking import router as bookings
 from app.modules.calendar.routers.calendar_block import router as calendar
 from app.modules.catalog.routers.service_type import router as catalog
 from app.modules.centers.routers.center import router as centers
@@ -11,6 +12,9 @@ from app.modules.eligibility.routers.coverage import router as coverage
 from app.modules.markets.routers.market import router as markets
 from app.modules.pricing.routers.rate import router as pricing
 from app.modules.providers.routers.provider import router as providers
+from app.modules.requests.routers.inspection_request import (
+    router as inspection_requests,
+)
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(auth)
@@ -25,3 +29,5 @@ router.include_router(coverage)
 router.include_router(availability)
 router.include_router(calendar)
 router.include_router(pricing)
+router.include_router(inspection_requests)
+router.include_router(bookings)

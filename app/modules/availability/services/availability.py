@@ -38,8 +38,8 @@ def fits_weekly_hours(
     return False
 
 
-async def require_professional(db: AsyncSession, evaluator_id: UUID) -> None:
-    profile = await db.get(EvaluatorProfile, evaluator_id)
+async def require_professional(db: AsyncSession, evaluator_id: UUID, *, lock: bool = False) -> None:
+    profile = await db.get(EvaluatorProfile, evaluator_id, with_for_update=lock, populate_existing=lock)
     if not profile or profile.status != "approved":
         raise HTTPException(403, detail={"code": "APPROVED_EVALUATOR_REQUIRED"})
 
@@ -58,6 +58,7 @@ async def read_availability(db: AsyncSession, evaluator_id: UUID, company_id: UU
 
 
 async def update_availability(db: AsyncSession, evaluator_id: UUID, data: AvailabilityInput) -> None:
+    await require_professional(db, evaluator_id, lock=True)
     row = await read_availability(db, evaluator_id, data.company_id)
     hours = data.model_dump(mode="json")["hours"]
     if row is None:
@@ -67,9 +68,7 @@ async def update_availability(db: AsyncSession, evaluator_id: UUID, data: Availa
     audit(db, "availability_updated", evaluator_id, data.company_id)
 
 
-async def evaluator_is_available(
-    db: AsyncSession, provider: Provider, starts_at: datetime, ends_at: datetime, timezone: str,
-) -> bool:
+def free_evaluator_schedules(provider: Provider, starts_at: datetime, ends_at: datetime):
     busy = exists(select(CalendarBlock.id).where(
         CalendarBlock.evaluator_id == Availability.evaluator_id, *overlapping_blocks(starts_at, ends_at),
     ))
@@ -86,4 +85,11 @@ async def evaluator_is_available(
         )
     else:
         query = query.where(Availability.evaluator_id == provider.evaluator_id)
+    return query
+
+
+async def evaluator_is_available(
+    db: AsyncSession, provider: Provider, starts_at: datetime, ends_at: datetime, timezone: str,
+) -> bool:
+    query = free_evaluator_schedules(provider, starts_at, ends_at)
     return any(fits_weekly_hours(hours, starts_at, ends_at, timezone) for hours in (await db.scalars(query)).all())

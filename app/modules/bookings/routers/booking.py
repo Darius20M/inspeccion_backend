@@ -1,0 +1,75 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import and_, select
+
+from app.api.dependencies import Database
+from app.modules.auth.services.authentication import confirm_current_session
+from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.schemas.booking import BookingView
+from app.modules.bookings.services.booking import booking_view
+from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.pricing.models.rate import Quote
+from app.modules.requests.models.inspection_request import InspectionRequest
+from app.modules.requests.repositories.inspection_request import (
+    RequestRecord,
+    booking_access,
+    request_page,
+    request_records,
+)
+from app.modules.requests.schemas.inspection_request import CancelRequest
+from app.modules.requests.services.inspection_request import (
+    cancel_request,
+    read_request,
+)
+
+router = APIRouter(tags=["bookings"], dependencies=[Depends(auth_ip_budget)])
+
+
+def booking_not_found() -> HTTPException:
+    return HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
+
+
+@router.get("/bookings", response_model=list[BookingView])
+async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
+    scope = and_(Booking.id.is_not(None), Quote.customer_id == identity.user.id)
+    records = await request_page(db, scope, before, limit, booking_cursor=True)
+    return [booking_view(record) for record in records]
+
+
+@router.get("/me/assigned-bookings", response_model=list[BookingView])
+async def assigned_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
+    scope = and_(
+        CalendarBlock.evaluator_id == identity.user.id,
+        InspectionRequest.status == "confirmed",
+        booking_access(identity.user.id),
+    )
+    records = await request_page(db, scope, before, limit, booking_cursor=True)
+    return [booking_view(record) for record in records]
+
+
+@router.get("/bookings/{booking_id}", response_model=BookingView)
+async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser):
+    statement = request_records().where(Booking.id == booking_id, booking_access(identity.user.id))
+    row = (await db.execute(statement)).one_or_none()
+    if row is None:
+        raise booking_not_found()
+    return booking_view(RequestRecord(*row))
+
+
+@router.post("/bookings/{booking_id}/cancel", response_model=BookingView)
+async def customer_cancel_booking(
+    booking_id: UUID, db: Database, identity: CurrentUser, data: CancelRequest | None = None,
+):
+    user = await confirm_current_session(db, identity)
+    owned = select(Booking.request_id).join(InspectionRequest, InspectionRequest.id == Booking.request_id).join(
+        Quote, Quote.id == InspectionRequest.quote_id,
+    ).where(Booking.id == booking_id, Quote.customer_id == user.id)
+    request_id = await db.scalar(owned)
+    if request_id is None:
+        raise booking_not_found()
+    record = await read_request(db, request_id, Quote.customer_id == user.id, lock=True)
+    await cancel_request(db, record, user.id, "customer", data.reason if data else None)
+    return booking_view(record)

@@ -6,6 +6,8 @@ API para un marketplace de inspecciones vehiculares. El cliente puede contratar 
 
 **Catálogo y tarifas.** Ya se pueden configurar mercados, servicios, categorías de vehículo, cobertura, locales y horarios. La API cotiza inspecciones programadas a domicilio o en local y calcula estimados del canal independiente. [Guía de catálogo y tarifas](docs/catalog-pricing.md).
 
+**Reservas programadas.** El cliente puede enviar una solicitud desde una cotización propia. La empresa puede asignar un evaluador, confirmar el horario y cancelar. [Guía de reservas con empresa](docs/company-bookings.md).
+
 ## Alcance del MVP
 
 - Identidad, perfiles y verificación. Empresas con membresías y permisos por organización.
@@ -120,7 +122,7 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 
 ## Migraciones y pruebas
 
-Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
+Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. La revisión `0004_company_bookings` añade solicitudes y reservas de empresa. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
 
 Las pruebas de autenticación viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
 

@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.modules.auth.models import authentication  # noqa: F401
 from app.modules.availability.models import availability  # noqa: F401
+from app.modules.bookings.models import booking  # noqa: F401
 from app.modules.calendar.models import calendar_block  # noqa: F401
 from app.modules.catalog.models import service_type  # noqa: F401
 from app.modules.centers.models import center  # noqa: F401
@@ -19,6 +20,7 @@ from app.modules.markets.models import market  # noqa: F401
 from app.modules.memberships.models import membership  # noqa: F401
 from app.modules.pricing.models import rate  # noqa: F401
 from app.modules.providers.models import provider  # noqa: F401
+from app.modules.requests.models import inspection_request  # noqa: F401
 from app.modules.users.models import user  # noqa: F401
 
 target_metadata = Base.metadata

@@ -58,7 +58,7 @@ Llama a `POST /quotes` con `provider_id`, `service_type_id`, `vehicle_class_id`,
 
 La cotización se guarda con su vigencia, moneda y versiones exactas de tarifa y política. En local, también conserva una copia de la dirección y coordenadas publicadas al cotizar. El importe base y los demás conceptos se expresan en **unidades monetarias menores**. El recargo se calcula sobre los metros de ruta que exceden los incluidos y se redondea al entero más cercano. La política del mercado puede aplicar impuestos configurados en puntos básicos al precio base más desplazamiento. Cualquier cambio posterior conserva el importe de las cotizaciones ya emitidas.
 
-El propietario de una cotización puede consultar la copia guardada en `GET /quotes/{id}`. La cotización informa disponibilidad al momento del cálculo. La reserva, el bloqueo del cupo y la confirmación serán operaciones del módulo de reservas.
+El propietario de una cotización puede consultar la copia guardada en `GET /quotes/{id}`. La cotización informa disponibilidad al momento del cálculo. Para contratar una empresa y confirmar el horario, utiliza el flujo de solicitud y asignación. [Reservas programadas con empresa](company-bookings.md)
 
 ## Estimado para evaluadores independientes
 

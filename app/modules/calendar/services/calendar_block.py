@@ -14,7 +14,7 @@ from app.modules.calendar.schemas.calendar_block import CalendarBlockInput
 
 
 async def add_absence(db: AsyncSession, evaluator_id: UUID, data: CalendarBlockInput) -> CalendarBlock:
-    await require_professional(db, evaluator_id)
+    await require_professional(db, evaluator_id, lock=True)
     timestamp = now()
     if data.starts_at < timestamp or data.ends_at > timestamp + timedelta(days=366):
         raise HTTPException(422, detail={"code": "INVALID_CALENDAR_INTERVAL"})

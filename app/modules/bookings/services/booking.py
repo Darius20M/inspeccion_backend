@@ -1,0 +1,154 @@
+from datetime import UTC
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import now
+from app.modules.auth.repositories.authentication import audit
+from app.modules.availability.models.availability import Availability
+from app.modules.availability.services.availability import (
+    fits_weekly_hours,
+    free_evaluator_schedules,
+)
+from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.schemas.booking import BookingView
+from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.calendar.repositories.calendar_block import (
+    center_has_capacity,
+    release_expired,
+)
+from app.modules.catalog.models.service_type import ServiceType, VehicleClass
+from app.modules.centers.models.center import Center, CenterService
+from app.modules.eligibility.models.coverage import HomeCoverage
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.markets.models.market import Market
+from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.providers.models.provider import Provider
+from app.modules.providers.repositories.provider import published_providers
+from app.modules.requests.repositories.inspection_request import RequestRecord
+from app.modules.requests.schemas.inspection_request import EvaluatorView
+from app.modules.requests.services.inspection_request import (
+    evaluator_view,
+    fulfillment_view,
+)
+from app.modules.users.models.user import User
+
+
+def booking_view(record: RequestRecord) -> BookingView:
+    booking, block = record.booking, record.block
+    return BookingView(
+        **fulfillment_view(record).model_dump(), id=booking.id, request_id=record.request.id,
+        status=record.request.status, confirmed_at=booking.confirmed_at.astimezone(UTC),
+        evaluator=evaluator_view(booking, block),
+    )
+
+
+def validate_pending(record: RequestRecord) -> None:
+    if record.request.status != "awaiting_assignment":
+        raise HTTPException(409, detail={"code": "REQUEST_NOT_ASSIGNABLE"})
+    if record.quote.starts_at <= now():
+        raise HTTPException(409, detail={"code": "REQUEST_EXPIRED"})
+
+
+async def current_provider(db: AsyncSession, record: RequestRecord) -> tuple[Provider, Market]:
+    quote, rate = record.quote, record.rate
+    provider = await db.scalar(published_providers().where(
+        Provider.id == rate.provider_id, Provider.company_id == record.request.company_id,
+    ))
+    service = await db.get(ServiceType, rate.service_type_id)
+    vehicle_class = await db.get(VehicleClass, rate.vehicle_class_id)
+    if provider is None or not service.active or not vehicle_class.active:
+        raise HTTPException(409, detail={"code": "OFFER_UNAVAILABLE"})
+    return provider, await db.get(Market, quote.market_id)
+
+
+async def eligible_evaluators(
+    db: AsyncSession, record: RequestRecord, provider: Provider, market: Market,
+    evaluator_id: UUID | None = None,
+) -> list[EvaluatorView]:
+    quote = record.quote
+    query = free_evaluator_schedules(provider, quote.starts_at, quote.ends_at).add_columns(
+        Availability.evaluator_id, User.full_name,
+    )
+    if evaluator_id is not None:
+        query = query.where(Availability.evaluator_id == evaluator_id)
+    rows = await db.execute(query.order_by(User.full_name, Availability.evaluator_id))
+    return [EvaluatorView(id=user_id, full_name=name) for hours, user_id, name in rows
+            if fits_weekly_hours(hours, quote.starts_at, quote.ends_at, market.timezone)]
+
+
+async def list_eligible_evaluators(db: AsyncSession, record: RequestRecord) -> list[EvaluatorView]:
+    validate_pending(record)
+    provider, market = await current_provider(db, record)
+    await validate_location(db, record, provider, market)
+    return await eligible_evaluators(db, record, provider, market)
+
+
+async def validate_location(
+    db: AsyncSession, record: RequestRecord, provider: Provider, market: Market, *, lock: bool = False,
+) -> None:
+    quote = record.quote
+    if quote.center_id is None:
+        coverage = await db.get(HomeCoverage, provider.id)
+        if not coverage or quote.distance_meters > coverage.max_drive_meters:
+            raise HTTPException(409, detail={"code": "HOME_COVERAGE_UNAVAILABLE"})
+        return
+
+    query = select(Center).join(CenterService, CenterService.center_id == Center.id).where(
+        Center.id == quote.center_id, Center.provider_id == provider.id, Center.active.is_(True),
+        CenterService.service_type_id == record.rate.service_type_id,
+    )
+    if lock:
+        query = query.with_for_update(of=Center)
+    center = await db.scalar(query)
+    if center is None or not fits_weekly_hours(center.hours, quote.starts_at, quote.ends_at, market.timezone):
+        raise HTTPException(409, detail={"code": "CENTER_UNAVAILABLE"})
+    if any(getattr(center, field) != quote.center_snapshot[field] for field in ("address", "latitude", "longitude")):
+        raise HTTPException(409, detail={"code": "CENTER_LOCATION_CHANGED"})
+    if not await center_has_capacity(db, center.id, center.capacity, quote.starts_at, quote.ends_at):
+        raise HTTPException(409, detail={"code": "CENTER_AT_CAPACITY"})
+
+
+async def confirm_booking(
+    db: AsyncSession, record: RequestRecord, evaluator_id: UUID, actor_id: UUID,
+) -> tuple[BookingView, bool]:
+    request, quote = record.request, record.quote
+    if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
+        return booking_view(record), False
+    validate_pending(record)
+    provider, market = await current_provider(db, record)
+    await validate_location(db, record, provider, market, lock=True)
+
+    # Lock the professional before re-reading their work schedule. Calendar
+    # writers take the same lock, and PostgreSQL enforces the global overlap rule.
+    member = await db.get(CompanyMembership, (request.company_id, evaluator_id))
+    if not member or not member.active or member.role != "EVALUATOR":
+        raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
+    profile = await db.get(EvaluatorProfile, evaluator_id, with_for_update=True)
+    if not profile or profile.status != "approved":
+        raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
+    available = await eligible_evaluators(db, record, provider, market, evaluator_id)
+    if not available:
+        raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
+    validate_pending(record)
+    await release_expired(db, evaluator_id)
+    block = CalendarBlock(evaluator_id=evaluator_id, center_id=quote.center_id, source="booking",
+                          starts_at=quote.starts_at, ends_at=quote.ends_at, status="confirmed")
+    db.add(block)
+    try:
+        await db.flush()
+    except IntegrityError as error:
+        if getattr(error.orig, "sqlstate", None) == "23P01":
+            raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"}) from None
+        raise
+
+    booking = Booking(request_id=request.id, calendar_block_id=block.id, evaluator_name=available[0].full_name,
+                      confirmed_at=now())
+    db.add(booking)
+    request.status = "confirmed"
+    await db.flush()
+    audit(db, "booking_confirmed", actor_id, booking.id)
+    return booking_view(RequestRecord(request, quote, record.rate, booking, block)), True
