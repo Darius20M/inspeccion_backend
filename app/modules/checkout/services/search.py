@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -9,12 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import now
-from app.modules.availability.services.availability import fits_weekly_hours, free_evaluator_schedules
+from app.modules.availability.services.availability import (
+    eligible_evaluator_schedules, fits_weekly_hours, free_evaluator_schedules,
+)
 from app.modules.centers.models.center import Center, CenterService
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
 from app.modules.checkout.schemas.checkout import CheckoutInput, CustomerPrice, LocationOption, PriceView, Rules, SearchInput
 from app.modules.checkout.services.policy import current_policy, price_for_checkout, within_band
 from app.modules.eligibility.models.coverage import HomeCoverage
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.markets.models.market import Market
 from app.modules.pricing.models.rate import Quote
 from app.modules.proposals.models.proposal import Proposal
@@ -52,6 +55,7 @@ class Match:
     distance_meters: int = 0
     radius_index: int = 0
     score: int = 0
+    criteria_warnings: list[str] = field(default_factory=list)
 
 
 async def find_policy(db: AsyncSession, data: SearchInput) -> tuple[CheckoutPolicy, Rules]:
@@ -129,24 +133,51 @@ async def load_candidates(
         basis = await candidate(
             db, slot, row, slot.starts_at, center_id, near=near,
             duration_minutes=rules.duration_minutes if automatic else None,
+            require_availability=not (automatic and slot.modality == "home"),
         )
         if basis is None:
             continue
         origin = basis.origin if basis.center is None else (basis.center.latitude, basis.center.longitude)
         meters = round(great_circle_meters(origin, near))
-        if meters > rules.radii_km[-1] * 1000 and provider_id is None:
+        if meters > rules.radii_km[-1] * 1000 and provider_id is None and not automatic:
             continue
-        schedules = await db.scalars(free_evaluator_schedules(
-            provider, basis.starts_at, basis.ends_at, capabilities=sorted(rules.required_technician_capabilities),
+        capabilities = sorted(rules.required_technician_capabilities)
+        all_schedules = list(await db.scalars(eligible_evaluator_schedules(provider)))
+        qualified_schedules = list(await db.scalars(
+            eligible_evaluator_schedules(provider, capabilities=capabilities),
         ))
-        available_count = sum(
-            fits_weekly_hours(hours, basis.starts_at, basis.ends_at, market.timezone) for hours in schedules
-        )
-        if available_count == 0:
+        schedules = list(await db.scalars(free_evaluator_schedules(
+            provider, basis.starts_at, basis.ends_at, capabilities=capabilities,
+        )))
+        if capabilities:
+            if provider.evaluator_id is not None:
+                evaluator_profile = await db.get(EvaluatorProfile, provider.evaluator_id)
+                if not evaluator_profile or not set(capabilities).issubset(evaluator_profile.capabilities):
+                    continue
+            elif all_schedules and not qualified_schedules:
+                continue
+        # Calendar conflicts remain a hard stop. Weekly hours are a soft preference
+        # for roaming automatic requests and are shown to the evaluator as a warning.
+        if all_schedules and not schedules:
             continue
+        if not qualified_schedules and provider.company_id is not None:
+            continue
+        available_count = sum(fits_weekly_hours(hours, basis.starts_at, basis.ends_at, market.timezone)
+                              for hours in schedules)
+        if available_count == 0 and not (automatic and slot.modality == "home"):
+            continue
+        warnings = []
+        if automatic and slot.modality == "home":
+            if not all_schedules:
+                warnings.append("schedule_not_configured")
+            elif available_count == 0:
+                warnings.append("outside_schedule")
+            if not within_band(rate.base_minor, rules):
+                warnings.append("price_outside_range")
         matches.append(Match(basis, provider.display_name, provider.company_id,
                              signals.get("reputation_bps"), signals.get("experience_bps"),
-                             signals.get("fulfillment_bps"), available_count, counts.get(provider.id, 0), meters))
+                             signals.get("fulfillment_bps"), max(1, available_count),
+                             counts.get(provider.id, 0), meters, criteria_warnings=warnings))
     return matches
 
 
@@ -168,6 +199,8 @@ async def rank_matches(
         if radius is None and restrict_radius:
             return None
         match.radius_index = radius if radius is not None else len(rules.radii_km)
+        if radius is None and "outside_customer_radius" not in match.criteria_warnings:
+            match.criteria_warnings.append("outside_customer_radius")
         proximity = max(0, 10_000 - match.distance_meters * 10 // rules.radii_km[-1])
         availability = 10_000 - 5_000 // match.available_count
         fairness = 10_000 // (1 + match.recent_assignments)
@@ -199,7 +232,7 @@ async def search(
     matches = await load_candidates(db, data, slot, rules, automatic=automatic,
                                     provider_id=provider_id, center_id=center_id)
     await db.commit()
-    ranked = await rank_matches(slot, rules, matches, restrict_radius=provider_id is None)
+    ranked = await rank_matches(slot, rules, matches, restrict_radius=provider_id is None and not automatic)
     return policy, rules, slot, ranked
 
 
@@ -293,6 +326,7 @@ async def preview(
         db.add(CheckoutOffer(
             checkout_id=quote.id, booking_quote_id=booking_quote.id, provider_id=match.basis.provider_id,
             rank=rank, radius_index=match.radius_index, status="queued",
-            details={"distance_meters": match.distance_meters, "origin": match.basis.origin},
+            details={"distance_meters": match.distance_meters, "origin": match.basis.origin,
+                     "criteria_warnings": match.criteria_warnings},
         ))
     return quote, policy.version

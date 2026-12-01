@@ -28,6 +28,10 @@ class SearchRequest(BaseModel):
     approximate: bool
     location_label: str
     distance_meters: int
+    criteria_warnings: list[Literal[
+        "outside_schedule", "schedule_not_configured", "price_outside_range",
+        "outside_customer_radius", "outside_evaluator_radius",
+    ]] = Field(default_factory=list)
     amount_minor: int
     currency: str
     notified_at: datetime

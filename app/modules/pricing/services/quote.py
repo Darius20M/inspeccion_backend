@@ -135,6 +135,7 @@ async def choose_center(
 async def candidate(
     db: AsyncSession, slot: ServiceSlot, row, starts_at: datetime, center_id: UUID | None = None,
     *, duration_minutes: int | None = None, near: maps.Point | None = None,
+    require_availability: bool = True,
 ) -> QuoteBasis | None:
     provider, market, rate, revision, policy = row
     ends_at = starts_at + timedelta(minutes=duration_minutes or revision.duration_minutes)
@@ -151,7 +152,7 @@ async def candidate(
         # A small tolerance avoids excluding the edge before the road-distance check.
         if great_circle_meters(origin, destination) > max_drive_meters + 50:
             return None
-    if not await evaluator_is_available(db, provider, starts_at, ends_at, market.timezone):
+    if require_availability and not await evaluator_is_available(db, provider, starts_at, ends_at, market.timezone):
         return None
     if slot.modality == "center":
         center = await choose_center(db, provider.id, slot, starts_at, ends_at, market.timezone, center_id, near)

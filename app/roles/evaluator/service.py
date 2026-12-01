@@ -154,6 +154,11 @@ async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, e
                          position=position, approximate=not exact,
                          location_label="Zona aproximada del cliente" if not exact else "Punto de encuentro del cliente",
                          distance_meters=round(great_circle_meters((presence.latitude, presence.longitude), (position.latitude, position.longitude))),
+                         criteria_warnings=list(offer.details.get("criteria_warnings", [])) + (
+                             ["outside_evaluator_radius"] if not in_search_radius(
+                                 presence, point["latitude"], point["longitude"],
+                             ) else []
+                         ),
                          amount_minor=quote.price["provider_net_minor"], currency=quote.price["currency"],
                          notified_at=offer.notified_at, expires_at=offer.expires_at)
 
@@ -182,9 +187,7 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
     for record in records:
         _, _, quote, _, _ = record
         if quote.timing == "now" and quote.details["modality"] == "home":
-            location = quote.details["location"]
-            if in_search_radius(presence, location["latitude"], location["longitude"]):
-                result.requests.append(await checkout_view(db, record, presence))
+            result.requests.append(await checkout_view(db, record, presence))
     result.requests.sort(key=lambda row: (row.distance_meters, row.expires_at, str(row.id)))
     result.requests = result.requests[:20]
     return result

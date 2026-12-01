@@ -32,7 +32,7 @@ from app.modules.requests.repositories.inspection_request import RequestRecord
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.users.models.user import User
 from app.roles.evaluator.models import SearchPresence
-from app.roles.evaluator.presence import active_searches, in_search_radius
+from app.roles.evaluator.presence import active_searches
 
 MANAGERS = ("OWNER", "ADMIN")
 LIVE_DISPATCH_RECHECK = timedelta(seconds=5)
@@ -98,17 +98,15 @@ async def offer_rows(db: AsyncSession, checkout_id: UUID, *filters) -> list[Chec
 async def immediate_providers(
     db: AsyncSession, quote: CheckoutQuote, offers: list[CheckoutOffer], timestamp: datetime,
 ) -> dict[UUID, bool]:
-    """Map available providers to whether they have a connected independent evaluator."""
+    """Include any online independent evaluator; their preferred radius is a soft warning."""
     providers = (await db.execute(published_providers().with_only_columns(Provider.id, Provider.evaluator_id).where(
         Provider.id.in_({offer.provider_id for offer in offers}),
     ))).all()
     evaluators = [evaluator_id for _, evaluator_id in providers if evaluator_id is not None]
-    location = quote.details["location"]
     positions = await db.scalars(active_searches(timestamp).where(SearchPresence.user_id.in_(evaluators)))
-    nearby = {presence.user_id for presence in positions
-              if in_search_radius(presence, location["latitude"], location["longitude"])}
+    online = {presence.user_id for presence in positions}
     return {provider_id: evaluator_id is not None for provider_id, evaluator_id in providers
-            if evaluator_id is None or evaluator_id in nearby}
+            if evaluator_id is None or evaluator_id in online}
 
 
 async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) -> None:
@@ -215,7 +213,11 @@ async def materialize(
         checkout.next_action_at = checkout.deadline
     else:
         assigned_id = evaluator_id if provider.company_id else provider.evaluator_id
-        await confirm_booking(db, record, assigned_id, actor_id)
+        await confirm_booking(
+            db, record, assigned_id, actor_id,
+            allow_outside_schedule=("outside_schedule" in offer.details.get("criteria_warnings", [])
+                                    or "schedule_not_configured" in offer.details.get("criteria_warnings", [])),
+        )
     if proposal is not None:
         proposal.status = "accepted"
         await db.flush()

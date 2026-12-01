@@ -120,7 +120,7 @@ async def validate_location(
 
 async def confirm_booking(
     db: AsyncSession, record: RequestRecord, evaluator_id: UUID, actor_id: UUID,
-    *, provider_name: str | None = None,
+    *, provider_name: str | None = None, allow_outside_schedule: bool = False,
 ) -> tuple[BookingView, bool]:
     request, quote = record.request, record.quote
     if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
@@ -161,7 +161,10 @@ async def confirm_booking(
     if active_booking:
         raise HTTPException(409, detail={"code": "EVALUATOR_HAS_ACTIVE_BOOKING"})
     available = await eligible_evaluators(db, record, provider, market, evaluator_id)
-    if not available:
+    if not available and not allow_outside_schedule:
+        raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
+    evaluator = await db.get(User, evaluator_id)
+    if not evaluator or not evaluator.active or evaluator.email_verified_at is None:
         raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
     validate_pending(record)
     await release_expired(db, evaluator_id)
@@ -175,7 +178,8 @@ async def confirm_booking(
             raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"}) from None
         raise
 
-    booking = Booking(request_id=request.id, calendar_block_id=block.id, evaluator_name=available[0].full_name,
+    booking = Booking(request_id=request.id, calendar_block_id=block.id,
+                      evaluator_name=available[0].full_name if available else evaluator.full_name,
                       confirmed_at=now())
     db.add(booking)
     if request.company_id is None:
