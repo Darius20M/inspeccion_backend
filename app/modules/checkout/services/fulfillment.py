@@ -67,6 +67,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
     booking_id = await db.scalar(select(Booking.id).where(Booking.request_id == checkout.request_id))
     return {
         **quote_view(quote, policy.version).model_dump(),
+        "location": quote.details.get("location"), "vehicle_description": quote.details.get("vehicle_description"),
         "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking_id,
         "assignment_deadline": checkout.deadline.astimezone(UTC), "payment": payments.payment_view(payment),
     }

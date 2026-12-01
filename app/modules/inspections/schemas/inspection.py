@@ -82,6 +82,19 @@ class InspectionView(BaseModel):
     report_status: Literal["pending", "ready", "failed"] | None
 
 
+class ActiveInspectionView(BaseModel):
+    request_id: UUID
+    vehicle_class: str
+    started_at: datetime
+
+
+class ActiveReservationView(BaseModel):
+    request_id: UUID
+    vehicle_class: str
+    display_at: datetime
+    status: Literal["in_progress", "scheduled"]
+
+
 class ReportView(BaseModel):
     id: UUID
     version: int

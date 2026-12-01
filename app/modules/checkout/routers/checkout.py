@@ -4,13 +4,16 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 
 from app.api.dependencies import Database
+from app.core.config import get_settings
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
+from app.modules.catalog.models.service_type import ServiceType, VehicleClass
+from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
-from app.modules.checkout.models.checkout import Checkout
+from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.checkout.schemas.checkout import (
     Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
-    ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
+    PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
 )
 from app.modules.checkout.services import alternatives, fulfillment, policy, search
 from app.modules.checkout.services.proposal import preview_proposal
@@ -61,6 +64,23 @@ async def find_checkout_options(data: SearchInput, db: Database, identity: Curre
             for match in matches]
 
 
+@router.post("/checkout-base-estimate")
+async def base_estimate(data: GuidedSearchInput, db: Database, identity: CurrentUser):
+    await require_customer(db, identity.user.id)
+    market = await db.get(Market, data.market_id)
+    service = await db.get(ServiceType, data.service_type_id)
+    vehicle = await db.get(VehicleClass, data.vehicle_class_id)
+    if not all(entry and entry.active for entry in (market, service, vehicle)):
+        raise HTTPException(404, detail={"code": "CHECKOUT_CATALOG_NOT_FOUND"})
+    current = await policy.current_policy(db, market.id, service.id, vehicle.id, data.modality)
+    base = current.rules["base_minor"] if current else None
+    if base is None and (market.name, market.currency, service.code, vehicle.code, data.modality) == (
+        "Santo Domingo", "DOP", "precompra", "suv", "home",
+    ):
+        base = get_settings().santo_domingo_home_suv_base_minor
+    return {"base_minor": base, "currency": market.currency}
+
+
 @router.post("/checkout-search", response_model=GuidedSearchView)
 async def find_checkout_alternatives(data: GuidedSearchInput, db: Database, identity: CurrentUser):
     return await alternatives.guided_search(db, identity.user.id, data)
@@ -89,6 +109,28 @@ async def get_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
     if checkout is None:
         raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
     return await fulfillment.checkout_view(db, checkout, quote)
+
+
+@router.get("/me/payment-methods")
+async def payment_methods(db: Database, identity: CurrentUser):
+    await require_customer(db, identity.user.id)
+    settings = get_settings()
+    if settings.app_env != "prod" and settings.payment_simulation_enabled:
+        return [{"id": "sim_approved", "label": "Tarjeta de prueba", "live": False}]
+    return []
+
+
+@router.get("/me/pending-checkouts", response_model=list[PendingCheckoutView])
+async def pending_checkouts(db: Database, identity: CurrentUser):
+    query = (
+        select(Checkout.id, Checkout.status, CheckoutQuote.starts_at,
+               CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"))
+        .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
+        .where(CheckoutQuote.customer_id == identity.user.id, Checkout.status.in_(("searching", "awaiting_assignment")))
+        .order_by(Checkout.created_at.desc(), Checkout.id)
+        .limit(20)
+    )
+    return [PendingCheckoutView(**row) for row in (await db.execute(query)).mappings()]
 
 
 @router.post("/checkouts/{checkout_id}/cancel", response_model=CheckoutView)

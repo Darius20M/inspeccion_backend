@@ -96,6 +96,7 @@ class CheckoutInput(SearchInput):
     channel: Channel
     provider_id: UUID | None = None
     center_id: UUID | None = None
+    vehicle_description: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     extras: set[Tag] = Field(default_factory=set, max_length=12)
 
     @model_validator(mode="after")
@@ -177,6 +178,7 @@ class GuidedSearchOption(LocationOption):
 class GuidedSearchView(BaseModel):
     stage: SearchStage
     options: list[GuidedSearchOption]
+    map_areas: list[Coordinates] = Field(default_factory=list)
 
 
 class CheckoutQuoteView(BaseModel):
@@ -204,8 +206,17 @@ class PaymentView(BaseModel):
 
 
 class CheckoutView(CheckoutQuoteView):
+    location: Coordinates | None = None
+    vehicle_description: str | None = None
     status: str
     request_id: UUID | None
     booking_id: UUID | None
     assignment_deadline: datetime
     payment: PaymentView
+
+
+class PendingCheckoutView(BaseModel):
+    id: UUID
+    starts_at: datetime
+    vehicle_description: str | None = None
+    status: Literal["searching", "awaiting_assignment"]

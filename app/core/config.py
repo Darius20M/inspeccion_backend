@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     invitation_ttl_minutes: int = Field(default=10, ge=1, le=60)
     proposal_ttl_minutes: int = Field(default=15, ge=1, le=60)
     payment_simulation_enabled: bool = False
+    santo_domingo_home_suv_base_minor: int | None = Field(default=None, gt=0)
+    mapbox_access_token: SecretStr | None = None
     maps_api_key: SecretStr | None = None
     maps_timeout_seconds: int = Field(default=5, ge=1, le=15)
     object_storage_endpoint: str | None = None

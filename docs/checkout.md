@@ -4,7 +4,7 @@ CHEQUEAO ofrece asignación automática y selección directa. Cada modalidad adm
 
 ## Habilitar un entorno de prueba
 
-Aplica `alembic upgrade head` en la base de pruebas. Activa `PAYMENT_SIMULATION_ENABLED=true` con `APP_ENV=dev` o `qa`, y ejecuta `python -m app.workers.dispatch_tasks` o el servicio `dispatch-worker` en Docker Compose. Con Compose, exporta la opción en `.env` y recrea los contenedores. Configura `MAPS_API_KEY` para calcular recorridos a domicilio. La selección en local usa la distancia geográfica al local.
+Aplica `alembic upgrade head` en la base de pruebas. Activa `PAYMENT_SIMULATION_ENABLED=true` con `APP_ENV=dev` o `qa`, y ejecuta `python -m app.workers.dispatch_tasks` o el servicio `dispatch-worker` en Docker Compose. Con Compose, exporta la opción en `.env` y recrea los contenedores. Configura `MAPS_API_KEY` o `MAPBOX_ACCESS_TOKEN` para calcular recorridos a domicilio. La selección en local usa la distancia geográfica al local.
 
 Las rutas usan el prefijo `/api/v1`, una clave de aplicación y un token de acceso. Las operaciones administrativas requieren sesión web con TOTP y rol de plataforma. El simulador solo recibe `sim_approved` o `sim_declined`. Producción bloquea la autorización simulada incluso si la opción de entorno está activa.
 
@@ -47,6 +47,12 @@ Las rutas usan el prefijo `/api/v1`, una clave de aplicación y un token de acce
 ```
 
 Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace se aplica a la tarifa de evaluación publicada por el proveedor. Las nuevas tarifas activas fuera de banda se rechazan y las tarifas existentes fuera de la banda vigente se ocultan de las opciones de compra. El perfil administrativo de despacho, en `PUT /admin/providers/{provider_id}/dispatch-profile`, mantiene `capabilities`, `reputation_bps`, `experience_bps` y `fulfillment_bps`. Las señales sin historial tienen valor neutral en el ranking. Las capacidades técnicas personales se verifican en el perfil del técnico mediante `PUT /admin/evaluators/{evaluator_id}/checkout-capabilities`. Las capacidades requeridas pueden quedar vacías para un servicio que no exige certificación adicional.
+
+## Estimación y métodos de pago
+
+`POST /checkout-base-estimate` recibe los criterios de búsqueda y devuelve la tarifa base del mercado en unidades menores. Para la precompra SUV a domicilio en Santo Domingo, `SANTO_DOMINGO_HOME_SUV_BASE_MINOR=500000` permite mostrar RD$5,000 antes de publicar la política de contratación. Una política publicada tiene prioridad. El total reservable requiere una cotización vigente con disponibilidad.
+
+`GET /me/payment-methods` devuelve los métodos que ofrece el adaptador instalado. La app de contratación a domicilio muestra únicamente los que tienen `live=true`. Una pasarela con autorización de fondos es necesaria para habilitar el pago con tarjeta.
 
 ## Cotizar y confirmar
 

@@ -19,6 +19,7 @@ from app.modules.checkout.schemas.checkout import (
 )
 from app.modules.checkout.services import search
 from app.modules.checkout.services.policy import current_policy, within_band
+from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.markets.models.market import Market
 from app.modules.pricing.schemas.rate import ServiceSlot
 from app.modules.pricing.services.quote import charge_quote_budget, great_circle_meters, validate_slot
@@ -41,7 +42,12 @@ def result(stage: SearchStage, data: GuidedSearchInput, rules: Rules, matches: l
         price = search.price_match(rules, data, match, automatic=automatic, extras=set())
         view = search.match_view(match, price)
         options.append(GuidedSearchOption(**view, quote_input=quote_input))
-    return GuidedSearchView(stage=stage, options=options)
+    areas = dict.fromkeys(
+        (round(match.basis.origin[0], 2), round(match.basis.origin[1], 2)) for match in matches[:MAX_OPTIONS]
+    ) if data.modality == "home" else {}
+    return GuidedSearchView(stage=stage, options=options, map_areas=[
+        Coordinates(latitude=latitude, longitude=longitude) for latitude, longitude in areas
+    ])
 
 
 async def at_requested_time(

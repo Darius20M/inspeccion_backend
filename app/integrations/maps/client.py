@@ -16,10 +16,23 @@ async def driving_distance(origin: Point, destination: Point) -> int:
     if origin == destination:
         return 0
     settings = get_settings()
-    if not settings.maps_api_key:
+    if not settings.maps_api_key and not settings.mapbox_access_token:
         raise HTTPException(503, detail={"code": "MAPS_NOT_CONFIGURED"})
     try:
         async with httpx.AsyncClient(timeout=settings.maps_timeout_seconds, trust_env=False) as client:
+            if not settings.maps_api_key:
+                coordinates = f"{origin[1]},{origin[0]};{destination[1]},{destination[0]}"
+                result = await client.get(f"https://api.mapbox.com/directions/v5/mapbox/driving/{coordinates}",
+                                          params={"access_token": settings.mapbox_access_token.get_secret_value(),
+                                                  "overview": "false"})
+                result.raise_for_status()
+                routes = result.json().get("routes", [])
+                if not routes:
+                    raise HTTPException(422, detail={"code": "DRIVING_ROUTE_NOT_FOUND"})
+                meters = routes[0]["distance"]
+                if type(meters) not in (float, int) or not 0 <= meters <= 100_000_000:
+                    raise ValueError("Invalid route distance")
+                return round(meters)
             result = await client.post(ROUTES_URL, headers={
                 "X-Goog-Api-Key": settings.maps_api_key.get_secret_value(),
                 "X-Goog-FieldMask": "routes.distanceMeters",
