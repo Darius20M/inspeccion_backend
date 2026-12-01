@@ -13,7 +13,7 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 from app.modules.auth.models import authentication  # noqa: F401
 from app.modules.availability.models import availability  # noqa: F401
-from app.modules.bookings.models import booking  # noqa: F401
+from app.modules.bookings.models import booking, journey  # noqa: F401
 from app.modules.calendar.models import calendar_block  # noqa: F401
 from app.modules.catalog.models import service_type  # noqa: F401
 from app.modules.centers.models import center  # noqa: F401
@@ -36,6 +36,7 @@ from app.modules.requests.models import (
 )
 from app.modules.storage.models import evidence  # noqa: F401
 from app.modules.users.models import user  # noqa: F401
+from app.modules.vehicles.models import vehicle  # noqa: F401
 from app.roles.evaluator import models as evaluator_realtime  # noqa: F401
 
 target_metadata = Base.metadata

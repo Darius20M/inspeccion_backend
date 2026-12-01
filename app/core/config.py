@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, HttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     santo_domingo_home_suv_base_minor: int | None = Field(default=None, gt=0)
     mapbox_access_token: SecretStr | None = None
     maps_api_key: SecretStr | None = None
+    maps_osrm_url: HttpUrl | None = None
     maps_timeout_seconds: int = Field(default=5, ge=1, le=15)
     realtime_test_requests_enabled: bool = False
     realtime_listen_enabled: bool = True

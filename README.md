@@ -110,6 +110,7 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `DB_SSLMODE` | TLS de PostgreSQL. Desarrollo local usa `disable`. QA y producción parten de `verify-full` y requieren un certificado de servidor válido para su hostname. |
 | `DB_CHANNEL_BINDING` | Vincula la autenticación de PostgreSQL con TLS. Configura `require` cuando la cadena de conexión de Neon indique `channel_binding=require`. |
 | `MAPS_API_KEY`, `MAPS_TIMEOUT_SECONDS` | Clave y tiempo de espera del cálculo de rutas a domicilio. |
+| `MAPBOX_ACCESS_TOKEN`, `MAPS_OSRM_URL` | Proveedor de rutas del seguimiento. Usa Mapbox o la URL base de un OSRM administrado, por ejemplo `https://rutas.example.com`. OSRM también sirve como fuente de distancia para cotización cuando no hay otra clave de rutas. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
 | `APP_KEY`, `JWT_SECRET` | Clave de aplicación y firma de los JWT. Usar valores independientes en cada entorno. |
 | `PAYMENT_SIMULATION_ENABLED` | Activa el simulador de pagos en dev y QA. Producción lo bloquea. |
@@ -135,6 +136,14 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembic/versions/`. Al añadir modelos, impórtalos en `alembic/env.py` para registrarlos en los metadatos que usa la autogeneración. La revisión `0001_auth_identity` instala las tablas de identidad, sesiones, roles, membresías y correo. La revisión `0002_auth_login_backoff` almacena la espera progresiva del login. La revisión `0003_catalog_pricing` instala mercados, tarifas, locales, agenda y cotizaciones. La revisión `0004_company_bookings` añade solicitudes y reservas de empresa. La revisión `0005_independent_dispatch` incorpora rondas, invitaciones y propuestas independientes. La revisión `0006_inspection_reports` agrega plantillas, inspecciones, evidencias e informes. La revisión `0007_managed_checkout` añade las reglas de contratación, las ofertas automáticas y el registro financiero simulado. Aplica las migraciones con `alembic upgrade head` o `docker compose exec api alembic upgrade head`. Para entregar los correos configura SMTP y ejecuta `python -m app.workers.email_tasks` en un proceso aparte.
 
 Las pruebas viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
+
+`tests/integration/test_booking_journey.py` cubre asignación, desplazamiento, llegada, entrega y acceso a la ubicación. Para usar geometría vial real en esa prueba, configura `LIVE_TEST_OSRM_URL` con una instancia OSRM. Las coordenadas del recorrido se inyectan desde el test. La app móvil usa el GPS del dispositivo.
+
+### Catálogo de vehículos
+
+La migración `0011_vehicle_models` crea la tabla del catálogo. `0012_booking_journeys_catalog` carga la instantánea, habilita el seguimiento y conserva los modelos y las categorías ya existentes. `GET /api/v1/vehicle-models` admite búsqueda por marca o modelo y paginación con `after`. La cotización comprueba que el año y el ID del modelo lleguen juntos y que la categoría coincida con la del catálogo.
+
+La semilla proviene de los [datos de FuelEconomy.gov](https://www.fueleconomy.gov/feg/download.shtml) e incluye modelos adicionales del [catálogo Toyota en República Dominicana](https://toyota.deltacomercial.com.do/), [Suzuki Dominicana](https://www.suzuki.com.do/) y el [listado de adquisición del IAD](https://iad.gob.do/wp-content/uploads/2025/04/INFORME-JUSTIFICATIVO-2.pdf). Para actualizarla, genera una instantánea nueva con `python -m app.commands.build_vehicle_catalog ARCHIVO_CSV_ZIP DESTINO` y publícala en una migración posterior. El archivo inicial corresponde al ZIP con SHA-256 `5aedc6ba26b38ffbfa7c5995a3c686b51af7151b7becc63e350a4d94ca4e25b4`.
 
 ## Orden de implementación
 

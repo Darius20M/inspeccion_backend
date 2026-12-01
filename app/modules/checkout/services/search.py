@@ -33,6 +33,8 @@ from app.modules.pricing.services.quote import (
     validate_slot,
 )
 from app.modules.providers.models.provider import Provider
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.repositories.catalog import published_models
 
 MAX_CANDIDATES = 36
 
@@ -229,6 +231,15 @@ def location_option(match: Match) -> LocationOption:
 async def preview(
     db: AsyncSession, customer_id: UUID, data: CheckoutInput, *, proposal: tuple[Proposal, Quote] | None = None,
 ) -> tuple[CheckoutQuote, int]:
+    if data.vehicle_model_id is not None:
+        selected = (await db.execute(published_models().where(VehicleModel.id == data.vehicle_model_id))).one_or_none()
+        if selected is None:
+            raise HTTPException(404, detail={"code": "VEHICLE_MODEL_NOT_FOUND"})
+        model, category = selected
+        if data.vehicle_class_id != category.id:
+            raise HTTPException(422, detail={"code": "VEHICLE_MODEL_CATEGORY_MISMATCH"})
+        vehicle_name = f"{model.make} {model.model}"
+        data = data.model_copy(update={"vehicle_description": f"{vehicle_name[:95].rstrip()} {data.vehicle_year}"})
     automatic = data.channel == "automatic"
     policy, rules, slot, matches = await search(
         db, customer_id, data, automatic=automatic, provider_id=data.provider_id, center_id=data.center_id,

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -97,6 +97,8 @@ class CheckoutInput(SearchInput):
     provider_id: UUID | None = None
     center_id: UUID | None = None
     vehicle_description: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    vehicle_model_id: UUID | None = None
+    vehicle_year: Annotated[int, Field(strict=True, ge=1886)] | None = None
     extras: set[Tag] = Field(default_factory=set, max_length=12)
 
     @model_validator(mode="after")
@@ -105,6 +107,10 @@ class CheckoutInput(SearchInput):
             raise ValueError("Direct booking requires a provider")
         if self.center_id is not None and self.modality != "center":
             raise ValueError("A selected center requires center service")
+        if (self.vehicle_model_id is None) != (self.vehicle_year is None):
+            raise ValueError("Vehicle model and year must be provided together")
+        if self.vehicle_year is not None and self.vehicle_year > datetime.now(UTC).year + 1:
+            raise ValueError("Invalid model year")
         return self
 
 

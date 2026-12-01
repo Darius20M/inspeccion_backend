@@ -1,0 +1,152 @@
+import os
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import update
+
+from app.core.config import get_settings
+from app.integrations.maps.client import DrivingRoute
+from app.modules.availability.models.availability import Availability
+from app.modules.bookings.routers import journey as routes
+from app.modules.bookings.services import journey
+from app.modules.bookings.services import presence
+from app.modules.inspections.services import inspection
+from app.modules.markets.models.market import Market
+from tests.integration import test_checkout as checkout
+from tests.integration.test_authentication import call
+from tests.integration.test_catalog_pricing import expect
+
+pytestmark = checkout.pytestmark
+runtime = checkout.runtime
+marketplace = checkout.marketplace
+dispatch_market = checkout.dispatch_market
+simulator = checkout.simulator
+
+ORIGIN = {"latitude": 18.4743, "longitude": -69.8845}
+DESTINATION = {"latitude": 18.4773, "longitude": -69.8894}
+
+
+def fix(point):
+    return {**point, "accuracy_meters": 12}
+
+
+def path_booking(booking):
+    return f"/bookings/{booking}/journey"
+
+
+@pytest.mark.parametrize("modality", ["home", "center"])
+def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, modality):
+    client, run, actors, slot, reviewers = dispatch_market
+    customer = actors["customer"]
+    outsider = actors["outsider"]
+    checkout.publish(client, actors, slot, modality)
+
+    saved = expect(call(client, "/me/vehicles", {"vehicle_class_id": slot["vehicle_class_id"],
+                        "name": "Toyota Corolla", "year": 2021, "plate": "A123456"}, auth=customer), 201)
+    assert expect(call(client, "/me/vehicles", method="GET", auth=customer)) == [saved]
+    assert expect(call(client, "/me/vehicles", method="GET", auth=outsider)) == []
+    assert call(client, f"/me/vehicles/{saved['id']}", method="DELETE", auth=outsider).status_code == 404
+
+    criteria = {
+        **slot, "modality": modality, "timing": "scheduled",
+        "channel": "automatic" if modality == "home" else "direct", "location": DESTINATION,
+    }
+    options = expect(call(client, "/checkout-search", criteria, auth=customer))["options"]
+    quote = expect(call(client, "/checkout-quotes", {
+        **options[0]["quote_input"], "vehicle_description": f"{saved['name']} {saved['year']}",
+    }, auth=customer), 201)
+    confirmed = expect(checkout.confirm(client, quote["id"], customer), 201)
+    assert "A123456" not in str(confirmed)
+    if modality == "home":
+        assert confirmed["status"] == "searching"
+        assert expect(call(client, "/me/pending-checkouts", method="GET", auth=customer))[0]["id"] == quote["id"]
+        offers = checkout.inbox(client, reviewers)
+        winner = next(iter(offers))
+        evaluator = reviewers[winner]
+        booking = expect(call(client, f"/checkout-offers/{offers[winner]['id']}/accept", auth=evaluator))
+        booking_id = booking["booking_id"]
+    else:
+        assert confirmed["status"] == "assigned"
+        booking_id = confirmed["booking_id"]
+        evaluator = reviewers[options[0]["provider_name"]]
+    assert expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["booking_id"] == booking_id
+
+    starts = datetime.fromisoformat(quote["starts_at"])
+    current = starts - timedelta(minutes=15)
+    monkeypatch.setattr(journey, "now", lambda: current)
+    monkeypatch.setattr(routes, "now", lambda: current)
+    endpoint = path_booking(booking_id)
+    state = expect(call(client, endpoint, method="GET", auth=customer))
+    assert state["status"] == "assigned"
+    assert state["destination"] and state["position"] is None
+    assert call(client, endpoint, method="GET", auth=outsider).status_code == 404
+    assert call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=outsider).status_code == 404
+
+    publisher = evaluator if modality == "home" else customer
+    other = customer if modality == "home" else evaluator
+    assert call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=other).status_code == 404
+    en_route = expect(call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher))
+    assert en_route["status"] == "en_route"
+    assert en_route["position"] == (ORIGIN if modality == "home" else None)
+
+    real_provider = os.getenv("LIVE_TEST_OSRM_URL")
+    if real_provider:
+        monkeypatch.setenv("MAPS_OSRM_URL", real_provider)
+        get_settings.cache_clear()
+    else:
+        async def controlled(origin, destination):
+            return DrivingRoute(2500, 240, [origin, ((origin[0] + destination[0]) / 2, origin[1]), destination])
+        monkeypatch.setattr(routes, "driving_route", controlled)
+
+    body = {} if modality == "home" else {"origin": ORIGIN}
+    assert call(client, endpoint + "/route", body, auth=outsider).status_code == 404
+    path = expect(call(client, endpoint + "/route", body, auth=customer))
+    assert path["duration_seconds"] > 0 and path["distance_meters"] > 0 and len(path["points"]) >= 3
+    assert expect(call(client, endpoint, method="GET", auth=evaluator))["status"] == "en_route"
+    current += timedelta(seconds=7)
+    middle = path["points"][len(path["points"]) // 2]
+    movement = expect(call(client, endpoint + "/location", fix(middle), method="PUT", auth=publisher))
+    assert movement["position"] == (middle if modality == "home" else None)
+    current += timedelta(seconds=7)
+    arrived = expect(call(client, endpoint + "/location", fix(state["destination"]), method="PUT", auth=publisher))
+    assert arrived["status"] == "arrived"
+    current += timedelta(seconds=50)
+    assert expect(call(client, endpoint, method="GET", auth=customer))["position"] is None
+    run(journey.purge_stale_positions)
+
+    expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
+                {"title": "Revisión básica", "fields": [{"key": "motor", "label": "Motor", "kind": "check"}]}, auth=actors["admin"]))
+    monkeypatch.setattr(inspection, "now", lambda: starts + timedelta(minutes=1))
+    work = expect(call(client, f"/bookings/{booking_id}/inspection/start", auth=evaluator), 201)
+    assert expect(call(client, endpoint, method="GET", auth=customer))["status"] == "in_progress"
+    work = expect(call(client, f"/inspections/{work['id']}", {"revision": work["revision"], "answers": {"motor": {"value": "pass"}}},
+                       method="PATCH", auth=evaluator))
+    submitted = expect(call(client, f"/inspections/{work['id']}/submit", {"revision": work["revision"]}, auth=evaluator))
+    assert submitted["status"] == "submitted"
+    final = expect(call(client, endpoint, method="GET", auth=customer))
+    assert final["status"] == "completed" and final["destination"] is None and final["position"] is None
+
+
+def test_online_areas_are_rounded_revocable_and_expire(dispatch_market, monkeypatch):
+    client, run, actors, slot, reviewers = dispatch_market
+    customer = actors["customer"]
+    evaluator = next(iter(reviewers.values()))
+    checkout.publish(client, actors, slot, "home")
+    async def setup(db):
+        await db.execute(update(Market).values(timezone=checkout.local_noon_timezone()))
+        await db.execute(update(Availability).values(hours=[
+            {"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)
+        ]))
+    run(setup)
+    criteria = {**slot, "starts_at": None, "modality": "home", "timing": "now", "location": ORIGIN}
+    assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == []
+    assert call(client, "/me/evaluator-presence", fix(ORIGIN), method="PUT", auth=customer).status_code == 403
+    assert call(client, "/me/evaluator-presence", fix(ORIGIN), method="PUT", auth=evaluator).status_code == 204
+    regions = expect(call(client, "/checkout-availability", criteria, auth=customer))
+    assert regions == [{"latitude": round(ORIGIN["latitude"], 2), "longitude": round(ORIGIN["longitude"], 2)}]
+    assert call(client, "/me/evaluator-presence", method="DELETE", auth=evaluator).status_code == 204
+    assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == []
+    assert call(client, "/me/evaluator-presence", fix(ORIGIN), method="PUT", auth=evaluator).status_code == 204
+    expired_at = presence.now() + timedelta(seconds=71)
+    monkeypatch.setattr(presence, "now", lambda: expired_at)
+    assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == []
