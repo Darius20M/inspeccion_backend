@@ -114,7 +114,7 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT` | Conexiones persistentes, conexiones adicionales y tiempo de espera en segundos para obtener una conexión de la API. |
 | `APP_KEY`, `JWT_SECRET` | Clave de aplicación y firma de los JWT. Usar valores independientes en cada entorno. |
 | `PAYMENT_SIMULATION_ENABLED` | Activa el simulador de pagos en dev y QA. Producción lo bloquea. |
-| `OBJECT_STORAGE_*`, `STORAGE_URL_TTL_SECONDS` | R2 y vigencia de los enlaces a evidencias e informes. |
+| `OBJECT_STORAGE_*`, `STORAGE_URL_TTL_SECONDS` | R2 para fotos del catálogo, evidencias e informes. La vigencia configurable aplica a evidencias e informes. |
 | `OTP_SECRET`, `MAIL_ENCRYPTION_KEY`, `TOTP_ENCRYPTION_KEY` | HMAC de OTP, cifrado de correo pendiente y cifrado de secretos del autenticador. |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TIMEOUT` | Transporte para verificación por correo, MFA por correo, recuperación e invitaciones. |
 

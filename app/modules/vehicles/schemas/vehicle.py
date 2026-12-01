@@ -36,6 +36,7 @@ class VehicleModelView(BaseModel):
     category: str
     category_code: str
     vehicle_class_id: UUID
+    photo_url: str | None
 
 
 class VehicleModelPage(BaseModel):

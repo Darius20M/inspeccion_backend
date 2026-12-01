@@ -12,7 +12,7 @@ El catálogo ofrece inspecciones programadas. Un proveedor aprobado publica sus 
 | Evaluador aprobado de una empresa | Su horario de trabajo dentro de esa empresa y sus ausencias de agenda. |
 | Cliente | Consulta del catálogo y creación de cotizaciones propias. |
 
-Las rutas requieren `app-key`. Las operaciones de configuración y cotización requieren también el Bearer vigente. La API comprueba el ámbito del proveedor y la empresa en cada cambio. La base operativa a domicilio queda accesible únicamente para quienes gestionan ese proveedor. El catálogo público muestra las direcciones de los locales publicados.
+Las operaciones del catálogo requieren `app-key`. Las operaciones de configuración y cotización requieren también el Bearer vigente. La API comprueba el ámbito del proveedor y la empresa en cada cambio. La base operativa a domicilio queda accesible únicamente para quienes gestionan ese proveedor. El catálogo público muestra las direcciones de los locales publicados. Los enlaces a miniaturas se pueden cargar directamente como imágenes.
 
 ## Puesta en marcha
 
@@ -31,6 +31,8 @@ Todas las rutas usan el prefijo `/api/v1`.
 | Ruta | Operación |
 | --- | --- |
 | `GET /markets`, `GET /service-types`, `GET /vehicle-classes` | Consultar el catálogo activo. |
+| `GET /vehicle-models?q={texto}&after={id}&limit={n}` | Buscar marcas y modelos con su categoría y `photo_url` paginada. |
+| `GET /vehicle-models/photos/{collection}/{file}` | Abrir una miniatura del catálogo mediante un enlace firmado a R2. |
 | `GET /admin/markets`, `GET /admin/service-types`, `GET /admin/vehicle-classes` | Consultar el catálogo completo desde administración. |
 | `POST /admin/markets/{country}/{code}`, `PUT /admin/markets/{market_id}` | Crear o actualizar un mercado. |
 | `PUT /admin/markets/{market_id}/travel-policy`, `GET /admin/markets/{market_id}/travel-policies` | Configurar y consultar versiones de la política de desplazamiento. |
@@ -48,6 +50,18 @@ Todas las rutas usan el prefijo `/api/v1`.
 | `GET /me/calendar`, `POST /me/calendar-blocks`, `DELETE /me/calendar-blocks/{id}` | Consultar la agenda y crear o cancelar ausencias propias. |
 
 Los listados de catálogo y recursos del proveedor admiten `after` y `limit`. Los historiales de tarifas y políticas usan `before_version` y `limit`. Los endpoints públicos de tarifas muestran las modalidades activas con cobertura configurada o un local activo que ofrezca el servicio correspondiente.
+
+## Fotos del catálogo de vehículos
+
+`vehicle_models.photo_key` guarda la clave del objeto R2 de cada modelo. La API devuelve `photo_url` como ruta relativa a la base `/api/v1`. Si la fila todavía no tiene foto, devuelve `null`.
+
+Aplica `alembic upgrade head` y configura R2 para el entorno correspondiente. Conserva los archivos fuente fuera de Git. Ejecuta el publicador con uno o varios argumentos `--model MARCA MODELO ARCHIVO` y `--category CÓDIGO ARCHIVO`.
+
+```bash
+python -m app.commands.publish_vehicle_photos --model Mazda CX-9 /ruta/cx9.png --category suv /ruta/suv.webp
+```
+
+El comando convierte las imágenes a WebP, conserva la transparencia y guarda las claves después de completar las cargas. Una foto de categoría se asigna a las filas de esa carrocería que todavía no tienen una foto específica. Repite la misma importación para publicar en otro entorno o para aplicar las imágenes de categoría a modelos recién incorporados. El bucket permanece privado y el endpoint de imágenes firma enlaces únicamente para el prefijo de fotos del catálogo.
 
 ## Cotizar una inspección
 

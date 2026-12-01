@@ -74,6 +74,17 @@ def download_url(key: str, filename: str, expires_in: int) -> str:
     )
 
 
+def inline_image_url(key: str, expires_in: int) -> str:
+    try:
+        return storage_client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": get_settings().object_storage_bucket, "Key": scoped_key(key)},
+            ExpiresIn=expires_in, HttpMethod="GET",
+        )
+    except (ClientError, BotoCoreError):
+        raise StorageUnavailable("R2 image signing failed") from None
+
+
 def read_object(key: str, size: int) -> bytes:
     try:
         result = storage_client().get_object(Bucket=get_settings().object_storage_bucket, Key=scoped_key(key))
@@ -92,11 +103,11 @@ def read_object(key: str, size: int) -> bytes:
         raise StorageUnavailable("R2 read failed") from None
 
 
-def write_object(key: str, contents: bytes, mime: str) -> None:
+def write_object(key: str, contents: bytes, mime: str, *, cache_control: str = "private, no-store") -> None:
     try:
         storage_client().put_object(
             Bucket=get_settings().object_storage_bucket, Key=scoped_key(key),
-            Body=contents, ContentLength=len(contents), ContentType=mime, CacheControl="private, no-store",
+            Body=contents, ContentLength=len(contents), ContentType=mime, CacheControl=cache_control,
         )
     except (ClientError, BotoCoreError):
         raise StorageUnavailable("R2 write failed") from None

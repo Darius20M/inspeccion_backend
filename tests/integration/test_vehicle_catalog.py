@@ -1,5 +1,6 @@
 from uuid import UUID, uuid4
 
+from app.integrations.storage import client as storage
 from app.modules.vehicles.models.vehicle import VehicleModel
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
@@ -12,15 +13,27 @@ dispatch_market = checkout.dispatch_market
 simulator = checkout.simulator
 
 
-def test_catalog_paginates_searches_and_uses_server_category_for_quotes(dispatch_market):
+def test_catalog_paginates_searches_and_uses_server_category_for_quotes(dispatch_market, monkeypatch):
     client, run, actors, slot, _ = dispatch_market
     model_id = uuid4()
+    photo_name = "a" * 64 + ".webp"
+    photo_path = f"/vehicle-models/photos/models/{photo_name}"
+    photo_key = "vehicle-catalog/models/" + photo_name
+    signed_url = "https://catalog.r2.cloudflarestorage.com/signed-image"
+    signed_keys = []
+
+    def sign(key, expires_in):
+        signed_keys.append((key, expires_in))
+        return signed_url
+
+    monkeypatch.setattr(storage, "inline_image_url", sign)
+
     async def seed(db):
         db.add_all([
             VehicleModel(id=model_id, make="Toyota", model="Corolla", category_code="sedan",
                          priority=2, search_text="toyota corolla toyotacorolla"),
             VehicleModel(id=uuid4(), make="Mazda", model="CX-9", category_code="suv",
-                         priority=0, search_text="mazda cx 9 mazdacx9"),
+                         priority=0, search_text="mazda cx 9 mazdacx9", photo_key=photo_key),
             VehicleModel(id=uuid4(), make="Mazda", model="CX-3", category_code="suv",
                          priority=1, search_text="mazda cx 3 mazdacx3"),
         ])
@@ -28,8 +41,16 @@ def test_catalog_paginates_searches_and_uses_server_category_for_quotes(dispatch
 
     first = expect(call(client, "/vehicle-models?limit=1", method="GET"))
     assert first["items"][0]["model"] == "CX-9"
+    assert first["items"][0]["photo_url"] == photo_path
+    image_request = client.build_request("GET", f"/api/v1{photo_path}")
+    del image_request.headers["app-key"]
+    thumbnail = client.send(image_request, follow_redirects=False)
+    assert thumbnail.status_code == 307 and thumbnail.headers["location"] == signed_url
+    assert client.get(f"/api/v1/vehicle-models/photos/inspections/{photo_name}").status_code == 404
+    assert signed_keys == [(storage.project_prefix() + photo_key, 300)]
     second = expect(call(client, f"/vehicle-models?limit=1&after={first['next_cursor']}", method="GET"))
     assert second["items"][0]["model"] == "CX-3"
+    assert second["items"][0]["photo_url"] is None
     [result] = expect(call(client, "/vehicle-models?q=m%C3%A1zda+cx3", method="GET"))["items"]
     assert result["category_code"] == "suv"
     assert UUID(result["vehicle_class_id"]) != UUID(slot["vehicle_class_id"])

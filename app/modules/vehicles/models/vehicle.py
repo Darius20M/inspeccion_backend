@@ -28,6 +28,7 @@ class VehicleModel(Base):
     category_code: Mapped[str] = mapped_column(ForeignKey("vehicle_classes.code"), index=True)
     priority: Mapped[int]
     search_text: Mapped[str]
+    photo_key: Mapped[str | None] = mapped_column(String(110))
 
     __table_args__ = (
         UniqueConstraint("make", "model", name="uq_vehicle_model_name"),
