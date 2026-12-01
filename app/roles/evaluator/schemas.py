@@ -58,3 +58,5 @@ class Snapshot(BaseModel):
     position: Position | None = None
     requests: list[SearchRequest] = Field(default_factory=list)
     assignment: Assignment | None = None
+    # Backwards compatibility for Expo bundles cached before test requests were removed.
+    test_requests_enabled: bool = False
