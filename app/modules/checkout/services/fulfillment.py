@@ -43,7 +43,7 @@ def quote_view(quote: CheckoutQuote, version: int) -> CheckoutQuoteView:
     return CheckoutQuoteView(
         id=quote.id, channel=quote.channel, timing=quote.timing, starts_at=quote.starts_at.astimezone(UTC),
         expires_at=quote.expires_at.astimezone(UTC), policy_version=version, price=quote.price,
-        duration_minutes=quote.details["duration_minutes"],
+        map_areas=quote.details.get("map_areas", []), duration_minutes=quote.details["duration_minutes"],
         cancellation_window_minutes=rules["cancellation_window_minutes"],
         cancellation_fee_bps=rules["cancellation_fee_bps"], location_options=quote.details["location_options"],
     )

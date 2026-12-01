@@ -64,9 +64,9 @@ async def auth_ip_budget(
         scope, quota = "refresh_ip", settings.refresh_ip_limit
     elif name == "password_change":
         scope, quota = "password_change_ip", settings.login_ip_limit
-    elif name in {"quote_inspection", "preview_proposal"}:
+    elif name in {"quote_inspection", "preview_proposal", "preview_checkout"}:
         scope, quota = "quote_ip", settings.quote_ip_limit
-    elif name == "estimate_inspection":
+    elif name in {"estimate_inspection", "base_estimate", "find_checkout_alternatives"}:
         scope, quota = "estimate_ip", settings.estimate_ip_limit
 
     # Use a short transaction so a later invalid credential, token or payload

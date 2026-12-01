@@ -142,7 +142,7 @@ class ProposalCheckoutInput(Input):
 
 
 class Confirmation(Input):
-    payment_method: Literal["sim_approved", "sim_declined"]
+    payment_method: Literal["sim_approved", "sim_mastercard", "sim_declined"]
 
 
 class Acceptance(Input):
@@ -182,6 +182,7 @@ class GuidedSearchView(BaseModel):
 
 
 class CheckoutQuoteView(BaseModel):
+    map_areas: list[Coordinates] = Field(default_factory=list)
     id: UUID
     channel: str
     timing: str

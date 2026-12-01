@@ -12,5 +12,5 @@ def require_simulator() -> None:
 
 def authorize(method: str) -> None:
     require_simulator()
-    if method != "sim_approved":
+    if method not in {"sim_approved", "sim_mastercard"}:
         raise HTTPException(402, detail={"code": "SIMULATED_PAYMENT_DECLINED"})

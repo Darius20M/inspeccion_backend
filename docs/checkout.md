@@ -6,7 +6,7 @@ CHEQUEAO ofrece asignación automática y selección directa. Cada modalidad adm
 
 Aplica `alembic upgrade head` en la base de pruebas. Activa `PAYMENT_SIMULATION_ENABLED=true` con `APP_ENV=dev` o `qa`, y ejecuta `python -m app.workers.dispatch_tasks` o el servicio `dispatch-worker` en Docker Compose. Con Compose, exporta la opción en `.env` y recrea los contenedores. Configura `MAPS_API_KEY` o `MAPBOX_ACCESS_TOKEN` para calcular recorridos a domicilio. La selección en local usa la distancia geográfica al local.
 
-Las rutas usan el prefijo `/api/v1`, una clave de aplicación y un token de acceso. Las operaciones administrativas requieren sesión web con TOTP y rol de plataforma. El simulador solo recibe `sim_approved` o `sim_declined`. Producción bloquea la autorización simulada incluso si la opción de entorno está activa.
+Las rutas usan el prefijo `/api/v1`, una clave de aplicación y un token de acceso. Las operaciones administrativas requieren sesión web con TOTP y rol de plataforma. El simulador recibe `sim_approved` (Visa), `sim_mastercard` (Mastercard) o `sim_declined`. Producción bloquea la autorización simulada incluso si la opción de entorno está activa.
 
 ## Publicar reglas
 
@@ -52,7 +52,7 @@ Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace
 
 `POST /checkout-base-estimate` recibe los criterios de búsqueda y devuelve la tarifa base del mercado en unidades menores. Para la precompra SUV a domicilio en Santo Domingo, `SANTO_DOMINGO_HOME_SUV_BASE_MINOR=500000` permite mostrar RD$5,000 antes de publicar la política de contratación. Una política publicada tiene prioridad. El total reservable requiere una cotización vigente con disponibilidad.
 
-`GET /me/payment-methods` devuelve los métodos que ofrece el adaptador instalado. La app de contratación a domicilio muestra únicamente los que tienen `live=true`. Una pasarela con autorización de fondos es necesaria para habilitar el pago con tarjeta.
+`GET /me/payment-methods` devuelve los métodos que ofrece el adaptador instalado. La app muestra los métodos con `live=true`. En desarrollo, las cuentas de prueba configuradas también ven las tarjetas del simulador con su marca y terminación. Una pasarela con autorización de fondos es necesaria para habilitar el pago con tarjeta.
 
 ## Cotizar y confirmar
 

@@ -250,6 +250,9 @@ async def preview(
     price = price_match(rules, data, matches[0], automatic=automatic, extras=data.extras)
     details = data.model_dump(mode="json")
     details["extras"] = sorted(data.extras)
+    if automatic and data.modality == "home":
+        areas = dict.fromkeys((round(m.basis.origin[0], 2), round(m.basis.origin[1], 2)) for m in matches)
+        details["map_areas"] = [{"latitude": lat, "longitude": lng} for lat, lng in areas]
     details["rules"] = policy.rules
     details["duration_minutes"] = int((matches[0].basis.ends_at - slot.starts_at).total_seconds() // 60)
     details["location_options"] = [

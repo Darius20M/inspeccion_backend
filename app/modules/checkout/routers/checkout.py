@@ -116,7 +116,10 @@ async def payment_methods(db: Database, identity: CurrentUser):
     await require_customer(db, identity.user.id)
     settings = get_settings()
     if settings.app_env != "prod" and settings.payment_simulation_enabled:
-        return [{"id": "sim_approved", "label": "Tarjeta de prueba", "live": False}]
+        return [
+            {"id": "sim_approved", "label": "Visa", "brand": "visa", "last4": "4242", "live": False},
+            {"id": "sim_mastercard", "label": "Mastercard", "brand": "mastercard", "last4": "4444", "live": False},
+        ]
     return []
 
 
