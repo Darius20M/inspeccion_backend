@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.eligibility.schemas.coverage import Coordinates
@@ -16,6 +16,20 @@ class JourneyRouteInput(Input):
     origin: Coordinates | None = None
 
 
+class JourneyStep(BaseModel):
+    key: Literal["received", "assigned", "en_route", "arrived", "in_progress", "completed"]
+    title: str
+    at: datetime | None
+    complete: bool
+    active: bool
+
+
+class JourneyRouteView(BaseModel):
+    distance_meters: int
+    duration_seconds: int
+    points: list[Coordinates]
+
+
 class JourneyView(BaseModel):
     booking_id: UUID
     modality: Literal["home", "center"]
@@ -27,9 +41,22 @@ class JourneyView(BaseModel):
     starts_at: datetime
     can_share: bool
     inspection_id: UUID | None
+    timeline: list[JourneyStep]
+    route: JourneyRouteView | None = None
 
 
-class JourneyRouteView(BaseModel):
-    distance_meters: int
-    duration_seconds: int
-    points: list[Coordinates]
+class ChatMessageCreate(Input):
+    body: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class ChatMessageView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    sender_id: UUID
+    body: str
+    created_at: datetime
+
+
+class BookingCancellation(Input):
+    reason: Annotated[str, Field(max_length=250)] | None = None

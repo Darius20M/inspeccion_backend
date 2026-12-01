@@ -21,7 +21,7 @@ class UpdatePosition(Position):
 
 class SearchRequest(BaseModel):
     id: UUID
-    source: Literal["checkout", "test"]
+    source: Literal["checkout"]
     customer_name: str
     vehicle: str
     position: Position
@@ -45,6 +45,7 @@ class DrivingRoute(BaseModel):
 class Assignment(BaseModel):
     request: SearchRequest
     booking_id: UUID | None
+    status: Literal["awaiting_customer", "assigned"] = "assigned"
     route: DrivingRoute
     accepted_at: datetime
 
@@ -57,4 +58,3 @@ class Snapshot(BaseModel):
     position: Position | None = None
     requests: list[SearchRequest] = Field(default_factory=list)
     assignment: Assignment | None = None
-    test_requests_enabled: bool = False

@@ -215,11 +215,13 @@ class PaymentView(BaseModel):
 class CheckoutView(CheckoutQuoteView):
     location: Coordinates | None = None
     vehicle_description: str | None = None
-    status: str
+    status: Literal["searching", "awaiting_assignment", "awaiting_customer", "assigned", "cancelled", "unfulfilled"]
     request_id: UUID | None
     booking_id: UUID | None
     assignment_deadline: datetime
     payment: PaymentView
+    pending_evaluator: dict | None = None
+    route: dict | None = None
 
 
 class PendingCheckoutView(BaseModel):

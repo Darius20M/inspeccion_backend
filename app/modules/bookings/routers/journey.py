@@ -8,12 +8,18 @@ from app.integrations.maps.client import driving_route
 from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, require_app_key
-from app.modules.bookings.schemas.journey import JourneyFix, JourneyRouteInput, JourneyRouteView, JourneyView
+from app.modules.bookings.models.journey import BookingJourney, BookingMessage
+from app.modules.bookings.schemas.journey import (
+    BookingCancellation, ChatMessageCreate, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView, JourneyView,
+)
 from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, stop_sharing
 from app.modules.bookings.services.presence import nearby_presence, publish_presence, remove_presence
 from app.modules.checkout.schemas.checkout import SearchInput
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.services.quote import great_circle_meters
+from app.modules.requests.services.inspection_request import cancel_inspection
+from app.modules.payments.services import payment as payments
+from sqlalchemy import select, text
 
 router = APIRouter(tags=["booking journey"], dependencies=[Depends(require_app_key)])
 
@@ -59,6 +65,25 @@ async def journey_stop(booking_id: UUID, db: Database, identity: CurrentUser):
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
+@router.post("/bookings/{booking_id}/journey/arrival", response_model=JourneyView)
+async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    journey = await read_journey(db, booking_id, actor.id, lock=True)
+    if not journey.evaluator or journey.record.request.status != "confirmed":
+        raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
+    if journey.inspection:
+        raise HTTPException(409, detail={"code": "INSPECTION_ALREADY_STARTED"})
+    row = journey.state
+    if row is None:
+        row = BookingJourney(booking_id=booking_id)
+        db.add(row)
+        journey.state = row
+    row.departed_at = row.departed_at or now()
+    row.arrived_at = row.arrived_at or now()
+    row.received_at = now()
+    return journey.view(now())
+
+
 @router.post("/bookings/{booking_id}/journey/route", response_model=JourneyRouteView)
 async def journey_route(booking_id: UUID, data: JourneyRouteInput, db: Database, identity: CurrentUser):
     journey = await read_journey(db, booking_id, identity.user.id)
@@ -81,3 +106,42 @@ async def journey_route(booking_id: UUID, data: JourneyRouteInput, db: Database,
     route = await driving_route(origin, destination)
     return JourneyRouteView(distance_meters=route.distance_meters, duration_seconds=route.duration_seconds,
                             points=[coordinates(point) for point in route.points])
+
+
+@router.get("/bookings/{booking_id}/messages", response_model=list[ChatMessageView])
+async def booking_messages(booking_id: UUID, db: Database, identity: CurrentUser):
+    await read_journey(db, booking_id, identity.user.id)
+    rows = await db.scalars(select(BookingMessage).where(BookingMessage.booking_id == booking_id)
+                            .order_by(BookingMessage.created_at.desc(), BookingMessage.id.desc()).limit(100))
+    return list(reversed(list(rows)))
+
+
+@router.post("/bookings/{booking_id}/messages", response_model=ChatMessageView, status_code=201)
+async def send_booking_message(booking_id: UUID, data: ChatMessageCreate, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    await limit(db, "booking_message", str(actor.id), 30, 60)
+    journey = await read_journey(db, booking_id, actor.id, lock=True)
+    if journey.record.request.status != "confirmed" or (journey.inspection and journey.inspection.status == "submitted"):
+        raise HTTPException(409, detail={"code": "BOOKING_CHAT_CLOSED"})
+    row = BookingMessage(booking_id=booking_id, sender_id=actor.id, body=data.body.strip(), created_at=now())
+    if not row.body:
+        raise HTTPException(422, detail={"code": "MESSAGE_REQUIRED"})
+    db.add(row)
+    await db.flush()
+    return row
+
+
+@router.post("/bookings/{booking_id}/cancel-live", response_model=JourneyView)
+async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    journey = await read_journey(db, booking_id, actor.id, lock=True)
+    if journey.record.request.status == "cancelled":
+        return journey.view(now())
+    if journey.inspection and journey.inspection.status == "submitted":
+        raise HTTPException(409, detail={"code": "BOOKING_ALREADY_COMPLETED"})
+    kind = "customer" if journey.customer else "evaluator"
+    cancel_inspection(db, journey.record.request, journey.record.quote.starts_at, actor.id, kind,
+                      data.reason, journey.record.block, force=True)
+    await payments.cancel_request_payment(db, journey.record.request.id, kind, waive_fee=True)
+    await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
+    return journey.view(now())

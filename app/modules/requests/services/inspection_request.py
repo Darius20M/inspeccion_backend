@@ -13,11 +13,13 @@ from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
 from app.modules.checkout.services.policy import current_policy
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.payments.services import payment as payments
+from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.pricing.services.quote import quote_view, require_customer
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
+from app.modules.users.models.user import User
 from app.modules.requests.repositories.inspection_request import (
     RequestRecord,
     request_records,
@@ -84,6 +86,7 @@ async def read_request(db: AsyncSession, request_id: UUID, scope, *, lock: bool 
 
 async def create_request(db: AsyncSession, customer_id: UUID, quote_id: UUID) -> tuple[RequestView, bool]:
     await require_customer(db, customer_id)
+    await db.get(User, customer_id, with_for_update=True)
     statement = select(Quote, ProviderRate).join(ProviderRate, ProviderRate.id == Quote.rate_id).where(
         Quote.id == quote_id, Quote.customer_id == customer_id,
     ).with_for_update(of=Quote)
@@ -97,6 +100,15 @@ async def create_request(db: AsyncSession, customer_id: UUID, quote_id: UUID) ->
     ))).one_or_none()
     if existing:
         return request_view(RequestRecord(*existing)), False
+
+    active_booking = await db.scalar(select(Booking.id).join(
+        InspectionRequest, InspectionRequest.id == Booking.request_id,
+    ).join(Quote, Quote.id == InspectionRequest.quote_id).outerjoin(
+        Inspection, Inspection.booking_id == Booking.id,
+    ).where(Quote.customer_id == customer_id, InspectionRequest.status == "confirmed",
+            (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
+    if active_booking:
+        raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
 
     timestamp = now()
     if quote.expires_at <= timestamp or quote.starts_at <= timestamp:
@@ -143,12 +155,12 @@ async def cancel_request(
 
 def cancel_inspection(
     db: AsyncSession, request: InspectionRequest, starts_at: datetime, actor_id: UUID,
-    kind: ActorKind, reason: str | None, block: CalendarBlock | None = None,
+    kind: ActorKind, reason: str | None, block: CalendarBlock | None = None, *, force: bool = False,
 ) -> None:
     if request.status == "cancelled":
         return
     timestamp = now()
-    if timestamp >= starts_at or request.status == "expired":
+    if not force and (timestamp >= starts_at or request.status == "expired"):
         raise HTTPException(409, detail={"code": "CANCELLATION_WINDOW_CLOSED"})
     if block and block.status != "confirmed":
         raise HTTPException(409, detail={"code": "BOOKING_NOT_CANCELLABLE"})

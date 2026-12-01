@@ -24,12 +24,14 @@ from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.centers.models.center import Center, CenterService
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.inspections.models.inspection import Inspection
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.payments.services import payment as payments
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.repositories.inspection_request import RequestRecord
+from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.schemas.inspection_request import EvaluatorView
 from app.modules.requests.services.inspection_request import (
     evaluator_view,
@@ -123,6 +125,16 @@ async def confirm_booking(
     if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
         return booking_view(record), False
     validate_pending(record)
+    await db.get(User, quote.customer_id, with_for_update=True)
+    active_customer_booking = await db.scalar(select(Booking.id).join(
+        InspectionRequest, InspectionRequest.id == Booking.request_id,
+    ).join(Quote, Quote.id == InspectionRequest.quote_id).outerjoin(
+        Inspection, Inspection.booking_id == Booking.id,
+    ).where(Quote.customer_id == quote.customer_id, InspectionRequest.status == "confirmed",
+            Booking.request_id != request.id,
+            (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
+    if active_customer_booking:
+        raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
     await payments.require_request_authorization(db, request.id)
     provider, market = await current_provider(db, record)
     await validate_location(db, record, provider, market, lock=True)
@@ -138,6 +150,15 @@ async def confirm_booking(
     profile = await db.get(EvaluatorProfile, evaluator_id, with_for_update=True)
     if not profile or profile.status != "approved":
         raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
+    active_booking = await db.scalar(select(Booking.id).join(
+        CalendarBlock, CalendarBlock.id == Booking.calendar_block_id,
+    ).join(InspectionRequest, InspectionRequest.id == Booking.request_id).outerjoin(
+        Inspection, Inspection.booking_id == Booking.id,
+    ).where(CalendarBlock.evaluator_id == evaluator_id, CalendarBlock.status == "confirmed",
+            InspectionRequest.status == "confirmed", Booking.request_id != request.id,
+            (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
+    if active_booking:
+        raise HTTPException(409, detail={"code": "EVALUATOR_HAS_ACTIVE_BOOKING"})
     available = await eligible_evaluators(db, record, provider, market, evaluator_id)
     if not available:
         raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})

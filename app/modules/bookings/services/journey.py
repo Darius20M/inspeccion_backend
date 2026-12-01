@@ -3,14 +3,15 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import or_, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
 from app.integrations.maps.client import Point
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.models.journey import BookingJourney
-from app.modules.bookings.schemas.journey import JourneyFix, JourneyView
+from app.modules.bookings.schemas.journey import JourneyFix, JourneyRouteView, JourneyStep, JourneyView
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import Quote
@@ -39,6 +40,7 @@ class Journey:
     state: BookingJourney | None
     customer: bool
     evaluator: bool
+    route: JourneyRouteView | None = None
 
     @property
     def home(self) -> bool:
@@ -84,6 +86,23 @@ class Journey:
         elif self.state and self.state.departed_at:
             status = "en_route"
         destination = self.destination if status not in {"completed", "cancelled"} else None
+        request, booking = self.record.request, self.record.booking
+        inspection = self.inspection
+        received = request.created_at
+        assigned = booking.confirmed_at
+        departed = self.state.departed_at if self.state else None
+        arrived = self.state.arrived_at if self.state else None
+        started = inspection.started_at if inspection else None
+        completed = inspection.submitted_at if inspection and inspection.status == "submitted" else None
+        active_index = 5 if completed else 4 if started else 4 if arrived else 3 if departed else 2
+        steps = [
+            JourneyStep(key="received", title="Solicitud recibida", at=received, complete=True, active=active_index == 0),
+            JourneyStep(key="assigned", title="Evaluador asignado", at=assigned, complete=assigned is not None, active=active_index == 1),
+            JourneyStep(key="en_route", title="Evaluador en camino", at=departed, complete=arrived is not None, active=active_index == 2),
+            JourneyStep(key="arrived", title="Llegada del evaluador", at=arrived, complete=arrived is not None, active=active_index == 3),
+            JourneyStep(key="in_progress", title="Informe en proceso", at=started, complete=completed is not None, active=active_index == 4),
+            JourneyStep(key="completed", title="Cita completada", at=completed, complete=completed is not None, active=active_index == 5),
+        ]
         return JourneyView(
             booking_id=self.record.booking.id, modality="home" if self.home else "center", status=status,
             evaluator_name=self.record.booking.evaluator_name,
@@ -93,6 +112,8 @@ class Journey:
             starts_at=self.record.quote.starts_at.astimezone(UTC),
             can_share=self.may_publish and self.sharing_open(at) and destination is not None,
             inspection_id=self.inspection.id if self.inspection else None,
+            timeline=steps,
+            route=self.route,
         )
 
 
@@ -112,7 +133,21 @@ async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lo
     row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
-    return Journey(RequestRecord(*row[:5]), *row[5:])
+    journey = Journey(RequestRecord(*row[:5]), *row[5:])
+    checkout = await db.scalar(select(Checkout).where(Checkout.request_id == journey.record.request.id))
+    if checkout and checkout.status == "awaiting_customer":
+        raise HTTPException(409, detail={"code": "CUSTOMER_ACCEPTANCE_REQUIRED"})
+    if checkout:
+        offer = await db.scalar(select(CheckoutOffer).where(
+            CheckoutOffer.checkout_id == checkout.id, CheckoutOffer.status == "accepted",
+        ))
+        route = offer.details.get("route") if offer else None
+        if route:
+            journey.route = JourneyRouteView(
+                distance_meters=route["distance_meters"], duration_seconds=route["duration_seconds"],
+                points=[Coordinates(latitude=lat, longitude=lng) for lng, lat in route["coordinates"]],
+            )
+    return journey
 
 
 async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> JourneyView:

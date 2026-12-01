@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.api.dependencies import Database
 from app.core.config import get_settings
@@ -11,6 +11,9 @@ from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
+from app.modules.bookings.models.booking import Booking
+from app.modules.inspections.models.inspection import Inspection
+from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.checkout.schemas.checkout import (
     Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
@@ -111,6 +114,22 @@ async def get_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
     return await fulfillment.checkout_view(db, checkout, quote)
 
 
+@router.post("/checkouts/{checkout_id}/accept-evaluator", response_model=CheckoutView)
+async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    quote = await fulfillment.owned_quote(db, checkout_id, actor.id, lock=True)
+    checkout, request = await fulfillment.locked_checkout(db, checkout_id)
+    if checkout.status == "assigned":
+        return await fulfillment.checkout_view(db, checkout, quote)
+    if checkout.status != "awaiting_customer" or request is None:
+        raise HTTPException(409, detail={"code": "EVALUATOR_NOT_WAITING_FOR_CUSTOMER"})
+    checkout.status = "assigned"
+    checkout.next_action_at = None
+    await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
+    await db.flush()
+    return await fulfillment.checkout_view(db, checkout, quote)
+
+
 @router.get("/me/payment-methods")
 async def payment_methods(db: Database, identity: CurrentUser):
     await require_customer(db, identity.user.id)
@@ -134,6 +153,20 @@ async def pending_checkouts(db: Database, identity: CurrentUser):
         .limit(20)
     )
     return [PendingCheckoutView(**row) for row in (await db.execute(query)).mappings()]
+
+
+@router.get("/me/active-flow")
+async def active_customer_flow(db: Database, identity: CurrentUser):
+    row = (await db.execute(select(Checkout.id, Checkout.status, Booking.id.label("booking_id")).join(
+        CheckoutQuote, CheckoutQuote.id == Checkout.id,
+    ).outerjoin(InspectionRequest, InspectionRequest.id == Checkout.request_id).outerjoin(
+        Booking, Booking.request_id == InspectionRequest.id,
+    ).outerjoin(Inspection, Inspection.booking_id == Booking.id).where(
+        CheckoutQuote.customer_id == identity.user.id,
+        (Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer"))) |
+        ((Checkout.status == "assigned") & ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
+    ).order_by(Checkout.created_at.desc(), Checkout.id).limit(1))).first()
+    return {"checkout_id": row.id, "booking_id": row.booking_id if row.status == "assigned" else None} if row else None
 
 
 @router.post("/checkouts/{checkout_id}/cancel", response_model=CheckoutView)

@@ -170,7 +170,7 @@ async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: U
     return settlement
 
 
-async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str) -> None:
+async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str, *, waive_fee: bool = False) -> None:
     if checkout.status in {"cancelled", "unfulfilled"}:
         return
     payment = await require_authorization(db, checkout.id)
@@ -178,7 +178,7 @@ async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str) -> No
     rules = quote.details["rules"]
     remaining = (quote.starts_at - now()).total_seconds()
     fee = 0
-    if kind == "customer" and checkout.status == "assigned" and remaining <= rules["cancellation_window_minutes"] * 60:
+    if not waive_fee and kind == "customer" and checkout.status == "assigned" and remaining <= rules["cancellation_window_minutes"] * 60:
         fee = (payment.amount_minor * rules["cancellation_fee_bps"] + 5_000) // 10_000
     release(db, payment, fee)
     checkout.status = "cancelled"
@@ -188,7 +188,7 @@ async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str) -> No
     ).values(status="withdrawn"))
 
 
-async def cancel_request_payment(db: AsyncSession, request_id: UUID, kind: str) -> None:
+async def cancel_request_payment(db: AsyncSession, request_id: UUID, kind: str, *, waive_fee: bool = False) -> None:
     checkout = await request_checkout(db, request_id, lock=True)
     if checkout is not None:
-        await cancel_checkout(db, checkout, kind)
+        await cancel_checkout(db, checkout, kind, waive_fee=waive_fee)

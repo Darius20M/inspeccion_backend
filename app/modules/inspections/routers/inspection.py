@@ -1,4 +1,5 @@
 from uuid import UUID
+from sqlalchemy import text
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import and_, case, func, or_, select
@@ -132,6 +133,7 @@ async def finish_inspection(inspection_id: UUID, data: SubmitInspection, db: Dat
     actor = await confirm_current_session(db, identity)
     access = await inspection_access(db, actor.id, Inspection.id == inspection_id, write=True)
     inspection = await submit_inspection(db, access, data.revision, actor.id)
+    await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     return await view_inspection(db, inspection)
 
 

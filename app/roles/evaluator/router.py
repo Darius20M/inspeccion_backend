@@ -52,14 +52,6 @@ async def realtime_ticket(db: Database, identity: CurrentUser):
     return await service.ticket(db, identity.user.id, identity.session.id)
 
 
-@http.post("/search/test-requests", response_model=Snapshot)
-async def create_test_requests(db: Database, identity: CurrentUser, request: Request):
-    await confirm_current_session(db, identity)
-    await service.seed_test_requests(db, identity.user.id, identity.session.id)
-    await changed(db, request)
-    return await service.snapshot(db, identity.user.id, identity.session.id)
-
-
 @http.post("/requests/{request_id}/accept", response_model=Assignment)
 async def accept_request(request_id: UUID, data: SearchCommand, db: Database, identity: CurrentUser, request: Request):
     await confirm_current_session(db, identity)
