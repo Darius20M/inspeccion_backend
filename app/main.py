@@ -13,16 +13,24 @@ from starlette.exceptions import HTTPException
 from app.api.health import router as health_router
 from app.api.v1.router import router as api_router
 from app.db.session import get_engine
+from app.core.config import get_settings
+from app.roles.evaluator.realtime import RealtimeHub
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    hub = RealtimeHub()
+    application.state.evaluator_hub = hub
+    listener = asyncio.create_task(hub.listen()) if get_settings().realtime_listen_enabled else None
     try:
         yield
     finally:
+        if listener:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
         if get_engine.cache_info().currsize:
             await get_engine().dispose()
             get_engine.cache_clear()

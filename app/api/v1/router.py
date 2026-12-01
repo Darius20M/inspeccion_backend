@@ -22,6 +22,8 @@ from app.modules.requests.routers.inspection_request import (
     router as inspection_requests,
 )
 from app.modules.storage.routers.evidence import router as evidence
+from app.roles.customer.router import router as customer_workspace
+from app.roles.evaluator.router import router as evaluator_workspace
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(auth)
@@ -45,3 +47,5 @@ router.include_router(inspections)
 router.include_router(evidence)
 router.include_router(checkout)
 router.include_router(payments)
+router.include_router(customer_workspace)
+router.include_router(evaluator_workspace)

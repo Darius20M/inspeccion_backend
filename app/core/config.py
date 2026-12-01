@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     mapbox_access_token: SecretStr | None = None
     maps_api_key: SecretStr | None = None
     maps_timeout_seconds: int = Field(default=5, ge=1, le=15)
+    realtime_test_requests_enabled: bool = False
+    realtime_listen_enabled: bool = True
+    realtime_snapshot_seconds: int = Field(default=10, ge=1, le=30)
+    realtime_lease_seconds: int = Field(default=75, ge=30, le=180)
     object_storage_endpoint: str | None = None
     object_storage_access_key: SecretStr | None = None
     object_storage_secret_key: SecretStr | None = None

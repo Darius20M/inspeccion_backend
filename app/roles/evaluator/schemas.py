@@ -1,0 +1,60 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+from app.roles.shared import Position
+
+
+class StartSearch(Position):
+    radius_km: int = Field(default=10, ge=1, le=50)
+
+
+class SearchCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    search_id: UUID
+
+
+class UpdatePosition(Position):
+    search_id: UUID
+
+
+class SearchRequest(BaseModel):
+    id: UUID
+    source: Literal["checkout", "test"]
+    customer_name: str
+    vehicle: str
+    position: Position
+    approximate: bool
+    location_label: str
+    distance_meters: int
+    amount_minor: int
+    currency: str
+    notified_at: datetime
+    expires_at: datetime
+
+
+class DrivingRoute(BaseModel):
+    provider: Literal["mapbox", "google"]
+    selection: Literal["shortest_available_driving_route"] = "shortest_available_driving_route"
+    distance_meters: int = Field(ge=0)
+    duration_seconds: int = Field(ge=0)
+    coordinates: Annotated[list[tuple[float, float]], Field(min_length=2, max_length=20000)]
+
+
+class Assignment(BaseModel):
+    request: SearchRequest
+    booking_id: UUID | None
+    route: DrivingRoute
+    accepted_at: datetime
+
+
+class Snapshot(BaseModel):
+    type: Literal["snapshot"] = "snapshot"
+    server_time: datetime
+    search_id: UUID | None = None
+    active: bool = False
+    position: Position | None = None
+    requests: list[SearchRequest] = Field(default_factory=list)
+    assignment: Assignment | None = None
+    test_requests_enabled: bool = False

@@ -36,6 +36,7 @@ from app.modules.requests.models import (
 )
 from app.modules.storage.models import evidence  # noqa: F401
 from app.modules.users.models import user  # noqa: F401
+from app.roles.evaluator import models as evaluator_realtime  # noqa: F401
 
 target_metadata = Base.metadata
 

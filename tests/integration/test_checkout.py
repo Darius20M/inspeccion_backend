@@ -33,6 +33,38 @@ def local_noon_timezone():
     return f"Etc/GMT{offset:+d}" if offset else "UTC"
 
 
+def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(dispatch_market, monkeypatch):
+    from app.roles.evaluator import service as realtime
+    from app.roles.evaluator.schemas import DrivingRoute
+    client, run, actors, slot, reviewers = dispatch_market
+    all_day = [{"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)]
+    async def prepare(db):
+        await db.execute(update(Availability).values(hours=all_day))
+        await db.execute(update(Market).values(timezone=local_noon_timezone()))
+    run(prepare)
+    async def route(origin, destination):
+        return DrivingRoute(provider="mapbox", distance_meters=3500, duration_seconds=600,
+                            coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
+    monkeypatch.setattr(realtime, "shortest_driving_route", route)
+    publish(client, actors, slot, "home", round_seconds=120)
+    data = {**slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now",
+            "location": LOCATION, "vehicle_description": "Toyota RAV4 2021"}
+    quote = expect(call(client, "/checkout-quotes", data, auth=actors["customer"]), 201)
+    expect(confirm(client, quote["id"], actors["customer"]), 201)
+    offers = inbox(client, reviewers)
+    reviewer = next(iter(offers))
+    token = reviewers[reviewer]
+    state = expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
+    item = next(row for row in state["requests"] if row["id"] == offers[reviewer]["id"])
+    assert item["source"] == "checkout" and item["approximate"]
+    accepted = expect(call(client, f'/evaluator/requests/{item["id"]}/accept', {"search_id": state["search_id"]}, auth=token))
+    assert accepted["booking_id"] and not accepted["request"]["approximate"]
+    original = expect(call(client, f'/checkout-offers/{item["id"]}/accept', auth=token))
+    assert original["booking_id"] == accepted["booking_id"]
+    expect(call(client, f'/checkouts/{quote["id"]}/cancel', auth=actors["customer"]))
+    assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] is None
+
+
 LOCATION = {"latitude": 18.49, "longitude": -69.93}
 RULES = {
     "base_minor": 200_000, "variation_bps": 2000, "commission_bps": 1500, "service_minor": 12_000,
@@ -415,4 +447,4 @@ def test_guided_search_next_slot_respects_calendar_and_keeps_checkout_mode(dispa
     async def close_centers(db):
         await db.execute(update(Center).values(active=False))
     run(close_centers)
-    assert expect(call(client, "/checkout-search", data, auth=customer)) == {"stage": "unavailable", "options": []}
+    assert expect(call(client, "/checkout-search", data, auth=customer)) == {"stage": "unavailable", "options": [], "map_areas": []}

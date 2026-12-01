@@ -1,0 +1,84 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request, WebSocket
+
+from app.api.dependencies import Database
+from app.modules.auth.services.authentication import confirm_current_session
+from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.roles.evaluator import service
+from app.roles.evaluator.realtime import serve
+from app.roles.evaluator.schemas import Assignment, SearchCommand, Snapshot, StartSearch, UpdatePosition
+
+router = APIRouter(prefix="/evaluator", tags=["evaluator"])
+http = APIRouter(dependencies=[Depends(auth_ip_budget)])
+
+
+async def changed(db, request):
+    await db.commit()
+    request.app.state.evaluator_hub.publish()
+
+
+@http.get("/search", response_model=Snapshot)
+async def search_status(db: Database, identity: CurrentUser):
+    return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+@http.post("/search/start", response_model=Snapshot)
+async def start_search(data: StartSearch, db: Database, identity: CurrentUser, request: Request):
+    await confirm_current_session(db, identity)
+    await service.start(db, identity.user.id, identity.session.id, data)
+    await changed(db, request)
+    return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+@http.post("/search/stop", response_model=Snapshot)
+async def stop_search(data: SearchCommand, db: Database, identity: CurrentUser, request: Request):
+    await confirm_current_session(db, identity)
+    await service.stop(db, identity.user.id, identity.session.id, data.search_id)
+    await changed(db, request)
+    return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+@http.put("/search/location", response_model=Snapshot)
+async def update_search_location(data: UpdatePosition, db: Database, identity: CurrentUser, request: Request):
+    await confirm_current_session(db, identity)
+    await service.touch(db, identity.user.id, identity.session.id, data.search_id, data)
+    await changed(db, request)
+    return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+@http.post("/realtime-ticket")
+async def realtime_ticket(db: Database, identity: CurrentUser):
+    return await service.ticket(db, identity.user.id, identity.session.id)
+
+
+@http.post("/search/test-requests", response_model=Snapshot)
+async def create_test_requests(db: Database, identity: CurrentUser, request: Request):
+    await confirm_current_session(db, identity)
+    await service.seed_test_requests(db, identity.user.id, identity.session.id)
+    await changed(db, request)
+    return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+@http.post("/requests/{request_id}/accept", response_model=Assignment)
+async def accept_request(request_id: UUID, data: SearchCommand, db: Database, identity: CurrentUser, request: Request):
+    await confirm_current_session(db, identity)
+    result = await service.accept(db, identity.user.id, identity.session.id, request_id, data.search_id)
+    await changed(db, request)
+    return result
+
+
+@http.post("/requests/{request_id}/decline", response_model=Snapshot)
+async def decline_request(request_id: UUID, data: SearchCommand, db: Database, identity: CurrentUser, request: Request):
+    await confirm_current_session(db, identity)
+    await service.decline(db, identity.user.id, identity.session.id, request_id, data.search_id)
+    await changed(db, request)
+    return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+@router.websocket("/realtime")
+async def realtime(websocket: WebSocket):
+    await serve(websocket)
+
+
+router.include_router(http)
