@@ -4,16 +4,15 @@ Las entradas nuevas viven en `app/roles/evaluator/` y `app/roles/customer/`. Los
 
 ## Evaluador: implementación disponible
 
-Todas las rutas HTTP usan `app-key` y `Authorization: Bearer <access_token>`. Requieren una cuenta activa y verificada, rol global `EVALUATOR` activo y perfil aprobado. Esta búsqueda es la del evaluador independiente; los equipos de empresas conservan su asignación administrada existente.
+Las rutas HTTP de búsqueda usan `app-key` y `Authorization: Bearer <access_token>`. Iniciar y mantener una búsqueda del evaluador independiente requiere cuenta activa y verificada, rol activo, perfil aprobado y proveedor publicado. Si se desactiva el proveedor, se detiene la búsqueda y el evaluador debe iniciarla de nuevo al reactivar el perfil.
 
 - `GET /api/v1/evaluator/search`: snapshot actual, solicitudes autorizadas y última asignación.
 - `POST /api/v1/evaluator/search/start`: `{latitude, longitude, radius_km?: 10}`; radio permitido de 1 a 50 km.
 - `POST /api/v1/evaluator/search/stop`: `{search_id}`. Un comando antiguo no detiene una búsqueda nueva ni la de otra sesión.
 - `PUT /api/v1/evaluator/search/location`: `{search_id, latitude, longitude}`.
 - `POST /api/v1/evaluator/realtime-ticket`: ticket de 30 segundos, de un solo uso, ligado al usuario y su sesión.
-- `POST /api/v1/evaluator/requests/{id}/accept`: `{search_id}`. Devuelve la asignación y su ruta; repetir la aceptación devuelve la misma asignación.
+- `POST /api/v1/evaluator/requests/{id}/accept` recibe `{search_id}`. Calcula la ruta con la posición de la búsqueda activa. Repetir una aceptación exitosa devuelve la misma asignación.
 - `POST /api/v1/evaluator/requests/{id}/decline`: `{search_id}`; rechaza la oferta con las reglas existentes.
-- `POST /api/v1/evaluator/search/test-requests`: genera tres solicitudes **de prueba** exclusivamente para el evaluador autenticado. Solo existe funcionalmente con `REALTIME_TEST_REQUESTS_ENABLED=true` y `APP_ENV` diferente de `prod`; de otro modo responde `404`. Nunca crea clientes, reservas ni pagos.
 
 ### WebSocket
 
@@ -50,13 +49,13 @@ Enviar cada 20 segundos mientras la app esté en primer plano:
 
 La disponibilidad vence tras `REALTIME_LEASE_SECONDS` (75 segundos por defecto) sin actividad. El modo de búsqueda no depende de la pestaña visible. Las tarjetas dentro de la app no son notificaciones push del sistema: recibir con la app cerrada requeriría una integración de push separada.
 
-El canal usa PostgreSQL `LISTEN/NOTIFY` para despertar a los sockets cuando cambian ofertas, checkouts o solicitudes de prueba. Los triggers de la migración `0009_evaluator_realtime` cubren también cambios hechos por workers u otros procesos. Las notificaciones solo contienen una señal, nunca información del cliente. Se reconcilia además cada `REALTIME_SNAPSHOT_SECONDS` (10 segundos) para vencimientos, revocaciones o cortes del listener. Cada snapshot abre una transacción corta y no retiene conexiones de la piscina entre eventos.
+El canal usa PostgreSQL `LISTEN/NOTIFY` para despertar a los sockets cuando cambian ofertas, checkouts o búsquedas desactivadas. Los triggers cubren cambios hechos por workers u otros procesos. Las notificaciones solo contienen una señal, sin información del cliente. Se reconcilia además cada `REALTIME_SNAPSHOT_SECONDS` (10 segundos) para vencimientos, revocaciones o cortes del listener. Cada snapshot abre una transacción corta y libera su conexión entre eventos.
 
 `LISTEN` utiliza una conexión de sesión; para Neon se evita el host `-pooler` únicamente en esa conexión. La base debe ser accesible desde el servidor. No usar una piscina de transacciones para el listener persistente.
 
 ### Ofertas reales y rutas
 
-La bandeja incorpora ofertas automáticas `now` a domicilio del proveedor independiente del evaluador. Reutiliza el checkout existente y su autorización de pago, bloqueo de fila, calendario y exclusión de doble ganador. Las solicitudes de prueba están aisladas de ese circuito financiero.
+La bandeja incorpora ofertas automáticas `now` a domicilio. La primera ronda prioriza a los evaluadores independientes con una búsqueda vigente y dentro del radio. El worker revisa los cupos cada cinco segundos y los vuelve a ofrecer si un evaluador pausa la búsqueda, pierde su sesión, sale del radio o desactiva su proveedor. Las empresas elegibles siguen recibiendo ofertas por su canal cuando no hay independientes conectados. El checkout conserva su autorización, el plazo global, el calendario y la exclusión de doble ganador. La app solicita la confirmación del cliente antes de habilitar el seguimiento.
 
 Antes de asignar, el servidor obtiene alternativas de conducción de Mapbox Directions (o Google Routes si no hay token de Mapbox), selecciona la de menor distancia y desempata por duración. Devuelve distancia, duración y geometría GeoJSON en orden `[longitud, latitud]`. Es la ruta más corta **entre las alternativas disponibles del proveedor**, no una garantía de mínimo absoluto de toda la red vial. Si el proveedor falla, no se inventa una línea recta ni se acepta la solicitud.
 
@@ -79,4 +78,4 @@ El equipo de cliente debe conectar estos contratos al checkout cotizado y autori
 
 Aplicar `alembic upgrade head` antes de iniciar la API. Uvicorn requiere soporte WebSocket (dependencia `websockets` incluida). En un proxy inverso habilitar el upgrade WebSocket y conservar HTTPS/WSS.
 
-Las pruebas de integración utilizan PostgreSQL aislado mediante `TEST_DATABASE_URL`: permisos, tickets no reutilizables, entrega WebSocket, vencimiento, revocación, aislamiento de solicitudes de prueba, aceptación idempotente y carreras entre aceptaciones. Las pruebas unitarias validan alternativas de ruta y rechazan métricas o geometrías inválidas.
+Las pruebas de integración utilizan PostgreSQL aislado mediante `TEST_DATABASE_URL`. Cubren publicación del proveedor, desconexión, prioridad de evaluadores conectados, avance de rondas, entrega WebSocket, vencimiento, revocación y aceptación idempotente. Las pruebas unitarias validan alternativas de ruta y rechazan métricas o geometrías inválidas.

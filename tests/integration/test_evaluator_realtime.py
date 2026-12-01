@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -11,29 +10,40 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import get_settings
 from app.api import dependencies
-from app.core.security import hash_password, now
+from app.core.security import hash_password, now, read_access_token
 from app.modules.auth.models.authentication import AuthSession
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer
+from app.modules.checkout.services import fulfillment
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.markets.models.market import Market
+from app.modules.providers.models.provider import Provider
 from app.modules.users.models.user import User, UserRole
 from app.roles.evaluator import service
-from app.roles.evaluator.models import SearchPresence, TestSearchRequest as FixtureRequest
+from app.roles.evaluator.models import SearchPresence
 from app.roles.evaluator.schemas import DrivingRoute
 from tests.integration import test_authentication as auth
+from tests.integration import test_checkout as checkout
 
 pytestmark = auth.pytestmark
 runtime = auth.runtime
+marketplace = checkout.marketplace
+dispatch_market = checkout.dispatch_market
+live_home_market = checkout.live_home_market
+simulator = checkout.simulator
 POINT = {"latitude": 18.478, "longitude": -69.933}
 
 
 @pytest.fixture
 def workspace(runtime, monkeypatch):
     client, run, _ = runtime
-    monkeypatch.setenv("REALTIME_TEST_REQUESTS_ENABLED", "true")
     monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "1")
     get_settings.cache_clear()
     ids = {role: uuid4() for role in ("evaluator", "other", "customer")}
     async def seed(db):
         password = await hash_password(auth.PASSWORD)
+        market = Market(country_code="DO", code="realtime", name="Santo Domingo", currency="DOP",
+                        timezone="America/Santo_Domingo", active=True, estimate_min_samples=2, policy_version=1)
+        db.add(market)
         for role, user_id in ids.items():
             db.add(User(id=user_id, full_name=role, email=f"realtime-{role}@example.com", password_hash=password, active=True, email_verified_at=now()))
         await db.flush()
@@ -41,13 +51,25 @@ def workspace(runtime, monkeypatch):
             db.add(UserRole(user_id=user_id, role="CUSTOMER" if role == "customer" else "EVALUATOR", status="active"))
             if role != "customer":
                 db.add(EvaluatorProfile(user_id=user_id, status="approved"))
+        await db.flush()
+        db.add(Provider(evaluator_id=ids["evaluator"], market_id=market.id, display_name="Evaluador QA", active=True))
     run(seed)
     tokens = {role: auth.login(client, f"realtime-{role}@example.com")["access_token"] for role in ids}
+    yield client, run, tokens, ids
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def live_market(live_home_market, monkeypatch):
+    monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "1")
+    get_settings.cache_clear()
+
     async def route(origin, destination):
         return DrivingRoute(provider="mapbox", distance_meters=1200, duration_seconds=240,
                             coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
+
     monkeypatch.setattr(service, "shortest_driving_route", route)
-    yield client, run, tokens, ids
+    yield live_home_market
     get_settings.cache_clear()
 
 
@@ -57,20 +79,21 @@ def request(client, token, path, data=None, method="POST"):
     return response.json()
 
 
-def test_search_socket_receives_committed_requests_offscreen_and_single_use_tickets(workspace):
-    client, _, tokens, _ = workspace
-    token = tokens["evaluator"]
+def test_search_socket_receives_committed_requests_offscreen_and_single_use_tickets(live_market):
+    client, _, actors, slot, reviewers = live_market
+    reviewer, token = next(iter(reviewers.items()))
     state = request(client, token, "/search/start", POINT)
     assert state["active"] and state["requests"] == []
     ticket = request(client, token, "/realtime-ticket")["ticket"]
     with client.websocket_connect("/api/v1/evaluator/realtime") as socket:
         socket.send_json({"type": "authenticate", "ticket": ticket})
         assert socket.receive_json()["active"]
-        seeded = request(client, token, "/search/test-requests")
+        checkout.open_home_checkout(client, slot, actors["customer"])
+        expected = checkout.inbox(client, {reviewer: token})[reviewer]
         delivered = socket.receive_json()
-        assert len(delivered["requests"]) == 3
-        assert {r["id"] for r in delivered["requests"]} == {r["id"] for r in seeded["requests"]}
-        other = request(client, tokens["other"], "/search/start", POINT)
+        assert [item["id"] for item in delivered["requests"]] == [expected["id"]]
+        other_token = next(value for label, value in reviewers.items() if label != reviewer)
+        other = request(client, other_token, "/search/start", POINT)
         assert other["requests"] == []
         with client.websocket_connect("/api/v1/evaluator/realtime") as replay:
             replay.send_json({"type": "authenticate", "ticket": ticket})
@@ -79,29 +102,13 @@ def test_search_socket_receives_committed_requests_offscreen_and_single_use_tick
         assert socket.receive_json()["active"] is False
 
 
-def test_acceptance_is_persisted_idempotent_and_returns_the_driving_route(workspace):
-    client, run, tokens, _ = workspace
-    token = tokens["evaluator"]
-    state = request(client, token, "/search/start", POINT)
-    [item, *_] = request(client, token, "/search/test-requests")["requests"]
-    path = f'/requests/{item["id"]}/accept'
-    accepted = request(client, token, path, {"search_id": state["search_id"]})
-    repeated = request(client, token, path, {"search_id": state["search_id"]})
-    assert accepted == repeated
-    assert accepted["route"]["distance_meters"] == 1200
-    assert accepted["booking_id"] is None and accepted["request"]["source"] == "test"
-    status = request(client, token, "/search", method="GET")
-    assert not status["active"] and status["assignment"] == accepted
-    async def inspect(db):
-        assert (await db.get(FixtureRequest, UUID(item["id"]))).accepted_at is not None
-    run(inspect)
-
-
-def test_route_failure_leaves_request_unassigned_and_retriable(workspace, monkeypatch):
-    client, _, tokens, _ = workspace
-    token = tokens["evaluator"]
-    state = request(client, token, "/search/start", POINT)
-    item = request(client, token, "/search/test-requests")["requests"][0]
+def test_route_failure_leaves_request_unassigned_and_retriable(live_market, monkeypatch):
+    client, _, actors, slot, reviewers = live_market
+    token = next(iter(reviewers.values()))
+    request(client, token, "/search/start", POINT)
+    checkout.open_home_checkout(client, slot, actors["customer"])
+    state = request(client, token, "/search", method="GET")
+    [item] = state["requests"]
     async def unavailable(*_):
         raise HTTPException(503, detail={"code": "MAPS_UNAVAILABLE"})
     monkeypatch.setattr(service, "shortest_driving_route", unavailable)
@@ -115,6 +122,8 @@ def test_route_failure_leaves_request_unassigned_and_retriable(workspace, monkey
 def test_permissions_expiry_and_stale_stop_do_not_leak_or_override_new_search(workspace):
     client, run, tokens, ids = workspace
     assert auth.call(client, "/evaluator/search/start", POINT, auth=tokens["customer"]).status_code == 403
+    blocked = auth.call(client, "/evaluator/search/start", POINT, auth=tokens["other"])
+    assert blocked.status_code == 403 and blocked.json()["code"] == "EVALUATOR_PROVIDER_INACTIVE"
     token = tokens["evaluator"]
     first = request(client, token, "/search/start", POINT)
     request(client, token, "/search/stop", {"search_id": first["search_id"]})
@@ -129,16 +138,83 @@ def test_permissions_expiry_and_stale_stop_do_not_leak_or_override_new_search(wo
     assert auth.call(client, "/customer/searches", {"checkout_id": str(uuid4()), "position": POINT, "vehicle_description": "Toyota"}, auth=tokens["customer"]).status_code == 501
 
 
-def test_two_simultaneous_acceptances_cannot_assign_two_requests(workspace):
+def test_disabling_provider_stops_the_search_and_requires_an_explicit_restart(workspace):
     client, _, tokens, _ = workspace
     token = tokens["evaluator"]
-    state = request(client, token, "/search/start", POINT)
-    requests = request(client, token, "/search/test-requests")["requests"]
+    search = request(client, token, "/search/start", POINT)
+    provider = checkout.expect(auth.call(client, "/me/provider", auth=token, method="GET"))
+    profile = {key: provider[key] for key in ("market_id", "display_name")}
+    checkout.expect(auth.call(client, "/me/provider", {**profile, "active": False}, auth=token, method="PUT"))
+    assert request(client, token, "/search", method="GET")["active"] is False
+    for endpoint, body, method in (
+        ("/search/start", POINT, "POST"),
+        ("/search/location", {**POINT, "search_id": search["search_id"]}, "PUT"),
+    ):
+        blocked = auth.call(client, "/evaluator" + endpoint, body, auth=token, method=method)
+        assert blocked.status_code == 403 and blocked.json()["code"] == "EVALUATOR_PROVIDER_INACTIVE"
+    checkout.expect(auth.call(client, "/me/provider", {**profile, "active": True}, auth=token, method="PUT"))
+    assert request(client, token, "/search", method="GET")["active"] is False
+    assert request(client, token, "/search/start", POINT)["search_id"] != search["search_id"]
+
+
+def test_immediate_dispatch_uses_connected_candidates_and_refills_the_second_they_leave(live_market, monkeypatch):
+    client, run, actors, slot, reviewers = live_market
+    customer = actors["customer"]
+    checkout.publish(client, actors, slot, "home", round_seconds=120, round_size=1)
+    confirmed = checkout.open_home_checkout(client, slot, customer)
+    checkout_id = UUID(confirmed["id"])
+    assert checkout.inbox(client, reviewers) == {}
+
+    async def timing(db):
+        row = await db.get(Checkout, checkout_id)
+        return row.next_action_at, row.deadline
+
+    async def names_by_rank(db):
+        return list(await db.scalars(select(Provider.display_name).join(
+            CheckoutOffer, CheckoutOffer.provider_id == Provider.id,
+        ).where(CheckoutOffer.checkout_id == checkout_id).order_by(CheckoutOffer.rank)))
+
+    rank = run(names_by_rank)
+    first, last = rank[0], rank[-1]
+    last_state = request(client, reviewers[last], "/search/start", POINT)
+    next_round, deadline = run(timing)
+    assert next_round <= now() + fulfillment.LIVE_DISPATCH_RECHECK
+    monkeypatch.setattr(fulfillment, "now", lambda: next_round)
+    assert run(fulfillment.run_round)
+    assert list(checkout.inbox(client, reviewers)) == [last]
+    current = request(client, reviewers[last], "/search", method="GET")
+    [offer] = current["requests"]
+    assert offer["vehicle"] == "Toyota RAV4 2021"
+
+    request(client, reviewers[last], "/search/stop", {"search_id": last_state["search_id"]})
+    request(client, reviewers[first], "/search/start", POINT)
+    next_round, _ = run(timing)
+    assert next_round < datetime.fromisoformat(offer["expires_at"])
+    assert run(fulfillment.run_round)
+    assert list(checkout.inbox(client, reviewers)) == [first]
+    assert request(client, reviewers[last], "/search", method="GET")["requests"] == []
+
+    monkeypatch.setattr(fulfillment, "now", lambda: deadline)
+    assert run(fulfillment.run_round)
+    ended = checkout.expect(auth.call(client, f"/checkouts/{checkout_id}", auth=customer, method="GET"))
+    assert ended["status"] == "unfulfilled" and ended["payment"]["status"] == "released"
+
+
+def test_two_simultaneous_acceptances_cannot_assign_two_requests(live_market):
+    client, _, actors, slot, reviewers = live_market
+    token = next(iter(reviewers.values()))
+    request(client, token, "/search/start", POINT)
+    checkout.open_home_checkout(client, slot, actors["customer"])
+    checkout.open_home_checkout(client, slot, actors["outsider"])
+    state = request(client, token, "/search", method="GET")
+    assert len(state["requests"]) == 2
+
     def accept(item):
-        return auth.call(client, f'/evaluator/requests/{item["id"]}/accept', {"search_id": state["search_id"]}, auth=token).status_code
+        return auth.call(client, f'/evaluator/requests/{item["id"]}/accept', {"search_id": state["search_id"]}, auth=token)
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        statuses = list(pool.map(accept, requests[:2]))
-    assert sorted(statuses) == [200, 409]
+        responses = list(pool.map(accept, state["requests"]))
+    assert sorted(response.status_code for response in responses) == [200, 409], [response.json() for response in responses]
 
 
 def test_socket_disconnects_after_revocation(workspace):
@@ -158,25 +234,27 @@ def test_socket_disconnects_after_revocation(workspace):
             socket.receive_json()
 
 
-def test_test_requests_are_disabled_in_production_even_if_flag_is_enabled(workspace, monkeypatch):
+def test_simulator_route_is_unavailable(workspace):
     client, _, tokens, _ = workspace
-    monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(app_env="prod", realtime_test_requests_enabled=True))
     assert auth.call(client, "/evaluator/search/test-requests", auth=tokens["evaluator"]).status_code == 404
 
 
 @pytest.mark.parametrize("change, status", [("revoke", 401), ("move", 409)])
-def test_revalidates_permissions_and_origin_after_external_routing(workspace, monkeypatch, change, status):
-    client, run, tokens, ids = workspace
-    token = tokens["evaluator"]
-    state = request(client, token, "/search/start", POINT)
-    item = request(client, token, "/search/test-requests")["requests"][0]
+def test_revalidates_permissions_and_origin_after_external_routing(live_market, monkeypatch, change, status):
+    client, run, actors, slot, reviewers = live_market
+    token = next(iter(reviewers.values()))
+    user_id, session_id = read_access_token(token)
+    request(client, token, "/search/start", POINT)
+    checkout.open_home_checkout(client, slot, actors["customer"])
+    state = request(client, token, "/search", method="GET")
+    [item] = state["requests"]
     async def external_call(origin, destination):
         async with AsyncSession(dependencies.get_engine()) as db, db.begin():
             if change == "revoke":
-                row = await db.scalar(select(AuthSession).where(AuthSession.user_id == ids["evaluator"]))
+                row = await db.get(AuthSession, session_id)
                 row.revoked_at = now()
             else:
-                row = await db.get(SearchPresence, ids["evaluator"])
+                row = await db.get(SearchPresence, user_id)
                 row.latitude += .01
         return DrivingRoute(provider="mapbox", distance_meters=1200, duration_seconds=240,
                             coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
@@ -184,7 +262,7 @@ def test_revalidates_permissions_and_origin_after_external_routing(workspace, mo
     response = auth.call(client, f'/evaluator/requests/{item["id"]}/accept', {"search_id": state["search_id"]}, auth=token)
     assert response.status_code == status, response.text
     async def inspect(db):
-        assert (await db.get(FixtureRequest, UUID(item["id"]))).accepted_at is None
+        assert (await db.get(CheckoutOffer, UUID(item["id"]))).status == "offered"
     run(inspect)
 
 

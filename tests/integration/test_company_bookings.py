@@ -15,7 +15,7 @@ from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.services import inspection_request as request_service
 from tests.integration import test_catalog_pricing as catalog_test
-from tests.integration.test_authentication import PASSWORD, call, login, otp_for, register
+from tests.integration.test_authentication import PASSWORD, call, login, otp_for, register, verified
 from tests.integration.test_catalog_pricing import HOURS, center_fields, expect
 
 pytestmark = catalog_test.pytestmark
@@ -212,15 +212,18 @@ def test_book_home_from_quote_preserving_price_and_permissions(company_offer):
     run(inspect)
 
 
-def test_overlapping_center_assignments_and_cancellation_release_capacity(company_offer):
+def test_overlapping_center_assignments_and_cancellation_release_capacity(company_offer, runtime):
     client, run, ids, actor, company_id, local, home, _ = company_offer
+    _, _, messages = runtime
 
     async def second_dispatcher(db):
         db.add(CompanyMembership(company_id=ids["company"], user_id=ids["other"], role="ADMIN", active=True))
     run(second_dispatcher)
     _, first = quote_and_submit(client, local, actor["customer"])
     _, second = quote_and_submit(client, local, actor["outsider"])
-    _, at_home = quote_and_submit(client, home, actor["customer"])
+    email = "home-customer@example.com"
+    verified(client, messages, email)
+    _, at_home = quote_and_submit(client, home, login(client, email)["access_token"])
 
     root = f"/companies/{company_id}/inspection-requests"
     offers = [(first, "team", "owner"), (second, "busy", "other")]
@@ -238,7 +241,7 @@ def test_overlapping_center_assignments_and_cancellation_release_capacity(compan
     assert results[loser].json()["code"] == "CENTER_AT_CAPACITY"
     first_request, first_evaluator, dispatcher = offers[winner]
     occupied = assign((at_home, first_evaluator, dispatcher))
-    assert occupied.status_code == 409 and occupied.json()["code"] == "EVALUATOR_UNAVAILABLE"
+    assert occupied.status_code == 409 and occupied.json()["code"] == "EVALUATOR_HAS_ACTIVE_BOOKING"
     cancelled = expect(call(client, f"{root}/{first_request['id']}/cancel", auth=actor[dispatcher]))
     assert cancelled["cancellation"]["by"] == "company"
     assert expect(assign(offers[loser]), 201)["status"] == "confirmed"

@@ -24,6 +24,7 @@ from app.modules.providers.repositories.provider import published_providers
 from app.modules.providers.services.provider import require_independent
 from app.modules.users.models.user import User
 from app.roles.evaluator.models import SearchPresence, SocketTicket
+from app.roles.evaluator.presence import in_search_radius
 from app.roles.evaluator.routing import shortest_driving_route
 from app.roles.evaluator.schemas import Assignment, Position, SearchRequest, Snapshot, StartSearch
 
@@ -46,8 +47,18 @@ def is_active(presence: SearchPresence | None, session_id: UUID) -> bool:
                 presence.last_seen_at > now() - timedelta(seconds=get_settings().realtime_lease_seconds))
 
 
+async def published_search_provider(db: AsyncSession, user_id: UUID, *, lock: bool = False) -> UUID | None:
+    query = published_providers().with_only_columns(Provider.id).where(Provider.evaluator_id == user_id)
+    return await db.scalar(query.with_for_update(of=Provider) if lock else query)
+
+
+async def require_search_provider(db: AsyncSession, user_id: UUID, *, lock: bool = False) -> None:
+    if await published_search_provider(db, user_id, lock=lock) is None:
+        raise HTTPException(403, detail={"code": "EVALUATOR_PROVIDER_INACTIVE"})
+
+
 async def current_assignment(db: AsyncSession, presence: SearchPresence) -> Assignment | None:
-    if not presence.assignment:
+    if not presence.assignment or presence.assignment["request"]["source"] == "test":
         return None
     result = Assignment.model_validate(presence.assignment)
     if result.booking_id:
@@ -75,6 +86,7 @@ async def evaluator_has_active_booking(db: AsyncSession, user_id: UUID) -> bool:
 
 async def start(db: AsyncSession, user_id: UUID, session_id: UUID, data: StartSearch) -> None:
     await authorize_session(db, user_id, session_id)
+    await require_search_provider(db, user_id, lock=True)
     if await evaluator_has_active_booking(db, user_id):
         raise HTTPException(409, detail={"code": "EVALUATOR_HAS_ACTIVE_BOOKING"})
     # One row per evaluator also serializes start/stop/accept across processes and devices.
@@ -98,6 +110,7 @@ async def start(db: AsyncSession, user_id: UUID, session_id: UUID, data: StartSe
 
 async def touch(db: AsyncSession, user_id: UUID, session_id: UUID, search_id: UUID, position: Position | None = None) -> None:
     await authorize_session(db, user_id, session_id)
+    await require_search_provider(db, user_id)
     presence = await db.get(SearchPresence, user_id, with_for_update=True, populate_existing=True)
     if not is_active(presence, session_id) or presence.search_id != search_id:
         raise HTTPException(409, detail={"code": "SEARCH_NOT_ACTIVE"})
@@ -157,18 +170,21 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
     result.assignment = await current_assignment(db, presence)
     if not result.active:
         return result
+    provider_id = await published_search_provider(db, user_id)
+    if provider_id is None:
+        result.active = False
+        return result
     records = (await db.execute(fulfillment.offer_records(user_id).where(
-        Provider.evaluator_id == user_id, Checkout.status == "searching", CheckoutOffer.status == "offered",
+        Provider.id == provider_id, Checkout.status == "searching", CheckoutOffer.status == "offered",
         CheckoutOffer.expires_at > now(), CheckoutOffer.notified_at.is_not(None),
-        Provider.id.in_(published_providers().with_only_columns(Provider.id)),
         # The roaming evaluator inbox is for immediate home visits, not company-managed appointments.
     ).order_by(CheckoutOffer.notified_at.desc(), CheckoutOffer.id).limit(50))).all()
     for record in records:
         _, _, quote, _, _ = record
         if quote.timing == "now" and quote.details["modality"] == "home":
-            view = await checkout_view(db, record, presence)
-            if view.distance_meters <= presence.radius_km * 1000:
-                result.requests.append(view)
+            location = quote.details["location"]
+            if in_search_radius(presence, location["latitude"], location["longitude"]):
+                result.requests.append(await checkout_view(db, record, presence))
     result.requests.sort(key=lambda row: (row.distance_meters, row.expires_at, str(row.id)))
     result.requests = result.requests[:20]
     return result
@@ -205,6 +221,7 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
             return cached
     if not is_active(presence, session_id) or presence.search_id != search_id:
         raise HTTPException(409, detail={"code": "SEARCH_NOT_ACTIVE"})
+    await require_search_provider(db, user_id)
     if await evaluator_has_active_booking(db, user_id):
         raise HTTPException(409, detail={"code": "EVALUATOR_HAS_ACTIVE_BOOKING"})
     # Require an authorized, currently visible request before spending a routing request.
@@ -235,8 +252,7 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
     if great_circle_meters((origin.latitude, origin.longitude), (presence.latitude, presence.longitude)) > 100:
         raise HTTPException(409, detail={"code": "ROUTE_ORIGIN_CHANGED"})
     # Existing checkout locks, payment authorization and calendar exclusion constraints remain authoritative.
-    response = await fulfillment.respond(db, user_id, request_id, True, evaluator_id=user_id,
-                                         route=route.model_dump(mode="json"))
+    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json"))
     result = Assignment(request=item, booking_id=response["booking_id"], status=response["status"], route=route, accepted_at=now())
     presence.active = False
     presence.assignment = result.model_dump(mode="json")

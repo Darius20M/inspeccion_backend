@@ -2,7 +2,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import Float, Numeric, cast, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,8 @@ from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.services.quote import great_circle_meters, require_customer
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
+from app.roles.evaluator.models import SearchPresence
+from app.roles.evaluator.presence import active_searches
 
 PRESENCE_TTL = timedelta(seconds=70)
 
@@ -51,9 +53,19 @@ async def nearby_presence(db: AsyncSession, actor_id: UUID, data: SearchInput) -
     providers = [match.basis.provider_id for match in matches if match.company_id is None]
     if not providers:
         return []
-    rows = await db.execute(select(EvaluatorPresence.cell_latitude, EvaluatorPresence.cell_longitude).join(
-        Provider, Provider.evaluator_id == EvaluatorPresence.evaluator_id,
-    ).where(Provider.id.in_(providers), EvaluatorPresence.expires_at > now()).distinct())
+    timestamp = now()
+    evaluators = select(Provider.evaluator_id).where(Provider.id.in_(providers))
+    # Only rounded cells leave the database. Prefer the current search over an older availability check-in.
+    searching = active_searches(timestamp).with_only_columns(
+        SearchPresence.user_id,
+        cast(func.round(cast(SearchPresence.latitude, Numeric), 2), Float).label("latitude"),
+        cast(func.round(cast(SearchPresence.longitude, Numeric), 2), Float).label("longitude"),
+    ).where(SearchPresence.user_id.in_(evaluators)).cte("searching_evaluators")
+    check_ins = select(EvaluatorPresence.cell_latitude, EvaluatorPresence.cell_longitude).where(
+        EvaluatorPresence.evaluator_id.in_(evaluators), EvaluatorPresence.expires_at > timestamp,
+        EvaluatorPresence.evaluator_id.not_in(select(searching.c.user_id)),
+    )
+    rows = await db.execute(select(searching.c.latitude, searching.c.longitude).union(check_ins))
     origin = (data.location.latitude, data.location.longitude)
     nearby = sorted((great_circle_meters(origin, tuple(cell)), tuple(cell)) for cell in rows)
     return [Coordinates(latitude=lat, longitude=lng) for meters, (lat, lng) in nearby[:12]

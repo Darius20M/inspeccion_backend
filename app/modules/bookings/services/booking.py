@@ -28,6 +28,7 @@ from app.modules.inspections.models.inspection import Inspection
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.payments.services import payment as payments
+from app.modules.pricing.models.rate import Quote
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.repositories.inspection_request import RequestRecord

@@ -68,7 +68,7 @@ class Checkout(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        CheckConstraint("status IN ('searching', 'awaiting_assignment', 'assigned', 'cancelled', 'unfulfilled')",
+        CheckConstraint("status IN ('searching', 'awaiting_assignment', 'awaiting_customer', 'assigned', 'cancelled', 'unfulfilled')",
                         name="ck_checkout_status"),
         Index("ix_checkout_due", "next_action_at", postgresql_where=text("next_action_at IS NOT NULL")),
     )

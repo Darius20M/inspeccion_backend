@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.repositories.authentication import audit
@@ -12,6 +12,7 @@ from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.providers.schemas.provider import ProviderInput, ProviderView
 from app.modules.users.models.user import UserRole
+from app.roles.evaluator.models import SearchPresence
 
 
 def provider_not_found() -> HTTPException:
@@ -56,6 +57,12 @@ async def upsert_provider(
             raise HTTPException(409, detail={"code": "PROVIDER_MARKET_IMMUTABLE"})
         row.display_name = data.display_name
         row.active = data.active
+    if not data.active and row.evaluator_id:
+        stopped = await db.execute(update(SearchPresence).where(
+            SearchPresence.user_id == row.evaluator_id, SearchPresence.active.is_(True),
+        ).values(active=False))
+        if stopped.rowcount:
+            await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     audit(db, "provider_updated", actor_id, row.id)
     return provider_view(row)
 

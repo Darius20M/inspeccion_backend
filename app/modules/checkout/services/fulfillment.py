@@ -1,4 +1,4 @@
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -31,8 +31,11 @@ from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import RequestRecord
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.users.models.user import User
+from app.roles.evaluator.models import SearchPresence
+from app.roles.evaluator.presence import active_searches, in_search_radius
 
 MANAGERS = ("OWNER", "ADMIN")
+LIVE_DISPATCH_RECHECK = timedelta(seconds=5)
 
 
 def unavailable() -> HTTPException:
@@ -92,6 +95,22 @@ async def offer_rows(db: AsyncSession, checkout_id: UUID, *filters) -> list[Chec
     ).order_by(CheckoutOffer.rank))).all())
 
 
+async def immediate_providers(
+    db: AsyncSession, quote: CheckoutQuote, offers: list[CheckoutOffer], timestamp: datetime,
+) -> dict[UUID, bool]:
+    """Map available providers to whether they have a connected independent evaluator."""
+    providers = (await db.execute(published_providers().with_only_columns(Provider.id, Provider.evaluator_id).where(
+        Provider.id.in_({offer.provider_id for offer in offers}),
+    ))).all()
+    evaluators = [evaluator_id for _, evaluator_id in providers if evaluator_id is not None]
+    location = quote.details["location"]
+    positions = await db.scalars(active_searches(timestamp).where(SearchPresence.user_id.in_(evaluators)))
+    nearby = {presence.user_id for presence in positions
+              if in_search_radius(presence, location["latitude"], location["longitude"])}
+    return {provider_id: evaluator_id is not None for provider_id, evaluator_id in providers
+            if evaluator_id is None or evaluator_id in nearby}
+
+
 async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) -> None:
     timestamp = now()
     if checkout.status != "searching":
@@ -101,12 +120,13 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         if offer.expires_at <= timestamp or checkout.deadline <= timestamp:
             offer.status = "expired"
     live = [offer for offer in active if offer.status == "offered"]
-    if live:
+    immediate = quote.timing == "now" and quote.details["modality"] == "home"
+    if live and not immediate:
         checkout.next_action_at = min(offer.expires_at for offer in live)
         return
 
     queued = await offer_rows(db, checkout.id, CheckoutOffer.status == "queued")
-    if not queued or checkout.deadline <= timestamp:
+    if checkout.deadline <= timestamp or (not queued and not live):
         for offer in queued:
             offer.status = "withdrawn"
         checkout.status = "unfulfilled"
@@ -116,14 +136,34 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         return
 
     rules = quote.details["rules"]
+    candidates = queued
+    if immediate:
+        ready = await immediate_providers(db, quote, live + queued, timestamp)
+        for offer in live:
+            if offer.provider_id not in ready:
+                offer.status = "queued"
+                offer.expires_at = None
+                queued.append(offer)
+        live = [offer for offer in live if offer.status == "offered"]
+        use_independents = any(ready.values())
+        candidates = sorted(
+            (offer for offer in queued if offer.provider_id in ready
+             and ready[offer.provider_id] == use_independents),
+            key=lambda offer: offer.rank,
+        )
+
     round_expires = min(checkout.deadline, timestamp + timedelta(seconds=rules["round_seconds"]))
-    radius = queued[0].radius_index
-    wave = [offer for offer in queued if offer.radius_index == radius][:rules["round_size"]]
+    slots = max(0, rules["round_size"] - len(live))
+    wave = ([offer for offer in candidates if offer.radius_index == candidates[0].radius_index][:slots]
+            if candidates else [])
     for offer in wave:
         offer.status = "offered"
         offer.notified_at = timestamp
         offer.expires_at = round_expires
-    checkout.next_action_at = round_expires
+    deadlines = [offer.expires_at for offer in live + wave]
+    if immediate:
+        deadlines.append(min(checkout.deadline, timestamp + LIVE_DISPATCH_RECHECK))
+    checkout.next_action_at = min(deadlines)
 
 
 async def materialize(
@@ -324,7 +364,7 @@ async def respond(
         other.status = "queued"
     await db.flush()
     booking_id = await db.scalar(select(Booking.id).where(Booking.request_id == checkout.request_id))
-    if evaluator_id is not None:
+    if route is not None:
         checkout.status = "awaiting_customer"
         checkout.next_action_at = None
         offer.details = {**offer.details, "route": route}

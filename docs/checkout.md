@@ -52,7 +52,7 @@ Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace
 
 `POST /checkout-base-estimate` recibe los criterios de búsqueda y devuelve la tarifa base del mercado en unidades menores. Para la precompra SUV a domicilio en Santo Domingo, `SANTO_DOMINGO_HOME_SUV_BASE_MINOR=500000` permite mostrar RD$5,000 antes de publicar la política de contratación. Una política publicada tiene prioridad. El total reservable requiere una cotización vigente con disponibilidad.
 
-`GET /me/payment-methods` devuelve los métodos que ofrece el adaptador instalado. La app muestra los métodos con `live=true`. En desarrollo, las cuentas de prueba configuradas también ven las tarjetas del simulador con su marca y terminación. Una pasarela con autorización de fondos es necesaria para habilitar el pago con tarjeta.
+`GET /me/payment-methods` devuelve los métodos que ofrece el adaptador instalado. En desarrollo y QA, con `PAYMENT_SIMULATION_ENABLED=true`, los clientes pueden seleccionar Visa 4242 o Mastercard 4444. La API preautoriza el importe de prueba al confirmar la reserva y lo registra al entregar la evaluación. Para aceptar tarjetas reales se necesita una pasarela de pago.
 
 ## Cotizar y confirmar
 
@@ -92,6 +92,8 @@ La búsqueda conserva el mercado, el servicio y la categoría. Los horarios se c
 ## Asignación automática
 
 La preautorización habilita las rondas de ofertas. La búsqueda verifica cuenta, disponibilidad, capacidad, cobertura, servicio, vehículo y capacidades. Ordena por radio y puntaje dentro del radio. La equidad considera asignaciones recientes de checkout, y la disponibilidad considera técnicos elegibles para el horario. El conjunto de candidatos se obtiene al cotizar. La reserva vuelve a verificar las condiciones y el calendario al aceptar.
+
+En solicitudes inmediatas a domicilio, un proveedor independiente ocupa un cupo de oferta mientras mantiene una búsqueda activa dentro del radio. El worker revisa los cupos cada cinco segundos y da prioridad a los independientes conectados en cada ronda. Al vencer el plazo global sin asignación, libera la preautorización.
 
 La bandeja `GET /me/checkout-offers` muestra las ofertas vigentes con distancia, duración, vehículo, zona aproximada y ganancia neta. Los gestores pueden consultar `GET /checkout-offers/{id}/eligible-evaluators` para elegir un técnico. El primer intento válido de `POST /checkout-offers/{id}/accept` reserva en la misma transacción. Las ofertas permiten `/decline` y el ganador puede usar `/withdraw` antes de la cita. La retirada del ganador vuelve a abrir la búsqueda para ese horario y conserva la autorización. Si se agotan los candidatos o vence el plazo, la retención se libera. Cambiar modalidad, fecha o ubicación requiere una nueva elección del cliente.
 

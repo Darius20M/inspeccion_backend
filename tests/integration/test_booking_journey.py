@@ -123,6 +123,9 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
                        method="PATCH", auth=evaluator))
     submitted = expect(call(client, f"/inspections/{work['id']}/submit", {"revision": work["revision"]}, auth=evaluator))
     assert submitted["status"] == "submitted"
+    payment = expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["payment"]
+    assert payment["mode"] == "simulated" and payment["status"] == "captured"
+    assert payment["captured_minor"] == payment["amount_minor"]
     final = expect(call(client, endpoint, method="GET", auth=customer))
     assert final["status"] == "completed" and final["destination"] is None and final["position"] is None
 
@@ -145,6 +148,17 @@ def test_online_areas_are_rounded_revocable_and_expire(dispatch_market, monkeypa
     regions = expect(call(client, "/checkout-availability", criteria, auth=customer))
     assert regions == [{"latitude": round(ORIGIN["latitude"], 2), "longitude": round(ORIGIN["longitude"], 2)}]
     assert call(client, "/me/evaluator-presence", method="DELETE", auth=evaluator).status_code == 204
+    assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == []
+
+    state = expect(call(client, "/evaluator/search/start", ORIGIN, auth=evaluator))
+    assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == regions
+    moved = {"latitude": 18.4863, "longitude": -69.8864}
+    expect(call(client, "/evaluator/search/location", {**moved, "search_id": state["search_id"]},
+                method="PUT", auth=evaluator))
+    assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == [
+        {"latitude": round(moved["latitude"], 2), "longitude": round(moved["longitude"], 2)}
+    ]
+    expect(call(client, "/evaluator/search/stop", {"search_id": state["search_id"]}, auth=evaluator))
     assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == []
     assert call(client, "/me/evaluator-presence", fix(ORIGIN), method="PUT", auth=evaluator).status_code == 204
     expired_at = presence.now() + timedelta(seconds=71)

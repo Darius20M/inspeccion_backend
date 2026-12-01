@@ -33,35 +33,73 @@ def local_noon_timezone():
     return f"Etc/GMT{offset:+d}" if offset else "UTC"
 
 
-def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(dispatch_market, monkeypatch):
-    from app.roles.evaluator import service as realtime
-    from app.roles.evaluator.schemas import DrivingRoute
-    client, run, actors, slot, reviewers = dispatch_market
+@pytest.fixture
+def live_home_market(dispatch_market):
+    client, run, actors, slot, _ = dispatch_market
     all_day = [{"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)]
+
     async def prepare(db):
         await db.execute(update(Availability).values(hours=all_day))
         await db.execute(update(Market).values(timezone=local_noon_timezone()))
+
     run(prepare)
+    publish(client, actors, slot, "home", round_seconds=120, round_size=7)
+    return dispatch_market
+
+
+def open_home_checkout(client, slot, customer, payment="sim_approved"):
+    data = {**slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now",
+            "location": LOCATION, "vehicle_description": "Toyota RAV4 2021"}
+    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    return expect(confirm(client, quote["id"], customer, payment), 201)
+
+
+def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(live_home_market, monkeypatch):
+    from app.roles.evaluator import service as realtime
+    from app.roles.evaluator.schemas import DrivingRoute
+    client, _, actors, slot, reviewers = live_home_market
+
     async def route(origin, destination):
         return DrivingRoute(provider="mapbox", distance_meters=3500, duration_seconds=600,
                             coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
+
     monkeypatch.setattr(realtime, "shortest_driving_route", route)
-    publish(client, actors, slot, "home", round_seconds=120)
-    data = {**slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now",
-            "location": LOCATION, "vehicle_description": "Toyota RAV4 2021"}
-    quote = expect(call(client, "/checkout-quotes", data, auth=actors["customer"]), 201)
-    expect(confirm(client, quote["id"], actors["customer"]), 201)
+    customer = actors["customer"]
+    methods = expect(call(client, "/me/payment-methods", auth=customer, method="GET"))
+    assert [(method["id"], method["last4"], method["live"]) for method in methods] == [
+        ("sim_approved", "4242", False), ("sim_mastercard", "4444", False),
+    ]
+    reviewer, token = next(iter(reviewers.items()))
+    expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
+    checkout = open_home_checkout(client, slot, customer, "sim_mastercard")
+    assert checkout["payment"]["status"] == "authorized" and checkout["payment"]["mode"] == "simulated"
     offers = inbox(client, reviewers)
-    reviewer = next(iter(offers))
-    token = reviewers[reviewer]
-    state = expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
+    state = expect(call(client, "/evaluator/search", method="GET", auth=token))
     item = next(row for row in state["requests"] if row["id"] == offers[reviewer]["id"])
     assert item["source"] == "checkout" and item["approximate"]
-    accepted = expect(call(client, f'/evaluator/requests/{item["id"]}/accept', {"search_id": state["search_id"]}, auth=token))
+    evaluator_offer = f'/evaluator/requests/{item["id"]}/accept'
+    search_command = {"search_id": state["search_id"]}
+    accepted = expect(call(client, evaluator_offer, search_command, auth=token))
     assert accepted["booking_id"] and not accepted["request"]["approximate"]
+    assert accepted["status"] == "awaiting_customer"
+    assert expect(call(client, evaluator_offer, search_command, auth=token)) == accepted
+    assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] == accepted
     original = expect(call(client, f'/checkout-offers/{item["id"]}/accept', auth=token))
     assert original["booking_id"] == accepted["booking_id"]
-    expect(call(client, f'/checkouts/{quote["id"]}/cancel', auth=actors["customer"]))
+    booking_path = f'/bookings/{accepted["booking_id"]}'
+    assert call(client, booking_path + "/journey", auth=customer, method="GET").status_code == 409
+    assert expect(call(client, "/me/active-flow", auth=customer, method="GET")) == {
+        "checkout_id": checkout["id"], "booking_id": None,
+    }
+    consent_path = f'/checkouts/{checkout["id"]}/accept-evaluator'
+    assert call(client, consent_path, auth=actors["outsider"]).status_code == 404
+    assigned = expect(call(client, consent_path, auth=customer))
+    assert assigned["status"] == "assigned" and assigned["booking_id"] == accepted["booking_id"]
+    assert expect(call(client, consent_path, auth=customer)) == assigned
+    assert expect(call(client, booking_path + "/journey", auth=customer, method="GET"))["route"]["distance_meters"] == 3500
+    assert expect(call(client, booking_path + "/cancel-live", {}, auth=customer))["status"] == "cancelled"
+    cancelled = expect(call(client, f"/checkouts/{checkout['id']}", auth=customer, method="GET"))
+    assert cancelled["payment"]["status"] == "released"
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] is None
 
 
