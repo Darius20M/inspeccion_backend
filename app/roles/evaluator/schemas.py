@@ -66,7 +66,7 @@ class Assignment(BaseModel):
     request: SearchRequest
     booking_id: UUID | None
     status: Literal["awaiting_customer", "assigned"] = "assigned"
-    route: DrivingRoute
+    route: DrivingRoute | None
     accepted_at: datetime
 
 

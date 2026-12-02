@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.bookings.models.booking import Booking
 from app.modules.catalog.models.service_type import VehicleClass
+from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -19,7 +20,8 @@ def customer_reservation_status(user_id: UUID):
         .join(ProviderRate, ProviderRate.id == Quote.rate_id)
         .join(VehicleClass, VehicleClass.id == ProviderRate.vehicle_class_id)
         .outerjoin(Inspection, Inspection.booking_id == Booking.id)
-        .where(Quote.customer_id == user_id, InspectionRequest.status == "confirmed")
+        .where(Quote.customer_id == user_id, InspectionRequest.status == "confirmed",
+               ~awaiting_customer_confirmation(InspectionRequest.id))
     )
 
 

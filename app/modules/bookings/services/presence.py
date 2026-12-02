@@ -70,3 +70,15 @@ async def nearby_presence(db: AsyncSession, actor_id: UUID, data: SearchInput) -
     nearby = sorted((great_circle_meters(origin, tuple(cell)), tuple(cell)) for cell in rows)
     return [Coordinates(latitude=lat, longitude=lng) for meters, (lat, lng) in nearby[:12]
             if meters <= rules.radii_km[-1] * 1_000]
+
+
+async def nearby_centers(db: AsyncSession, data: SearchInput) -> list[Coordinates]:
+    _, rules = await search.find_policy(db, data)
+    slot = search.service_slot(data, rules)
+    matches = await search.load_candidates(db, data, slot, rules, automatic=False)
+    locations = dict.fromkeys(
+        (match.basis.center.latitude, match.basis.center.longitude)
+        for match in sorted(matches, key=lambda match: match.distance_meters)
+        if match.basis.center is not None
+    )
+    return [Coordinates(latitude=lat, longitude=lng) for lat, lng in list(locations)[:12]]

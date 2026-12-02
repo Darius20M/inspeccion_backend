@@ -91,13 +91,13 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
 async def journey_route(booking_id: UUID, data: JourneyRouteInput, db: Database, identity: CurrentUser):
     journey = await read_journey(db, booking_id, identity.user.id)
     at = now()
-    if not journey.sharing_open(at) or journey.destination is None:
+    if journey.destination is None or not (journey.sharing_open(at) if journey.home else journey.center_route_open(at)):
+        if not journey.home and not journey.customer:
+            raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
         raise HTTPException(409, detail={"code": "JOURNEY_NOT_ACTIVE"})
     if journey.home:
         origin = journey.fresh_position(at)
     else:
-        if not journey.customer:
-            raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
         origin = (data.origin.latitude, data.origin.longitude) if data.origin else None
     destination = journey.destination
     if origin is None:

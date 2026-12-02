@@ -16,6 +16,7 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.markets.models.market import Market
+from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote
 from app.modules.checkout.services import fulfillment
@@ -147,7 +148,7 @@ async def checkout_record(db: AsyncSession, user_id: UUID, request_id: UUID):
 
 
 async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: UUID) -> str | None:
-    async def available_quote() -> CheckoutQuote:
+    async def available_quote() -> CheckoutQuote | Quote:
         await authorize_session(db, user_id, session_id)
         presence = await db.get(SearchPresence, user_id, populate_existing=True)
         provider_id = await published_search_provider(db, user_id) if is_active(presence, session_id) else None
@@ -158,12 +159,16 @@ async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, req
                 CheckoutOffer.notified_at.is_not(None), CheckoutQuote.timing == "now",
             ))).one_or_none()
             if record:
-                _, _, quote, _, _ = record
+                _, _, quote, booking_quote, _ = record
+                if booking_quote.center_id:
+                    return booking_quote
                 if quote.details["modality"] == "home":
                     return quote
         raise HTTPException(404, detail={"code": "REQUEST_UNAVAILABLE"})
 
     quote = await available_quote()
+    if isinstance(quote, Quote):
+        return quote.center_snapshot.get("address") if quote.center_snapshot else None
     if saved_address := quote.details.get("meeting_address"):
         return saved_address
     point = quote.details["location"]
@@ -182,7 +187,8 @@ async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, e
         if "latitude" not in point or "longitude" not in point:
             raise HTTPException(409, detail={"code": "REQUEST_LOCATION_UNAVAILABLE"})
     position = Position(latitude=point["latitude"], longitude=point["longitude"])
-    if not exact:
+    center = booking_quote.center_id is not None
+    if not exact and not center:
         position = Position(latitude=round(position.latitude, 2), longitude=round(position.longitude, 2))
     customer = await db.get(User, quote.customer_id)
     warnings = list(offer.details.get("criteria_warnings", []))
@@ -192,8 +198,9 @@ async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, e
         warnings.append("outside_evaluator_radius")
     return SearchRequest(id=offer.id, source="checkout", customer_name=short_name(customer.full_name),
                          vehicle=quote.details.get("vehicle_description") or "Evaluación de vehículo",
-                         position=position, approximate=not exact,
-                         location_label="Zona aproximada del cliente" if not exact else "Punto de encuentro del cliente",
+                         position=position, approximate=not exact and not center,
+                         location_label=point["name"] if center else
+                         "Zona aproximada del cliente" if not exact else "Punto de encuentro del cliente",
                          distance_meters=round(great_circle_meters((presence.latitude, presence.longitude), (position.latitude, position.longitude))),
                          criteria_warnings=warnings,
                          amount_minor=quote.price["provider_net_minor"], currency=quote.price["currency"],
@@ -226,12 +233,10 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
     records = (await db.execute(search_offer_records(user_id).where(
         Provider.id == provider.id, Checkout.status == "searching", CheckoutOffer.status == "offered",
         CheckoutOffer.expires_at > now(), CheckoutOffer.notified_at.is_not(None),
-        # The roaming evaluator inbox is for immediate home visits, not company-managed appointments.
+        CheckoutQuote.timing == "now",
     ).order_by(CheckoutOffer.notified_at.desc(), CheckoutOffer.id).limit(50))).all()
     for record in records:
-        _, _, quote, *_ = record
-        if quote.timing == "now" and quote.details["modality"] == "home":
-            result.requests.append(await checkout_view(db, record, presence))
+        result.requests.append(await checkout_view(db, record, presence))
     result.requests.sort(key=lambda row: (row.distance_meters, row.expires_at, str(row.id)))
     result.requests = result.requests[:20]
     return result
@@ -267,7 +272,7 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
         item = await checkout_view(db, record, presence, exact=True)
     origin = Position(latitude=presence.latitude, longitude=presence.longitude)
     await db.commit()  # Never hold row locks or a pool connection while calling the routing provider.
-    route = await shortest_driving_route(origin, item.position)
+    route = None if item.selection and item.selection.modality == "center" else await shortest_driving_route(origin, item.position)
     await db.get(User, user_id, with_for_update=True, populate_existing=True)
     await authorize_session(db, user_id, session_id)
     if (await db.get(AuthSession, session_id)).access_hash != expected_access_hash:
@@ -279,10 +284,10 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
             return cached
     if not is_active(presence, session_id) or presence.search_id != search_id:
         raise HTTPException(409, detail={"code": "SEARCH_NOT_ACTIVE"})
-    if great_circle_meters((origin.latitude, origin.longitude), (presence.latitude, presence.longitude)) > 100:
+    if route is not None and great_circle_meters((origin.latitude, origin.longitude), (presence.latitude, presence.longitude)) > 100:
         raise HTTPException(409, detail={"code": "ROUTE_ORIGIN_CHANGED"})
     # Existing checkout locks, payment authorization and calendar exclusion constraints remain authoritative.
-    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json"))
+    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json") if route else None)
     result = Assignment(request=item, booking_id=response["booking_id"], status=response["status"], route=route, accepted_at=now())
     presence.active = False
     presence.assignment = result.model_dump(mode="json")

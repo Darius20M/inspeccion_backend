@@ -300,7 +300,10 @@ async def preview(
     if not matches:
         raise HTTPException(409, detail={"code": "NO_ELIGIBLE_PROVIDER"})
     if data.modality == "center":
-        matches = matches[:1]
+        # A single authorization can only cover centers with the same published terms.
+        selected = matches[0].basis
+        matches = [match for match in matches if match.basis.base_minor == selected.base_minor
+                   and match.basis.ends_at == selected.ends_at]
     await require_customer(db, customer_id)
     current, _ = await find_policy(db, data)
     if current.id != policy.id:

@@ -242,7 +242,7 @@ class ScheduledCheckoutView(BaseModel):
     service: str
     market: str
     modality: Modality
-    status: Literal["pending", "assigned", "cancelled", "unfulfilled", "completed"]
+    status: Literal["pending", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
     amount_minor: int
     currency: str
     booking_id: UUID | None
@@ -257,7 +257,7 @@ class ScheduledCheckoutOfferView(BaseModel):
     vehicle_description: str | None
     service: str
     market: str
-    status: Literal["published", "accepted"]
+    status: Literal["published", "awaiting_customer", "accepted"]
     amount_minor: int
     currency: str
     booking_id: UUID | None

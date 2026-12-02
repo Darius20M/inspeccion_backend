@@ -6,8 +6,10 @@ from sqlalchemy import select, text
 from app.api.dependencies import Database
 from app.core.config import get_settings
 from app.core.security import now
+from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
+from app.modules.bookings.services.presence import nearby_centers, nearby_presence
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
@@ -112,6 +114,24 @@ async def get_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
     if checkout is None:
         raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
     return await fulfillment.checkout_view(db, checkout, quote)
+
+
+@router.get("/checkouts/{checkout_id}/availability")
+async def get_checkout_availability(checkout_id: UUID, db: Database, identity: CurrentUser):
+    quote = await fulfillment.owned_quote(db, checkout_id, identity.user.id)
+    checkout = await db.get(Checkout, checkout_id)
+    result = {"evaluators": [], "centers": []}
+    if quote.timing != "now" or checkout is None or checkout.status not in {"searching", "awaiting_assignment"}:
+        return result
+    await limit(db, "checkout_map", str(identity.user.id), 16, 60)
+    criteria = SearchInput.model_validate({key: quote.details[key] for key in (
+        "market_id", "service_type_id", "vehicle_class_id", "modality", "timing", "location",
+    )})
+    if criteria.modality == "center":
+        result["centers"] = await nearby_centers(db, criteria)
+    else:
+        result["evaluators"] = await nearby_presence(db, identity.user.id, criteria)
+    return result
 
 
 @router.post("/checkouts/{checkout_id}/accept-evaluator", response_model=CheckoutView)

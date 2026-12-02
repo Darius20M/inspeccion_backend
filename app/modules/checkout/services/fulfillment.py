@@ -72,6 +72,13 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
     booking_id = await db.scalar(select(Booking.id).where(Booking.request_id == checkout.request_id))
     pending_evaluator = None
     route = None
+    view = quote_view(quote, policy.version).model_dump()
+    if checkout.request_id and quote.details["modality"] == "center":
+        center_id = await db.scalar(select(Quote.center_id).join(
+            InspectionRequest, InspectionRequest.quote_id == Quote.id,
+        ).where(InspectionRequest.id == checkout.request_id))
+        if center_id:
+            view["location_options"] = [option for option in view["location_options"] if option["center_id"] == center_id]
     if checkout.status == "awaiting_customer" and checkout.request_id:
         booking = await db.scalar(select(Booking).where(Booking.request_id == checkout.request_id))
         offer = await db.scalar(select(CheckoutOffer).where(
@@ -82,7 +89,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
             pending_evaluator = {"id": block.evaluator_id, "full_name": booking.evaluator_name}
             route = offer.details.get("route")
     return {
-        **quote_view(quote, policy.version).model_dump(),
+        **view,
         "location": quote.details.get("location"), "vehicle_description": quote.details.get("vehicle_description"),
         "meeting_address": quote.details.get("meeting_address"),
         "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking_id,

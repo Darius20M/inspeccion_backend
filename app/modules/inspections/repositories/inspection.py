@@ -6,6 +6,7 @@ from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.bookings.models.booking import Booking
+from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import (
@@ -29,7 +30,9 @@ async def inspection_access(
     assigned = assigned_evaluator_access(actor_id)
     query = (
         request_records().add_columns(Inspection, assigned.label("assigned"))
-        .outerjoin(Inspection, Inspection.booking_id == Booking.id).where(Booking.id.is_not(None), scope)
+        .outerjoin(Inspection, Inspection.booking_id == Booking.id).where(
+            Booking.id.is_not(None), ~awaiting_customer_confirmation(InspectionRequest.id), scope,
+        )
     )
     if write:
         query = query.where(assigned)

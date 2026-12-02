@@ -77,6 +77,10 @@ class Journey:
             quote.starts_at - SHARING_LEAD <= at <= quote.ends_at + SHARING_LEAD
         )
 
+    def center_route_open(self, at: datetime) -> bool:
+        return (not self.home and self.customer and self.record.request.status == "confirmed" and
+                not self.inspection and at <= self.record.quote.ends_at + SHARING_LEAD)
+
     def fresh_position(self, at: datetime) -> Point | None:
         row = self.state
         if (self.home and self.sharing_open(at) and row and row.received_at and row.received_at >= at - FIX_TTL and
@@ -108,8 +112,10 @@ class Journey:
         steps = [
             JourneyStep(key="received", title="Solicitud recibida", at=received, complete=True, active=active_index == 0),
             JourneyStep(key="assigned", title="Evaluador asignado", at=assigned, complete=assigned is not None, active=active_index == 1),
-            JourneyStep(key="en_route", title="Evaluador en camino", at=departed, complete=arrived is not None, active=active_index == 2),
-            JourneyStep(key="arrived", title="Llegada del evaluador", at=arrived, complete=arrived is not None, active=active_index == 3),
+            JourneyStep(key="en_route", title="Evaluador en camino" if self.home else "Trayecto al centro",
+                        at=departed, complete=arrived is not None, active=active_index == 2),
+            JourneyStep(key="arrived", title="Llegada del evaluador" if self.home else "Llegada al centro",
+                        at=arrived, complete=arrived is not None, active=active_index == 3),
             JourneyStep(key="in_progress", title="Informe en proceso", at=started, complete=completed is not None, active=active_index == 4),
             JourneyStep(key="completed", title="Cita completada", at=completed, complete=completed is not None, active=active_index == 5),
         ]
@@ -121,6 +127,8 @@ class Journey:
             position_at=self.state.received_at.astimezone(UTC) if position else None,
             starts_at=self.record.quote.starts_at.astimezone(UTC),
             can_share=self.may_publish and self.sharing_open(at) and destination is not None,
+            can_route=self.center_route_open(at) and destination is not None,
+            center=self.record.quote.center_snapshot if not self.home else None,
             inspection_id=self.inspection.id if self.inspection else None,
             timeline=steps,
             route=self.route,

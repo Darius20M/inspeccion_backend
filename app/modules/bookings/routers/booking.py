@@ -11,6 +11,7 @@ from app.modules.bookings.schemas.booking import BookingView
 from app.modules.bookings.services.booking import booking_view
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -35,7 +36,8 @@ def booking_not_found() -> HTTPException:
 
 @router.get("/bookings", response_model=list[BookingView])
 async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
-    scope = and_(Booking.id.is_not(None), Quote.customer_id == identity.user.id)
+    scope = and_(Booking.id.is_not(None), Quote.customer_id == identity.user.id,
+                 ~awaiting_customer_confirmation(InspectionRequest.id))
     records = await request_page(db, scope, before, limit, booking_cursor=True)
     return [booking_view(record) for record in records]
 
@@ -49,6 +51,7 @@ async def assigned_bookings(
     scope = and_(
         CalendarBlock.evaluator_id == identity.user.id,
         statuses,
+        ~awaiting_customer_confirmation(InspectionRequest.id),
         booking_access(identity.user.id, include_cancelled=history),
     )
     records = await request_page(db, scope, before, limit, booking_cursor=True)

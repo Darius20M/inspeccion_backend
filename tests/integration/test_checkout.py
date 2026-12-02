@@ -15,7 +15,7 @@ from app.modules.checkout.services.fulfillment import run_round
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
-from app.modules.pricing.models.rate import ProviderRate
+from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.providers.models.provider import Provider
 from tests.integration import test_catalog_pricing as catalog_tests
 from tests.integration import test_company_bookings as company_tests
@@ -293,12 +293,15 @@ def test_scheduled_center_waits_for_provider_and_releases_if_unassigned(dispatch
     assert not offer["can_withdraw"]
     assert expect(call(client, f"/evaluator/scheduled-checkout-offers?after={offer['id']}",
                        auth=provider, method="GET")) == []
+    proposed = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=provider))
+    assert proposed["status"] == "awaiting_customer"
 
     monkeypatch.setattr(fulfillment, "now", lambda: datetime.fromisoformat(quote["starts_at"]) + timedelta(seconds=1))
     assert run(run_round)
     [ended] = expect(call(client, "/me/scheduled-checkouts", auth=customer, method="GET"))
     assert ended["status"] == "unfulfilled"
     assert expect(call(client, f"/checkouts/{quote['id']}", auth=customer, method="GET"))["payment"]["status"] == "released"
+    assert expect(call(client, f"/bookings/{proposed['booking_id']}", auth=customer, method="GET"))["status"] == "cancelled"
 
 
 def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):
@@ -307,6 +310,9 @@ def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):
 
     async def extend(db):
         await db.execute(update(Availability).values(hours=all_day))
+        await db.execute(update(RateVersion).where(RateVersion.rate_id.in_(
+            select(ProviderRate.id).where(ProviderRate.modality == "center"),
+        )).values(base_minor=200_000))
         centers = (await db.scalars(select(Center).order_by(Center.id))).all()
         for center, latitude in zip(centers, [18.49, 18.50, 18.62, 18.63, 18.73, 18.74, 18.75], strict=True):
             center.hours = all_day
@@ -382,6 +388,10 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     assert call(client, payment_path, auth=owner, method="GET").status_code == 403
     booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{checkout['request_id']}/assign",
                           {"evaluator_id": str(ids["team"])}, auth=owner), 201)
+    assert expect(call(client, f"/checkouts/{checkout['id']}", auth=customer,
+                       method="GET"))["status"] == "awaiting_customer"
+    assert call(client, f"/bookings/{booking['id']}/inspection/start", auth=actors["team"]).status_code == 404
+    assert expect(call(client, f"/checkouts/{checkout['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
     updated = expect(call(client, request_path, method="GET", auth=customer))
     assert updated["status"] == "confirmed" and updated["evaluator"]["id"] == str(ids["team"])
     assert expect(call(client, "/inspection-requests", method="GET", auth=customer)) == [updated]
@@ -431,13 +441,30 @@ def test_direct_now_and_proposal_conversion(dispatch_market):
         await db.execute(update(Availability).values(hours=whole_day))
         await db.execute(update(Center).values(hours=whole_day))
         await db.execute(update(Market).values(timezone=local_noon_timezone()))
-        return str(await db.scalar(select(ProviderRate.provider_id).where(ProviderRate.modality == "home").limit(1)))
-    provider_id = run(providers)
+        row = (await db.execute(select(Provider.id, Provider.display_name).where(
+            Provider.display_name.in_(reviewers),
+        ).order_by(Provider.display_name.desc()).limit(1))).one()
+        return str(row.id), row.display_name
+    provider_id, provider_label = run(providers)
     immediate = {**slot, "starts_at": None, "modality": "center", "timing": "now", "channel": "direct",
                  "location": LOCATION, "provider_id": provider_id}
     quote = expect(call(client, "/checkout-quotes", immediate, auth=customer), 201)
     booked = expect(confirm(client, quote["id"], customer), 201)
-    assert booked["payment"]["status"] == "authorized" and booked["status"] == "assigned"
+    assert quote["price"]["base_minor"] == 206_000 and quote["price"]["travel_minor"] == 0
+    assert booked["payment"]["status"] == "authorized" and booked["status"] == "searching"
+    availability = f"/checkouts/{quote['id']}/availability"
+    assert expect(call(client, availability, method="GET", auth=customer)) == {
+        "centers": [{"latitude": 18.48, "longitude": -69.92}], "evaluators": [],
+    }
+    assert call(client, availability, auth=actors["outsider"], method="GET").status_code == 404
+    token = reviewers[provider_label]
+    state = expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
+    [offer] = state["requests"]
+    assert offer["selection"]["modality"] == "center" and not offer["approximate"]
+    accepted = expect(call(client, f"/evaluator/requests/{offer['id']}/accept",
+                           {"search_id": state["search_id"]}, auth=token))
+    assert accepted["status"] == "awaiting_customer" and accepted["route"] is None
+    assert expect(call(client, f"/checkouts/{quote['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
     cancelled = expect(call(client, f"/checkouts/{quote['id']}/cancel", auth=customer))
     assert cancelled["payment"]["captured_minor"] == (quote["price"]["total_minor"] + 5) // 10
 

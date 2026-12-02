@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.eligibility.schemas.coverage import Coordinates
+from app.modules.pricing.schemas.rate import QuoteCenter
 
 
 class JourneyFix(Coordinates):
@@ -40,6 +41,8 @@ class JourneyView(BaseModel):
     position_at: datetime | None
     starts_at: datetime
     can_share: bool
+    can_route: bool = False
+    center: QuoteCenter | None = None
     inspection_id: UUID | None
     timeline: list[JourneyStep]
     route: JourneyRouteView | None = None

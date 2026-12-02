@@ -44,7 +44,7 @@ async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID |
     results = []
     for checkout, quote, market, service, booking, inspection_status, center in rows:
         status = checkout.status
-        if status in {"searching", "awaiting_assignment", "awaiting_customer"}:
+        if status in {"searching", "awaiting_assignment"}:
             status = "pending"
         elif status == "assigned" and inspection_status == "submitted":
             status = "completed"
@@ -55,7 +55,7 @@ async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID |
             vehicle_description=quote.details.get("vehicle_description"), service=service, market=market.name,
             modality=quote.details["modality"], status=status, amount_minor=quote.price["total_minor"],
             currency=quote.price["currency"], booking_id=booking.id if status in {"assigned", "completed"} and booking else None,
-            evaluator_name=booking.evaluator_name if status in {"assigned", "completed"} and booking else None,
+            evaluator_name=booking.evaluator_name if status in {"assigned", "completed", "awaiting_customer"} and booking else None,
             center=center,
         ))
     return results
@@ -68,7 +68,7 @@ async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: boo
     ).join(Provider, Provider.id == CheckoutOffer.provider_id)
     if assigned:
         query = query.join(CalendarBlock, CalendarBlock.id == Booking.calendar_block_id).where(
-            CheckoutOffer.status == "accepted", Checkout.status == "assigned",
+            CheckoutOffer.status == "accepted", Checkout.status.in_(("assigned", "awaiting_customer")),
             assigned_evaluator_access(actor_id),
             InspectionRequest.scheduled_publication.is_(True),
             (Inspection.id.is_(None)) | (Inspection.status != "submitted"),
@@ -88,7 +88,8 @@ async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: boo
     return [ScheduledCheckoutOfferView(
         id=offer_id, starts_at=quote.starts_at, timezone=market.timezone,
         vehicle_description=quote.details.get("vehicle_description"), service=service, market=market.name,
-        status="accepted" if assigned else "published", amount_minor=quote.price["provider_net_minor"],
+        status=("awaiting_customer" if checkout.status == "awaiting_customer" else "accepted")
+        if assigned else "published", amount_minor=quote.price["provider_net_minor"],
         currency=quote.price["currency"], booking_id=booking.id if assigned else None,
         can_withdraw=assigned and evaluator_id == actor_id,
-    ) for _, quote, market, service, booking, _, _, offer_id, evaluator_id in rows]
+    ) for checkout, quote, market, service, booking, _, _, offer_id, evaluator_id in rows]

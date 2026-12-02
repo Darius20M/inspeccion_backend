@@ -59,16 +59,22 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     assert "A123456" not in str(confirmed)
     if modality == "home":
         assert confirmed["status"] == "searching"
-        assert expect(call(client, "/me/pending-checkouts", method="GET", auth=customer))[0]["id"] == quote["id"]
+        assert expect(call(client, "/me/pending-checkouts", method="GET", auth=customer)) == []
         offers = checkout.inbox(client, reviewers)
         winner = next(iter(offers))
         evaluator = reviewers[winner]
         booking = expect(call(client, f"/checkout-offers/{offers[winner]['id']}/accept", auth=evaluator))
         booking_id = booking["booking_id"]
     else:
-        assert confirmed["status"] == "assigned"
-        booking_id = confirmed["booking_id"]
+        assert confirmed["status"] == "searching"
         evaluator = reviewers[options[0]["provider_name"]]
+        [offer] = expect(call(client, "/evaluator/scheduled-checkout-offers", method="GET", auth=evaluator))
+        proposed = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=evaluator))
+        assert proposed["status"] == "awaiting_customer"
+        booking_id = proposed["booking_id"]
+        assert call(client, path_booking(booking_id), method="GET", auth=customer).status_code == 409
+        assert expect(call(client, "/me/scheduled-checkouts", method="GET", auth=customer))[0]["status"] == "awaiting_customer"
+        assert expect(call(client, f"/checkouts/{quote['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
     assert expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["booking_id"] == booking_id
 
     starts = datetime.fromisoformat(quote["starts_at"])
@@ -102,6 +108,13 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     assert call(client, endpoint + "/route", body, auth=outsider).status_code == 404
     path = expect(call(client, endpoint + "/route", body, auth=customer))
     assert path["duration_seconds"] > 0 and path["distance_meters"] > 0 and len(path["points"]) >= 3
+    if modality == "center":
+        assert call(client, endpoint + "/route", body, auth=evaluator).status_code == 404
+        current = starts - timedelta(days=1)
+        preview = expect(call(client, endpoint, method="GET", auth=customer))
+        assert preview["can_route"] and not preview["can_share"]
+        assert expect(call(client, endpoint + "/route", body, auth=customer)) == path
+        current = starts - timedelta(minutes=15)
     assert expect(call(client, endpoint, method="GET", auth=evaluator))["status"] == "en_route"
     current += timedelta(seconds=7)
     middle = path["points"][len(path["points"]) // 2]
@@ -152,6 +165,10 @@ def test_online_areas_are_rounded_revocable_and_expire(dispatch_market, monkeypa
 
     state = expect(call(client, "/evaluator/search/start", ORIGIN, auth=evaluator))
     assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == regions
+    opened = checkout.open_home_checkout(client, slot, customer)
+    radar_path = f"/checkouts/{opened['id']}/availability"
+    assert expect(call(client, radar_path, method="GET", auth=customer)) == {"evaluators": regions, "centers": []}
+    assert call(client, radar_path, method="GET", auth=actors["outsider"]).status_code == 404
     moved = {"latitude": 18.4863, "longitude": -69.8864}
     expect(call(client, "/evaluator/search/location", {**moved, "search_id": state["search_id"]},
                 method="PUT", auth=evaluator))
