@@ -158,6 +158,8 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         offer.status = "offered"
         offer.notified_at = timestamp
         offer.expires_at = round_expires
+    if immediate and wave:
+        await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     deadlines = [offer.expires_at for offer in live + wave]
     if immediate:
         deadlines.append(min(checkout.deadline, timestamp + LIVE_DISPATCH_RECHECK))
