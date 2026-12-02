@@ -14,6 +14,10 @@ El catálogo ofrece inspecciones programadas. Un proveedor aprobado publica sus 
 
 Las operaciones del catálogo requieren `app-key`. Las operaciones de configuración y cotización requieren también el Bearer vigente. La API comprueba el ámbito del proveedor y la empresa en cada cambio. La base operativa a domicilio queda accesible únicamente para quienes gestionan ese proveedor. El catálogo público muestra las direcciones de los locales publicados. Los enlaces a miniaturas se pueden cargar directamente como imágenes.
 
+La API firma las miniaturas con `OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_BUCKET`, `OBJECT_STORAGE_ACCESS_KEY` y `OBJECT_STORAGE_SECRET_KEY` del entorno privado. En Docker Compose, elimina las entradas vacías de estas variables en `docker-compose.override.yml` para que el servicio herede los valores de `.env`. Los archivos del catálogo se leen bajo `inspeccion-vehicular/<APP_ENV>/vehicle-catalog/`.
+
+Después de recrear la API, abre un `photo_url` devuelto por el catálogo. La ruta debe redirigir a R2 y devolver una imagen WebP al seguir la redirección. Un `503 VEHICLE_PHOTO_UNAVAILABLE` indica que la API no pudo preparar el enlace firmado.
+
 ## Puesta en marcha
 
 1. La administración crea un mercado activo con su zona horaria, moneda y primera política de desplazamiento. Luego crea tipos de inspección y clases de vehículo. La migración instala el esquema.
