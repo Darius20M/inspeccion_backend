@@ -1,18 +1,16 @@
 from datetime import timedelta
-from secrets import token_urlsafe
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import digest, now
+from app.core.security import now
 from app.core.config import get_settings
 from app.integrations.maps.client import reverse_address
 from app.modules.auth.models.authentication import AuthSession
 from app.modules.auth.repositories.authentication import audit
-from app.modules.auth.services.authentication import active_session
 from app.modules.bookings.models.booking import Booking
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
@@ -26,10 +24,11 @@ from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.providers.services.provider import require_independent
 from app.modules.users.models.user import User
-from app.roles.evaluator.models import SearchPresence, SocketTicket
+from app.roles.evaluator.models import SearchPresence
 from app.roles.evaluator.presence import in_search_radius
 from app.roles.evaluator.routing import shortest_driving_route
 from app.roles.evaluator.schemas import Assignment, Position, RequestSelection, SearchRequest, Snapshot, StartSearch
+from app.roles.socket_tickets import issue_ticket, require_socket_session
 
 
 async def notify(db: AsyncSession) -> None:
@@ -38,10 +37,7 @@ async def notify(db: AsyncSession) -> None:
 
 
 async def authorize_session(db: AsyncSession, user_id: UUID, session_id: UUID) -> None:
-    user = await db.get(User, user_id, populate_existing=True)
-    session = await db.get(AuthSession, session_id, populate_existing=True)
-    if not active_session(session, user) or session.user_id != user_id:
-        raise HTTPException(401, detail={"code": "INVALID_SESSION"})
+    await require_socket_session(db, user_id, session_id)
     await require_independent(db, user_id)
 
 
@@ -241,24 +237,7 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
 
 async def ticket(db: AsyncSession, user_id: UUID, session_id: UUID) -> dict:
     await authorize_session(db, user_id, session_id)
-    await db.execute(delete(SocketTicket).where(SocketTicket.expires_at < now()))
-    await db.execute(delete(SocketTicket).where(SocketTicket.session_id == session_id))
-    token = token_urlsafe(32)
-    db.add(SocketTicket(token_hash=digest(token), user_id=user_id, session_id=session_id,
-                        expires_at=now() + timedelta(seconds=30)))
-    return {"ticket": token, "expires_in": 30, "path": "/api/v1/evaluator/realtime"}
-
-
-async def consume_ticket(db: AsyncSession, token: str) -> tuple[UUID, UUID]:
-    if not 30 <= len(token) <= 100:
-        raise HTTPException(401, detail={"code": "INVALID_SOCKET_TICKET"})
-    record = await db.get(SocketTicket, digest(token), with_for_update=True)
-    if not record or record.expires_at <= now():
-        raise HTTPException(401, detail={"code": "INVALID_SOCKET_TICKET"})
-    await authorize_session(db, record.user_id, record.session_id)
-    identity = record.user_id, record.session_id
-    await db.delete(record)
-    return identity
+    return await issue_ticket(db, user_id, session_id, "evaluator")
 
 
 async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: UUID, search_id: UUID) -> Assignment:

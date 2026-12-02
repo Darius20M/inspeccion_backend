@@ -231,6 +231,23 @@ async def materialize(
     audit(db, "checkout_provider_selected", actor_id, offer.id)
 
 
+async def active_customer_flow(db: AsyncSession, customer_id: UUID) -> dict | None:
+    row = (await db.execute(select(
+        Checkout.id.label("checkout_id"), Checkout.request_id, Checkout.status, Booking.id.label("booking_id"),
+        CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
+    ).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).outerjoin(
+        InspectionRequest, InspectionRequest.id == Checkout.request_id,
+    ).outerjoin(Booking, Booking.request_id == InspectionRequest.id).outerjoin(
+        Inspection, Inspection.booking_id == Booking.id,
+    ).where(
+        CheckoutQuote.customer_id == customer_id,
+        Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer")) |
+        ((Checkout.status == "assigned") & (InspectionRequest.status == "confirmed") &
+         ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
+    ).order_by(Checkout.created_at.desc(), Checkout.id).limit(1))).mappings().first()
+    return {**row, "booking_id": row["booking_id"] if row["status"] == "assigned" else None} if row else None
+
+
 async def confirm(
     db: AsyncSession, checkout_id: UUID, customer_id: UUID, method: str, *, meeting_address: str | None = None,
 ) -> tuple[dict, bool]:

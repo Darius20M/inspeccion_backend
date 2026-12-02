@@ -63,14 +63,19 @@ La llamada externa se realiza sin bloquear filas ni retener una conexión de bas
 
 Configurar `MAPBOX_ACCESS_TOKEN` o `MAPS_API_KEY` en el servidor. Nunca registrar tokens ni URLs con credenciales del proveedor.
 
-## Cliente: contratos reservados, sin implementación
+## Evaluaciones activas del cliente
+
+Inicio consulta `GET /api/v1/customer/active-state` y recibe los cambios siguientes por `/api/v1/customer/realtime`. La suscripción usa un ticket de un solo uso de `POST /api/v1/customer/realtime-ticket` con vigencia de 30 segundos. Los tickets de cliente y evaluador se validan por separado.
+
+Cada mensaje `customer_snapshot` contiene la solicitud activa y las reservas confirmadas o en curso de la cuenta autenticada. Si ya no hay evaluaciones activas, se envían `flow: null` y `reservations: []`. Los eventos de PostgreSQL se publican después del commit. El mensaje omite coordenadas y datos de pago. Inicio consulta por HTTP si se interrumpe la conexión.
+
+### Contratos de búsqueda reservados
 
 Estas rutas están en OpenAPI, comprueban autenticación y rol de cliente, y responden `501 CUSTOMER_REALTIME_NOT_IMPLEMENTED` sin escribir datos:
 
 - `POST /api/v1/customer/searches`: `{checkout_id, position: {latitude, longitude}, vehicle_description}`.
 - `GET /api/v1/customer/searches/{search_id}`.
 - `POST /api/v1/customer/searches/{search_id}/cancel`.
-- `POST /api/v1/customer/realtime-ticket`.
 
 El equipo de cliente debe conectar estos contratos al checkout cotizado y autorizado existente; el cliente nunca proporciona el precio ni el ingreso del evaluador. Las APIs de cliente anteriores no se reemplazaron por stubs.
 

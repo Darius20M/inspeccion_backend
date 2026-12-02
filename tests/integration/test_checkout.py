@@ -97,7 +97,32 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert assigned["status"] == "assigned" and assigned["booking_id"] == accepted["booking_id"]
     assert expect(call(client, consent_path, auth=customer)) == assigned
     assert expect(call(client, booking_path + "/journey", auth=customer, method="GET"))["route"]["distance_meters"] == 3500
-    assert expect(call(client, booking_path + "/cancel-live", {}, auth=customer))["status"] == "cancelled"
+    active_path = "/customer/active-state"
+    assert call(client, active_path, method="GET").status_code == 401
+    assert call(client, "/customer/realtime-ticket", auth=token).status_code == 403
+    initial = expect(call(client, active_path, auth=customer, method="GET"))
+    assert initial["flow"]["booking_id"] == accepted["booking_id"]
+    assert initial["flow"]["status"] == "assigned"
+    assert "location" not in initial["flow"]
+    assert expect(call(client, active_path, auth=actors["outsider"], method="GET"))["flow"] is None
+    ticket = expect(call(client, "/customer/realtime-ticket", auth=customer))["ticket"]
+    with client.websocket_connect("/api/v1/evaluator/realtime") as wrong_scope:
+        wrong_scope.send_json({"type": "authenticate", "ticket": ticket})
+        assert wrong_scope.receive_json() == {"type": "error", "code": "INVALID_SOCKET_TICKET"}
+
+    monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "25")
+    get_settings.cache_clear()
+    with ThreadPoolExecutor(max_workers=1) as pool, client.websocket_connect("/api/v1/customer/realtime") as socket:
+        socket.send_json({"type": "authenticate", "ticket": ticket})
+        assert pool.submit(socket.receive_json).result(timeout=7) == initial
+        assert expect(call(client, booking_path + "/cancel-live", {}, auth=customer))["status"] == "cancelled"
+        assert pool.submit(socket.receive_json).result(timeout=7) == {
+            "type": "customer_snapshot", "flow": None, "reservations": [],
+        }
+
+    with client.websocket_connect("/api/v1/customer/realtime") as replay:
+        replay.send_json({"type": "authenticate", "ticket": ticket})
+        assert replay.receive_json() == {"type": "error", "code": "INVALID_SOCKET_TICKET"}
     cancelled = expect(call(client, f"/checkouts/{checkout['id']}", auth=customer, method="GET"))
     assert cancelled["payment"]["status"] == "released"
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] is None

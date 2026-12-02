@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from logging import getLogger
 from uuid import UUID
@@ -13,6 +14,7 @@ from app.api import dependencies
 from app.core.config import get_settings
 from app.roles.evaluator import service
 from app.roles.evaluator.schemas import Position
+from app.roles.socket_tickets import SocketScope, consume_ticket
 
 
 class RealtimeHub:
@@ -65,7 +67,12 @@ async def send(websocket: WebSocket, data: dict):
         await websocket.send_json(data)
 
 
-async def serve(websocket: WebSocket):
+SnapshotLoader = Callable[[AsyncSession, UUID, UUID], Awaitable[dict]]
+Heartbeat = Callable[[AsyncSession, UUID, UUID, dict], Awaitable[None]]
+
+
+async def serve_realtime(websocket: WebSocket, scope: SocketScope, load_snapshot: SnapshotLoader,
+                         heartbeat: Heartbeat | None = None):
     origin = websocket.headers.get("origin")
     host = websocket.headers.get("host", "")
     same_origin = origin in {f"https://{host}", f"http://{host}"}
@@ -83,22 +90,17 @@ async def serve(websocket: WebSocket):
         if not isinstance(data, dict) or set(data) != {"type", "ticket"} or data["type"] != "authenticate" or not isinstance(data["ticket"], str):
             raise ValueError("Invalid authentication frame")
         async with AsyncSession(dependencies.get_engine(), expire_on_commit=False) as db, db.begin():
-            user_id, session_id = await service.consume_ticket(db, data["ticket"])
+            user_id, session_id = await consume_ticket(db, data["ticket"], scope)
         hub: RealtimeHub = websocket.app.state.evaluator_hub
 
         async def receive():
             while True:
                 frame = await websocket.receive_text()
-                if len(frame) > 2048:
-                    raise ValueError("Frame too large")
+                if heartbeat is None or len(frame) > 2048:
+                    raise ValueError("Unexpected frame")
                 message = json.loads(frame)
-                if not isinstance(message, dict) or message.get("type") != "ping" or set(message) - {"type", "search_id", "position"}:
-                    raise ValueError("Invalid heartbeat")
                 async with AsyncSession(dependencies.get_engine(), expire_on_commit=False) as db, db.begin():
-                    await service.authorize_session(db, user_id, session_id)
-                    if message.get("search_id"):
-                        position = Position.model_validate(message["position"]) if message.get("position") is not None else None
-                        await service.touch(db, user_id, session_id, UUID(message["search_id"]), position)
+                    await heartbeat(db, user_id, session_id, message)
                 hub.publish(user_id)
 
         async def snapshots():
@@ -107,8 +109,7 @@ async def serve(websocket: WebSocket):
                 while True:
                     event.clear()
                     async with AsyncSession(dependencies.get_engine(), expire_on_commit=False) as db:
-                        result = await service.snapshot(db, user_id, session_id)
-                        payload = result.model_dump(mode="json")
+                        payload = await load_snapshot(db, user_id, session_id)
                     fingerprint = json.dumps({k: v for k, v in payload.items() if k != "server_time"}, sort_keys=True)
                     if previous != fingerprint:
                         await send(websocket, payload)
@@ -140,3 +141,20 @@ async def serve(websocket: WebSocket):
         if tasks:
             with suppress(asyncio.CancelledError):
                 await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def evaluator_snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> dict:
+    return (await service.snapshot(db, user_id, session_id)).model_dump(mode="json")
+
+
+async def evaluator_heartbeat(db: AsyncSession, user_id: UUID, session_id: UUID, message: dict) -> None:
+    if not isinstance(message, dict) or message.get("type") != "ping" or set(message) - {"type", "search_id", "position"}:
+        raise ValueError("Invalid heartbeat")
+    await service.authorize_session(db, user_id, session_id)
+    if message.get("search_id"):
+        position = Position.model_validate(message["position"]) if message.get("position") is not None else None
+        await service.touch(db, user_id, session_id, UUID(message["search_id"]), position)
+
+
+async def serve(websocket: WebSocket):
+    await serve_realtime(websocket, "evaluator", evaluator_snapshot, evaluator_heartbeat)

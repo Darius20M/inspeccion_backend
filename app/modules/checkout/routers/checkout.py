@@ -11,9 +11,6 @@ from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
-from app.modules.bookings.models.booking import Booking
-from app.modules.inspections.models.inspection import Inspection
-from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.checkout.schemas.checkout import (
     Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
@@ -158,16 +155,8 @@ async def pending_checkouts(db: Database, identity: CurrentUser):
 
 @router.get("/me/active-flow")
 async def active_customer_flow(db: Database, identity: CurrentUser):
-    row = (await db.execute(select(Checkout.id, Checkout.status, Booking.id.label("booking_id")).join(
-        CheckoutQuote, CheckoutQuote.id == Checkout.id,
-    ).outerjoin(InspectionRequest, InspectionRequest.id == Checkout.request_id).outerjoin(
-        Booking, Booking.request_id == InspectionRequest.id,
-    ).outerjoin(Inspection, Inspection.booking_id == Booking.id).where(
-        CheckoutQuote.customer_id == identity.user.id,
-        (Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer"))) |
-        ((Checkout.status == "assigned") & ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
-    ).order_by(Checkout.created_at.desc(), Checkout.id).limit(1))).first()
-    return {"checkout_id": row.id, "booking_id": row.booking_id if row.status == "assigned" else None} if row else None
+    flow = await fulfillment.active_customer_flow(db, identity.user.id)
+    return {"checkout_id": flow["checkout_id"], "booking_id": flow["booking_id"]} if flow else None
 
 
 @router.post("/checkouts/{checkout_id}/cancel", response_model=CheckoutView)
