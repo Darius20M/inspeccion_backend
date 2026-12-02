@@ -6,6 +6,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
+from app.modules.bookings.schedule_rules import validate_scheduled_start
 from app.modules.auth.repositories.authentication import audit
 from app.modules.bookings.models.booking import Booking
 from app.modules.inspections.models.inspection import Inspection
@@ -238,6 +239,8 @@ async def confirm(
     existing = await db.get(Checkout, checkout_id)
     if existing is not None:
         return await checkout_view(db, existing, quote), False
+    if quote.timing == "scheduled" and "proposal_id" not in quote.details:
+        validate_scheduled_start(quote.starts_at, now())
     active_checkout = await db.scalar(select(Checkout.id).join(
         CheckoutQuote, CheckoutQuote.id == Checkout.id,
     ).outerjoin(InspectionRequest, InspectionRequest.id == Checkout.request_id).outerjoin(
@@ -252,6 +255,9 @@ async def confirm(
     ).join(Quote, Quote.id == InspectionRequest.quote_id).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).where(Quote.customer_id == customer_id, InspectionRequest.status == "confirmed",
+            or_(InspectionRequest.scheduled_publication.is_(False), Quote.starts_at <= now(),
+                (Quote.starts_at < quote.starts_at + timedelta(minutes=quote.details["duration_minutes"]))
+                & (Quote.ends_at > quote.starts_at)),
             (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
     if active_checkout or active_booking:
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})

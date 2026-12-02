@@ -2,7 +2,7 @@ from datetime import UTC
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +47,7 @@ def booking_view(record: RequestRecord) -> BookingView:
         **fulfillment_view(record).model_dump(), id=booking.id, request_id=record.request.id,
         status=record.request.status, confirmed_at=booking.confirmed_at.astimezone(UTC),
         evaluator=evaluator_view(booking, block),
+        scheduled_publication=record.request.scheduled_publication,
     )
 
 
@@ -127,12 +128,16 @@ async def confirm_booking(
         return booking_view(record), False
     validate_pending(record)
     await db.get(User, quote.customer_id, with_for_update=True)
+    overlaps = and_(Quote.starts_at < quote.ends_at, Quote.ends_at > quote.starts_at)
+    conflicts = overlaps if request.scheduled_publication else or_(
+        InspectionRequest.scheduled_publication.is_(False), Quote.starts_at <= now(), overlaps,
+    )
     active_customer_booking = await db.scalar(select(Booking.id).join(
         InspectionRequest, InspectionRequest.id == Booking.request_id,
     ).join(Quote, Quote.id == InspectionRequest.quote_id).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).where(Quote.customer_id == quote.customer_id, InspectionRequest.status == "confirmed",
-            Booking.request_id != request.id,
+            Booking.request_id != request.id, conflicts,
             (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
     if active_customer_booking:
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
@@ -153,10 +158,12 @@ async def confirm_booking(
         raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
     active_booking = await db.scalar(select(Booking.id).join(
         CalendarBlock, CalendarBlock.id == Booking.calendar_block_id,
-    ).join(InspectionRequest, InspectionRequest.id == Booking.request_id).outerjoin(
+    ).join(InspectionRequest, InspectionRequest.id == Booking.request_id).join(
+        Quote, Quote.id == InspectionRequest.quote_id,
+    ).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).where(CalendarBlock.evaluator_id == evaluator_id, CalendarBlock.status == "confirmed",
-            InspectionRequest.status == "confirmed", Booking.request_id != request.id,
+            InspectionRequest.status == "confirmed", Booking.request_id != request.id, conflicts,
             (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
     if active_booking:
         raise HTTPException(409, detail={"code": "EVALUATOR_HAS_ACTIVE_BOOKING"})

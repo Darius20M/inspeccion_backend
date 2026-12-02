@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import now
+from app.modules.bookings.schedule_rules import validate_scheduled_start
 from app.modules.availability.services.availability import (
     eligible_evaluator_schedules, fits_weekly_hours, free_evaluator_schedules,
 )
@@ -264,6 +265,8 @@ def location_option(match: Match) -> LocationOption:
 async def preview(
     db: AsyncSession, customer_id: UUID, data: CheckoutInput, *, proposal: tuple[Proposal, Quote] | None = None,
 ) -> tuple[CheckoutQuote, int]:
+    if data.starts_at is not None and proposal is None:
+        validate_scheduled_start(data.starts_at, now())
     if data.vehicle_model_id is not None:
         selected = (await db.execute(published_models().where(VehicleModel.id == data.vehicle_model_id))).one_or_none()
         if selected is None:

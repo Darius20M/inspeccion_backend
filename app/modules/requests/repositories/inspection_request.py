@@ -43,7 +43,7 @@ def company_booking_member(user_id: UUID, roles: tuple[str, ...]):
     ).correlate(InspectionRequest).exists()
 
 
-def assigned_evaluator_access(user_id: UUID):
+def assigned_evaluator_access(user_id: UUID, *, include_cancelled: bool = False):
     approved = select(EvaluatorProfile.user_id).where(
         EvaluatorProfile.user_id == user_id, EvaluatorProfile.status == "approved",
     ).exists()
@@ -51,15 +51,18 @@ def assigned_evaluator_access(user_id: UUID):
         UserRole.user_id == user_id, UserRole.role == "EVALUATOR", UserRole.status == "active",
     ).exists()
     independent = and_(InspectionRequest.company_id.is_(None), global_evaluator)
+    status = InspectionRequest.status == "confirmed"
+    if include_cancelled:
+        status = or_(status, and_(InspectionRequest.scheduled_publication, InspectionRequest.status == "cancelled"))
     return and_(
-        CalendarBlock.evaluator_id == user_id, InspectionRequest.status == "confirmed", approved,
+        CalendarBlock.evaluator_id == user_id, status, approved,
         or_(company_booking_member(user_id, ("EVALUATOR",)), independent),
     )
 
 
-def booking_access(user_id: UUID):
+def booking_access(user_id: UUID, *, include_cancelled: bool = False):
     return or_(Quote.customer_id == user_id, company_booking_member(user_id, SHOP_MANAGERS),
-               assigned_evaluator_access(user_id))
+               assigned_evaluator_access(user_id, include_cancelled=include_cancelled))
 
 
 async def request_page(

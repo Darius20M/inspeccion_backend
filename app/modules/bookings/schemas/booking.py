@@ -14,3 +14,4 @@ class BookingView(FulfillmentView):
     status: Literal["confirmed", "cancelled"]
     confirmed_at: datetime
     evaluator: EvaluatorView
+    scheduled_publication: bool = False

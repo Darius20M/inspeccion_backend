@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, select
+from sqlalchemy import and_, exists, or_, select
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
@@ -11,6 +11,7 @@ from app.modules.bookings.schemas.booking import BookingView
 from app.modules.bookings.services.booking import booking_view
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import (
@@ -40,11 +41,15 @@ async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | 
 
 
 @router.get("/me/assigned-bookings", response_model=list[BookingView])
-async def assigned_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
+async def assigned_bookings(
+    db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30, history: bool = False,
+):
+    submitted = exists(select(Inspection.id).where(Inspection.booking_id == Booking.id, Inspection.status == "submitted"))
+    statuses = or_(InspectionRequest.status == "cancelled", submitted) if history else InspectionRequest.status == "confirmed"
     scope = and_(
         CalendarBlock.evaluator_id == identity.user.id,
-        InspectionRequest.status == "confirmed",
-        booking_access(identity.user.id),
+        statuses,
+        booking_access(identity.user.id, include_cancelled=history),
     )
     records = await request_page(db, scope, before, limit, booking_cursor=True)
     return [booking_view(record) for record in records]
@@ -52,7 +57,7 @@ async def assigned_bookings(db: Database, identity: CurrentUser, before: UUID | 
 
 @router.get("/bookings/{booking_id}", response_model=BookingView)
 async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser):
-    statement = request_records().where(Booking.id == booking_id, booking_access(identity.user.id))
+    statement = request_records().where(Booking.id == booking_id, booking_access(identity.user.id, include_cancelled=True))
     row = (await db.execute(statement)).one_or_none()
     if row is None:
         raise booking_not_found()

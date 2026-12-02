@@ -4,6 +4,7 @@ from app.modules.auth.routers.authentication import auth, me
 from app.modules.availability.routers.availability import router as availability
 from app.modules.bookings.routers.booking import router as bookings
 from app.modules.bookings.routers.journey import router as journeys
+from app.modules.bookings.routers.scheduled import router as scheduled_requests
 from app.modules.calendar.routers.calendar_block import router as calendar
 from app.modules.catalog.routers.service_type import router as catalog
 from app.modules.centers.routers.center import router as centers
@@ -26,6 +27,7 @@ from app.modules.storage.routers.evidence import router as evidence
 from app.modules.vehicles.routers.catalog import router as vehicle_catalog
 from app.modules.vehicles.routers.vehicle import router as vehicles
 from app.roles.customer.router import router as customer_workspace
+from app.roles.evaluator.profile import router as evaluator_profile
 from app.roles.evaluator.router import router as evaluator_workspace
 
 router = APIRouter(prefix="/api/v1")
@@ -44,6 +46,7 @@ router.include_router(pricing)
 router.include_router(inspection_requests)
 router.include_router(bookings)
 router.include_router(journeys)
+router.include_router(scheduled_requests)
 router.include_router(independent_requests)
 router.include_router(dispatch)
 router.include_router(proposals)
@@ -55,3 +58,4 @@ router.include_router(vehicles)
 router.include_router(vehicle_catalog)
 router.include_router(customer_workspace)
 router.include_router(evaluator_workspace)
+router.include_router(evaluator_profile)

@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.security import now
 from app.modules.availability.models.availability import Availability
 from app.modules.availability.services.availability import eligible_evaluator_schedules, fits_weekly_hours
+from app.modules.bookings.schedule_rules import MIN_SCHEDULE_LEAD, validate_scheduled_start
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.calendar.repositories.calendar_block import fits_center_capacity, overlapping_blocks
 from app.modules.centers.models.center import Center, CenterService
@@ -63,7 +64,7 @@ async def at_requested_time(
 async def future_probes(
     db: AsyncSession, data: GuidedSearchInput, slot: ServiceSlot, rules: Rules,
 ) -> list[tuple[datetime, UUID, UUID | None]]:
-    start = slot.starts_at.astimezone(UTC)
+    start = max(slot.starts_at.astimezone(UTC), now() + MIN_SCHEDULE_LEAD)
     first = start.replace(minute=(start.minute // 30) * 30, second=0, microsecond=0) + SLOT_STEP
     end = min(start + LOOKAHEAD, now() + timedelta(days=get_settings().quote_horizon_days))
     times = [first + step * SLOT_STEP for step in range(max(0, (end - first) // SLOT_STEP + 1))]
@@ -156,6 +157,8 @@ async def next_available(
 
 
 async def guided_search(db: AsyncSession, customer_id: UUID, data: GuidedSearchInput) -> GuidedSearchView:
+    if data.starts_at is not None:
+        validate_scheduled_start(data.starts_at, now())
     await charge_quote_budget(db, customer_id, estimate=True)
     market = await db.get(Market, data.market_id)
     if market is None or not market.active:

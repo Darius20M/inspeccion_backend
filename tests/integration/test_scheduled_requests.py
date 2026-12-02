@@ -1,0 +1,100 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+from app.core.security import now
+from app.integrations.maps import client as maps
+from app.modules.bookings.services import scheduled
+from app.modules.bookings.services.journey import Journey
+from tests.integration import test_catalog_pricing as catalog
+from tests.integration.test_authentication import call
+from tests.integration.test_catalog_pricing import HOURS, expect
+
+pytestmark = catalog.pytestmark
+runtime = catalog.runtime
+marketplace = catalog.marketplace
+
+
+def test_scheduled_publication_acceptance_reschedule_and_cancellation(marketplace, monkeypatch):
+    client, _, _, actors, market, service, sedan, _, starts = marketplace
+    customer, evaluator, outsider = (actors[name] for name in ("customer", "independent", "outsider"))
+    provider = expect(call(client, "/me/provider", {"market_id": market, "display_name": "Independiente"},
+                           auth=evaluator, method="PUT"))
+    provider_path = f"/providers/{provider['id']}"
+    location = {"latitude": 18.48, "longitude": -69.92}
+    expect(call(client, provider_path + "/coverage", {**location, "max_drive_meters": 15_000},
+                auth=evaluator, method="PUT"))
+    expect(call(client, provider_path + f"/rates/{service}/{sedan}/home", {"base_minor": 200_000},
+                auth=evaluator, method="PUT"))
+    expect(call(client, "/me/availability", {"hours": HOURS}, auth=evaluator, method="PUT"))
+
+    async def driving_distance(*_):
+        return 1_000
+
+    monkeypatch.setattr(maps, "driving_distance", driving_distance)
+    own, offered = "/me/scheduled-requests", "/evaluator/scheduled-requests"
+    request_id = str(uuid4())
+    payload = {"id": request_id, "market_id": market, "service_type_id": service,
+               "vehicle_class_id": sedan, "vehicle_description": "Sedán 2020", "location": location,
+               "starts_at": starts.isoformat()}
+    too_soon = call(client, own, {**payload, "starts_at": (now() + timedelta(hours=3)).isoformat()}, auth=customer)
+    assert expect(too_soon, 422)["code"] == "SCHEDULE_LEAD_REQUIRED"
+    created = expect(call(client, own, payload, auth=customer), 201)
+    assert created["status"] == "published"
+    assert expect(call(client, own, payload, auth=customer), 201)["id"] == request_id
+    [visible] = expect(call(client, offered, auth=evaluator, method="GET"))
+    assert visible["id"] == request_id and visible["location"] is None
+    assert expect(call(client, own, auth=outsider, method="GET")) == []
+    assert call(client, f"{own}/{request_id}", {"location": location, "starts_at": starts.isoformat()},
+                auth=outsider, method="PATCH").status_code == 404
+
+    taken = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    assert taken["status"] == "accepted" and taken["location"] == location
+    assert expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator)) == taken
+    assert expect(call(client, offered + "?assigned=true", auth=evaluator, method="GET")) == [taken]
+    assert expect(call(client, offered, auth=evaluator, method="GET")) == []
+    early = call(client, f"/bookings/{taken['booking_id']}/journey/arrival", auth=evaluator)
+    assert expect(early, 409)["code"] == "JOURNEY_NOT_ACTIVE"
+
+    later = {"location": location, "starts_at": (starts + timedelta(hours=2)).isoformat()}
+    with monkeypatch.context() as frozen:
+        frozen.setattr(scheduled, "now", lambda: starts - timedelta(minutes=59))
+        edit = call(client, f"{own}/{request_id}", later, auth=customer, method="PATCH")
+        assert expect(edit, 409)["code"] == "SCHEDULE_EDIT_WINDOW_CLOSED"
+    changed = expect(call(client, f"{own}/{request_id}", later, auth=customer, method="PATCH"))
+    assert changed["status"] == "published" and changed["booking_id"] is None
+    old = expect(call(client, f"/bookings/{taken['booking_id']}", auth=customer, method="GET"))
+    assert old["status"] == "cancelled"
+
+    retaken = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    assert retaken["booking_id"] != taken["booking_id"]
+    assert expect(call(client, f"{offered}/{request_id}/cancel", auth=evaluator))["status"] == "cancelled"
+    assert expect(call(client, f"{own}/{request_id}", auth=customer, method="GET"))["status"] == "cancelled"
+    history = expect(call(client, "/me/assigned-bookings?history=true", auth=evaluator, method="GET"))
+    assert {row["id"] for row in history} >= {taken["booking_id"], retaken["booking_id"]}
+
+    second = str(uuid4())
+    expect(call(client, own, {**payload, "id": second}, auth=customer), 201)
+    expect(call(client, f"{offered}/{second}/accept", auth=evaluator))
+    assert expect(call(client, f"{own}/{second}/cancel", auth=customer))["status"] == "cancelled"
+
+
+def test_scheduled_journey_never_starts_the_previous_market_day(marketplace):
+    starts = datetime(2027, 1, 5, 4, 30, tzinfo=UTC)
+    quote = SimpleNamespace(starts_at=starts, ends_at=starts + timedelta(hours=1))
+    record = SimpleNamespace(quote=quote, request=SimpleNamespace(status="confirmed"))
+    journey = Journey(record, None, None, True, False, scheduled_timezone="America/Santo_Domingo")
+    assert not journey.sharing_open(starts - timedelta(minutes=31))
+    assert journey.sharing_open(starts - timedelta(minutes=30))
+
+
+def test_evaluator_profile_persists_and_is_private(marketplace):
+    client, _, _, actors, *_ = marketplace
+    path = "/evaluator/profile"
+    evaluator = actors["independent"]
+    assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": None}
+    profile = {"full_name": "Evaluador de prueba", "phone": "8090000000", "city": "Santo Domingo", "bio": "Precompra"}
+    saved = expect(call(client, path, profile, auth=evaluator, method="PUT"))
+    assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": saved}
+    assert expect(call(client, path, auth=actors["other"], method="GET")) == {"details": None}
+    assert call(client, path, auth=actors["customer"], method="GET").status_code == 403

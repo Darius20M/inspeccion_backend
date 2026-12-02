@@ -71,6 +71,9 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
     journey = await read_journey(db, booking_id, actor.id, lock=True)
     if not journey.evaluator or journey.record.request.status != "confirmed":
         raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
+    timestamp = now()
+    if not journey.scheduled_day_reached(timestamp):
+        raise HTTPException(409, detail={"code": "JOURNEY_NOT_ACTIVE"})
     if journey.inspection:
         raise HTTPException(409, detail={"code": "INSPECTION_ALREADY_STARTED"})
     row = journey.state
@@ -78,10 +81,10 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
         row = BookingJourney(booking_id=booking_id)
         db.add(row)
         journey.state = row
-    row.departed_at = row.departed_at or now()
-    row.arrived_at = row.arrived_at or now()
-    row.received_at = now()
-    return journey.view(now())
+    row.departed_at = row.departed_at or timestamp
+    row.arrived_at = row.arrived_at or timestamp
+    row.received_at = timestamp
+    return journey.view(timestamp)
 
 
 @router.post("/bookings/{booking_id}/journey/route", response_model=JourneyRouteView)

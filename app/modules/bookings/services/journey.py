@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import or_, select, update
@@ -11,9 +12,10 @@ from app.integrations.maps.client import Point
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.models.journey import BookingJourney
 from app.modules.bookings.schemas.journey import JourneyFix, JourneyRouteView, JourneyStep, JourneyView
-from app.modules.checkout.models.checkout import Checkout, CheckoutOffer
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.inspections.models.inspection import Inspection
+from app.modules.markets.models.market import Market
 from app.modules.pricing.models.rate import Quote
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -41,6 +43,7 @@ class Journey:
     customer: bool
     evaluator: bool
     route: JourneyRouteView | None = None
+    scheduled_timezone: str | None = None
 
     @property
     def home(self) -> bool:
@@ -60,10 +63,17 @@ class Journey:
     def may_publish(self) -> bool:
         return self.evaluator if self.home else self.customer
 
+    def scheduled_day_reached(self, at: datetime) -> bool:
+        if not self.scheduled_timezone:
+            return True
+        zone = ZoneInfo(self.scheduled_timezone)
+        return at.astimezone(zone).date() >= self.record.quote.starts_at.astimezone(zone).date()
+
     def sharing_open(self, at: datetime) -> bool:
         quote = self.record.quote
         return (
             self.record.request.status == "confirmed" and not self.inspection and
+            self.scheduled_day_reached(at) and
             quote.starts_at - SHARING_LEAD <= at <= quote.ends_at + SHARING_LEAD
         )
 
@@ -135,6 +145,10 @@ async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lo
         raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
     journey = Journey(RequestRecord(*row[:5]), *row[5:])
     checkout = await db.scalar(select(Checkout).where(Checkout.request_id == journey.record.request.id))
+    checkout_quote = await db.get(CheckoutQuote, checkout.id) if checkout else None
+    if journey.record.request.scheduled_publication or (checkout_quote and checkout_quote.timing == "scheduled"):
+        market = await db.get(Market, journey.record.quote.market_id)
+        journey.scheduled_timezone = market.timezone
     if checkout and checkout.status == "awaiting_customer":
         raise HTTPException(409, detail={"code": "CUSTOMER_ACCEPTANCE_REQUIRED"})
     if checkout:

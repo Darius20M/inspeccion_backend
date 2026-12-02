@@ -84,6 +84,7 @@ async def evaluator_has_active_booking(db: AsyncSession, user_id: UUID) -> bool:
     ).join(CalendarBlock, CalendarBlock.id == Booking.calendar_block_id).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).where(CalendarBlock.evaluator_id == user_id, CalendarBlock.status == "confirmed",
+            or_(InspectionRequest.scheduled_publication.is_(False), CalendarBlock.starts_at <= now()),
             InspectionRequest.status == "confirmed", active_inspection).limit(1)))
 
 
