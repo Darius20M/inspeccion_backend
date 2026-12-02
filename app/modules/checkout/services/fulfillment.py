@@ -195,7 +195,7 @@ async def materialize(
     current_rate = await db.get(RateVersion, (rate.id, rate.current_version))
     if not current_rate.active:
         raise unavailable()
-    if quote.center_id is None:
+    if quote.center_id is None and not (provider.evaluator_id is not None and provider.accept_any_request):
         coverage = await db.get(HomeCoverage, provider.id)
         if not coverage or [coverage.latitude, coverage.longitude] != offer.details["origin"]:
             raise HTTPException(409, detail={"code": "HOME_COVERAGE_CHANGED"})

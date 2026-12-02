@@ -32,9 +32,12 @@ router = APIRouter(tags=["pricing"], dependencies=[Depends(auth_ip_budget)])
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 
 
-async def list_rates(db: Database, provider_id: UUID, currency: str, after: UUID | None, limit: int, *, public: bool):
+async def list_rates(db: Database, provider_id: UUID, currency: str, after: UUID | None, limit: int, *,
+                     public: bool, accepts_any_location: bool = False):
     if public:
-        has_coverage = exists(select(HomeCoverage.provider_id).where(HomeCoverage.provider_id == ProviderRate.provider_id))
+        has_coverage = True if accepts_any_location else exists(
+            select(HomeCoverage.provider_id).where(HomeCoverage.provider_id == ProviderRate.provider_id),
+        )
         query = available_rates().where(or_(
             and_(ProviderRate.modality == "home", has_coverage),
             and_(ProviderRate.modality == "center", published_center_service(ProviderRate.service_type_id)),
@@ -52,7 +55,8 @@ async def list_rates(db: Database, provider_id: UUID, currency: str, after: UUID
 async def public_rates(provider_id: UUID, db: Database, after: UUID | None = None, limit: PageLimit = 30):
     provider = await get_public_provider(db, provider_id)
     market = await db.get(Market, provider.market_id)
-    return await list_rates(db, provider.id, market.currency, after, limit, public=True)
+    return await list_rates(db, provider.id, market.currency, after, limit, public=True,
+                            accepts_any_location=provider.evaluator_id is not None and provider.accept_any_request)
 
 
 @router.get("/providers/{provider_id}/management/rates", response_model=list[RateView])

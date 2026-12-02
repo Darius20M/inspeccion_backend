@@ -29,11 +29,10 @@ class SearchPresence(Base):
 
 class SocketTicket(Base):
     __tablename__ = "evaluator_socket_tickets"
+    __table_args__ = (CheckConstraint("scope IN ('evaluator', 'customer')", name="ck_socket_ticket_scope"),)
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     session_id: Mapped[UUID] = mapped_column(ForeignKey("auth_sessions.id", ondelete="CASCADE"))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     scope: Mapped[str] = mapped_column(String(10), server_default="evaluator")
-
-    __table_args__ = (CheckConstraint("scope IN ('evaluator', 'customer')", name="ck_socket_ticket_scope"),)

@@ -128,6 +128,33 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] is None
 
 
+def test_flexible_evaluator_receives_live_offer_without_coverage_or_hours(live_home_market, monkeypatch):
+    from app.roles.evaluator import service as realtime
+    from app.roles.evaluator.schemas import DrivingRoute
+    client, _, actors, slot, reviewers = live_home_market
+    evaluator = next(iter(reviewers.values()))
+    provider = expect(call(client, "/me/provider", auth=evaluator, method="GET"))
+    config = {"market_id": slot["market_id"], "display_name": provider["display_name"], "accept_any_request": True}
+    expect(call(client, "/me/provider", config, auth=evaluator, method="PUT"))
+    assert call(client, f"/providers/{provider['id']}/coverage", auth=evaluator, method="DELETE").status_code == 204
+    expect(call(client, "/me/availability", {"hours": []}, auth=evaluator, method="PUT"))
+
+    async def route(origin, destination):
+        return DrivingRoute(provider="mapbox", distance_meters=50_000, duration_seconds=3_000,
+                            coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
+
+    monkeypatch.setattr(realtime, "shortest_driving_route", route)
+    expect(call(client, "/evaluator/search/start", {"latitude": 18.82, "longitude": -70.1}, auth=evaluator))
+    open_home_checkout(client, slot, actors["customer"])
+    state = expect(call(client, "/evaluator/search", auth=evaluator, method="GET"))
+    assert state["accept_any_request"] is True
+    [offer] = state["requests"]
+    assert offer["distance_meters"] > 10_000 and not offer["criteria_warnings"]
+    booking = expect(call(client, f"/evaluator/requests/{offer['id']}/accept",
+                          {"search_id": state["search_id"]}, auth=evaluator))
+    assert booking["status"] == "awaiting_customer" and booking["route"]["distance_meters"] == 50_000
+
+
 LOCATION = {"latitude": 18.49, "longitude": -69.93}
 RULES = {
     "base_minor": 200_000, "variation_bps": 2000, "commission_bps": 1500, "service_minor": 12_000,

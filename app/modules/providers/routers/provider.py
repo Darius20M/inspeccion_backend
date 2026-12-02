@@ -10,9 +10,10 @@ from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.companies.services.company import company_access
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
-from app.modules.providers.schemas.provider import ProviderInput, ProviderView
+from app.modules.providers.schemas.provider import IndependentProviderInput, IndependentProviderView, ProviderInput, ProviderView
 from app.modules.providers.services.provider import (
     get_public_provider,
+    independent_provider_view,
     provider_not_found,
     provider_view,
     require_independent,
@@ -39,25 +40,25 @@ async def read_provider(provider_id: UUID, db: Database):
     return provider_view(await get_public_provider(db, provider_id))
 
 
-@router.put("/me/provider", response_model=ProviderView)
-async def save_independent(data: ProviderInput, db: Database, identity: CurrentUser):
+@router.put("/me/provider", response_model=IndependentProviderView)
+async def save_independent(data: IndependentProviderInput, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
-    return await upsert_provider(db, user.id, data)
+    return independent_provider_view(await upsert_provider(db, user.id, data, accept_any_request=data.accept_any_request))
 
 
-@router.get("/me/provider", response_model=ProviderView)
+@router.get("/me/provider", response_model=IndependentProviderView)
 async def read_independent(db: Database, identity: CurrentUser):
     await require_independent(db, identity.user.id)
     row = await db.scalar(select(Provider).where(Provider.evaluator_id == identity.user.id))
     if row is None:
         raise provider_not_found()
-    return provider_view(row)
+    return independent_provider_view(row)
 
 
 @router.put("/companies/{company_id}/provider", response_model=ProviderView)
 async def save_company(company_id: UUID, data: ProviderInput, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
-    return await upsert_provider(db, user.id, data, company_id)
+    return provider_view(await upsert_provider(db, user.id, data, company_id))
 
 
 @router.get("/companies/{company_id}/provider", response_model=ProviderView)

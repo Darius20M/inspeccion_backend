@@ -13,9 +13,17 @@ class ProviderInput(Input):
     active: bool = True
 
 
+class IndependentProviderInput(ProviderInput):
+    accept_any_request: bool | None = None
+
+
 class ProviderView(BaseModel):
     id: UUID
     market_id: UUID
     kind: Literal["company", "independent"]
     display_name: str
     active: bool
+
+
+class IndependentProviderView(ProviderView):
+    accept_any_request: bool

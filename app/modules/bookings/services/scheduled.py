@@ -1,9 +1,10 @@
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
@@ -16,11 +17,13 @@ from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.inspections.models.inspection import Inspection
-from app.modules.markets.models.market import Market
-from app.modules.pricing.models.rate import ProviderRate
+from app.modules.markets.models.market import Market, TravelPolicy
+from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.pricing.repositories.rate import available_rates, priced_providers
 from app.modules.pricing.schemas.rate import ServiceSlot
-from app.modules.pricing.services.quote import candidate, distance_for, require_customer, store_quote, validate_slot
+from app.modules.pricing.services.quote import (
+    candidate, distance_for, great_circle_meters, price_with_travel, require_customer, store_quote, validate_slot,
+)
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.providers.services.provider import require_independent
@@ -42,16 +45,22 @@ def slot_for(row: ScheduledRequest) -> ServiceSlot:
 
 
 def view_query():
-    return select(ScheduledRequest, Market, ServiceType.name, Booking.evaluator_name, InspectionRequest.status,
-                  Inspection.status).join(Market, Market.id == ScheduledRequest.market_id).join(
+    customer, evaluator = aliased(User), aliased(User)
+    return select(ScheduledRequest, Market, ServiceType.name, func.coalesce(Booking.evaluator_name, evaluator.full_name),
+                  InspectionRequest.status, Inspection.status, customer.full_name, Quote.total_minor, Quote.currency,
+                  ).join(Market, Market.id == ScheduledRequest.market_id).join(
         ServiceType, ServiceType.id == ScheduledRequest.service_type_id,
+    ).join(customer, customer.id == ScheduledRequest.customer_id).outerjoin(
+        evaluator, evaluator.id == ScheduledRequest.evaluator_id,
     ).outerjoin(Booking, Booking.id == ScheduledRequest.booking_id).outerjoin(
         InspectionRequest, InspectionRequest.id == Booking.request_id,
-    ).outerjoin(Inspection, Inspection.booking_id == Booking.id)
+    ).outerjoin(Inspection, Inspection.booking_id == Booking.id).outerjoin(
+        Quote, Quote.id == func.coalesce(ScheduledRequest.proposed_quote_id, InspectionRequest.quote_id),
+    )
 
 
-def to_view(record, actor_id: UUID) -> ScheduledView:
-    row, market, service, evaluator_name, booking_status, inspection_status = record
+def to_view(record, actor_id: UUID, *, open_to_evaluator: bool = False, estimate: int | None = None) -> ScheduledView:
+    row, market, service, evaluator_name, booking_status, inspection_status, customer_name, total, currency = record
     participant = actor_id in {row.customer_id, row.evaluator_id}
     if row.cancelled_by or booking_status == "cancelled":
         status = "cancelled"
@@ -59,6 +68,8 @@ def to_view(record, actor_id: UUID) -> ScheduledView:
         status = "completed"
     elif row.booking_id:
         status = "accepted"
+    elif row.proposed_quote_id and row.starts_at > now():
+        status = "awaiting_customer"
     else:
         status = "published" if row.starts_at > now() else "expired"
     return ScheduledView(
@@ -66,7 +77,12 @@ def to_view(record, actor_id: UUID) -> ScheduledView:
         timezone=market.timezone, starts_at=row.starts_at, editable_until=row.starts_at - EDIT_LEAD,
         status=status, booking_id=row.booking_id if participant else None,
         evaluator_name=evaluator_name if participant else None,
-        location=Coordinates(latitude=row.latitude, longitude=row.longitude) if participant else None,
+        location=Coordinates(latitude=row.latitude, longitude=row.longitude) if participant or open_to_evaluator else None,
+        customer_name=customer_name if open_to_evaluator or actor_id == row.evaluator_id else None,
+        proposal_id=row.proposal_id if participant else None,
+        total_minor=estimate if estimate is not None else total if participant else None,
+        currency=market.currency if estimate is not None else currency if participant else None,
+        estimated_price=estimate is not None,
     )
 
 
@@ -82,21 +98,41 @@ async def fetch_row(db: AsyncSession, request_id: UUID, *, lock: bool = False) -
     return row
 
 
-async def page(db: AsyncSession, scope, actor_id: UUID, after: UUID | None, limit: int) -> list[ScheduledView]:
+async def page(db: AsyncSession, scope, actor_id: UUID, after: UUID | None, limit: int,
+               *, preview_provider: Provider | None = None) -> list[ScheduledView]:
     query = view_query().where(scope)
     if after is not None:
         cursor = select(ScheduledRequest.starts_at, ScheduledRequest.id).where(
             ScheduledRequest.id == after, scope,
         ).correlate(None)
         query = query.where(tuple_(ScheduledRequest.starts_at, ScheduledRequest.id) > cursor.scalar_subquery())
-    rows = await db.execute(query.order_by(ScheduledRequest.starts_at, ScheduledRequest.id).limit(limit))
+    rows = (await db.execute(query.order_by(ScheduledRequest.starts_at, ScheduledRequest.id).limit(limit))).all()
+    if rows and preview_provider is not None:
+        coverage = await db.get(HomeCoverage, preview_provider.id)
+        market = rows[0][1]
+        policy = await db.get(TravelPolicy, (market.id, market.policy_version))
+        rates = {(rate.service_type_id, rate.vehicle_class_id): version.base_minor for rate, version in
+                 await db.execute(available_rates().where(ProviderRate.provider_id == preview_provider.id,
+                                                         ProviderRate.modality == "home"))}
+        previews = []
+        for record in rows:
+            request = record[0]
+            base = rates.get((request.service_type_id, request.vehicle_class_id))
+            estimate = None
+            if base is not None and policy is not None:
+                meters = round(great_circle_meters((coverage.latitude, coverage.longitude),
+                                                  (request.latitude, request.longitude))) if coverage else 0
+                estimate = price_with_travel(base, policy.included_meters, policy.per_km_minor, policy.tax_bps,
+                                             meters).total_minor
+            previews.append(to_view(record, actor_id, open_to_evaluator=True, estimate=estimate))
+        return previews
     return [to_view(row, actor_id) for row in rows]
 
 
 async def open_scope(db: AsyncSession, evaluator_id: UUID):
     await require_independent(db, evaluator_id)
     provider = await db.scalar(published_providers().where(Provider.evaluator_id == evaluator_id))
-    if provider is None or not await db.get(HomeCoverage, provider.id):
+    if provider is None or (not provider.accept_any_request and not await db.get(HomeCoverage, provider.id)):
         raise HTTPException(403, detail={"code": "EVALUATOR_PRESENCE_FORBIDDEN"})
     rates = available_rates().with_only_columns(ProviderRate.id).where(
         ProviderRate.provider_id == provider.id, ProviderRate.modality == "home",
@@ -105,9 +141,9 @@ async def open_scope(db: AsyncSession, evaluator_id: UUID):
     ).correlate(ScheduledRequest)
     return (
         (ScheduledRequest.market_id == provider.market_id) & (ScheduledRequest.customer_id != evaluator_id)
-        & (ScheduledRequest.starts_at > now()) & ScheduledRequest.booking_id.is_(None)
+        & (ScheduledRequest.starts_at > now()) & ScheduledRequest.evaluator_id.is_(None)
         & ScheduledRequest.cancelled_by.is_(None) & rates.exists()
-    )
+    ), provider
 
 
 async def publish(db: AsyncSession, actor_id: UUID, data: ScheduledCreate) -> ScheduledView:
@@ -156,7 +192,7 @@ async def edit(db: AsyncSession, request_id: UUID, actor_id: UUID, data: Schedul
     if row.customer_id != actor_id:
         raise HTTPException(404, detail={"code": "SCHEDULED_REQUEST_NOT_FOUND"})
     current = await view(db, row.id, actor_id)
-    if current.status not in {"published", "accepted"}:
+    if current.status not in {"published", "awaiting_customer", "accepted"}:
         raise unavailable()
     timestamp = now()
     if timestamp > row.starts_at - EDIT_LEAD:
@@ -166,7 +202,7 @@ async def edit(db: AsyncSession, request_id: UUID, actor_id: UUID, data: Schedul
     if data.starts_at != row.starts_at:
         validate_scheduled_start(data.starts_at, timestamp)
     await release_booking(db, row, actor_id, "customer", "El cliente modificó la solicitud agendada.")
-    row.booking_id = row.evaluator_id = None
+    row.booking_id = row.evaluator_id = row.proposed_quote_id = row.proposal_id = None
     row.starts_at = data.starts_at
     row.latitude, row.longitude = data.location.latitude, data.location.longitude
     row.updated_at = timestamp
@@ -184,8 +220,10 @@ async def cancel(db: AsyncSession, request_id: UUID, actor_id: UUID, as_customer
     current = await view(db, row.id, actor_id)
     if current.status == "cancelled":
         return current
-    if current.status not in {"published", "accepted"} or row.starts_at <= now():
+    if current.status not in {"published", "awaiting_customer", "accepted"} or row.starts_at <= now():
         raise HTTPException(409, detail={"code": "CANCELLATION_WINDOW_CLOSED"})
+    if not as_customer and current.status == "awaiting_customer":
+        raise unavailable()
     kind = "customer" if as_customer else "evaluator"
     await release_booking(db, row, actor_id, kind, reason)
     row.cancelled_by, row.updated_at = kind, now()
@@ -209,9 +247,9 @@ async def acceptance_basis(db: AsyncSession, row: ScheduledRequest, evaluator_id
 async def accept(db: AsyncSession, request_id: UUID, evaluator_id: UUID) -> ScheduledView:
     await require_independent(db, evaluator_id)
     row = await fetch_row(db, request_id)
-    if row.booking_id and row.evaluator_id == evaluator_id:
+    if (row.booking_id or row.proposed_quote_id) and row.evaluator_id == evaluator_id:
         return await view(db, row.id, evaluator_id)
-    if row.booking_id or row.cancelled_by or row.customer_id == evaluator_id or row.starts_at <= now():
+    if row.evaluator_id or row.cancelled_by or row.customer_id == evaluator_id or row.starts_at <= now():
         raise unavailable()
     version = row.updated_at
     slot = slot_for(row)
@@ -220,18 +258,66 @@ async def accept(db: AsyncSession, request_id: UUID, evaluator_id: UUID) -> Sche
     meters = await distance_for(basis, slot)
     db.expire_all()
     row = await fetch_row(db, request_id, lock=True)
-    if row.booking_id and row.evaluator_id == evaluator_id:
+    if (row.booking_id or row.proposed_quote_id) and row.evaluator_id == evaluator_id:
         return await view(db, row.id, evaluator_id)
-    if row.booking_id or row.cancelled_by or row.updated_at != version or row.starts_at <= now():
+    if row.evaluator_id or row.cancelled_by or row.updated_at != version or row.starts_at <= now():
         raise unavailable()
     if basis != await acceptance_basis(db, row, evaluator_id):
         raise unavailable()
-    quote = await store_quote(db, row.customer_id, slot, basis, meters)
+    quote = await store_quote(db, row.customer_id, slot, basis, meters, valid_until=row.starts_at)
+    row.proposed_quote_id, row.evaluator_id, row.updated_at = quote.id, evaluator_id, now()
+    row.proposal_id = uuid4()
+    await db.flush()
+    audit(db, "scheduled_evaluator_proposed", evaluator_id, row.id)
+    return await view(db, row.id, evaluator_id)
+
+
+async def reopen(db: AsyncSession, row: ScheduledRequest, actor_id: UUID, action: str) -> None:
+    row.proposal_id = row.proposed_quote_id = row.evaluator_id = None
+    row.updated_at = now()
+    await db.flush()
+    audit(db, action, actor_id, row.id)
+
+
+async def withdraw(db: AsyncSession, request_id: UUID, evaluator_id: UUID, proposal_id: UUID) -> ScheduledView:
+    await require_independent(db, evaluator_id)
+    row = await fetch_row(db, request_id, lock=True)
+    if row.evaluator_id != evaluator_id:
+        raise HTTPException(404, detail={"code": "SCHEDULED_REQUEST_NOT_FOUND"})
+    if row.proposal_id != proposal_id or row.booking_id or row.cancelled_by or row.starts_at <= now():
+        raise unavailable()
+    await reopen(db, row, evaluator_id, "scheduled_proposal_withdrawn")
+    return await view(db, row.id, evaluator_id)
+
+
+async def customer_decision(db: AsyncSession, request_id: UUID, customer_id: UUID, proposal_id: UUID,
+                            *, confirm: bool) -> ScheduledView:
+    await require_customer(db, customer_id)
+    row = await fetch_row(db, request_id, lock=True)
+    if row.customer_id != customer_id:
+        raise HTTPException(404, detail={"code": "SCHEDULED_REQUEST_NOT_FOUND"})
+    if row.proposal_id != proposal_id or row.cancelled_by or row.evaluator_id is None:
+        raise unavailable()
+    if row.booking_id:
+        if confirm:
+            return await view(db, row.id, customer_id)
+        raise unavailable()
+    if row.starts_at <= now():
+        raise unavailable()
+    if not confirm:
+        await reopen(db, row, customer_id, "scheduled_proposal_declined")
+        return await view(db, row.id, customer_id)
+
+    quote = await db.get(Quote, row.proposed_quote_id)
+    basis = await acceptance_basis(db, row, row.evaluator_id)
+    if quote is None or basis.rate_id != quote.rate_id:
+        raise unavailable()
     request = InspectionRequest(status="collecting", created_at=now(), scheduled_publication=True)
     db.add(request)
     await db.flush()
     rate = await db.get(ProviderRate, quote.rate_id)
-    booking, _ = await confirm_booking(db, RequestRecord(request, quote, rate, None, None), evaluator_id, evaluator_id)
-    row.booking_id, row.evaluator_id, row.updated_at = booking.id, evaluator_id, now()
+    booking, _ = await confirm_booking(db, RequestRecord(request, quote, rate, None, None), row.evaluator_id, customer_id)
+    row.booking_id, row.updated_at = booking.id, now()
     await db.flush()
-    return await view(db, row.id, evaluator_id)
+    audit(db, "scheduled_proposal_confirmed", customer_id, row.id)
+    return await view(db, row.id, customer_id)

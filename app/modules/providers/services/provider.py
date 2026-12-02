@@ -10,7 +10,7 @@ from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.markets.models.market import Market
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
-from app.modules.providers.schemas.provider import ProviderInput, ProviderView
+from app.modules.providers.schemas.provider import IndependentProviderView, ProviderInput, ProviderView
 from app.modules.users.models.user import UserRole
 from app.roles.evaluator.models import SearchPresence
 
@@ -24,6 +24,10 @@ def provider_view(row: Provider) -> ProviderView:
                         active=row.active, kind="company" if row.company_id else "independent")
 
 
+def independent_provider_view(row: Provider) -> IndependentProviderView:
+    return IndependentProviderView(**provider_view(row).model_dump(), accept_any_request=row.accept_any_request)
+
+
 async def require_independent(db: AsyncSession, user_id: UUID) -> None:
     profile = await db.get(EvaluatorProfile, user_id)
     role = await db.get(UserRole, (user_id, "EVALUATOR"))
@@ -33,7 +37,8 @@ async def require_independent(db: AsyncSession, user_id: UUID) -> None:
 
 async def upsert_provider(
     db: AsyncSession, actor_id: UUID, data: ProviderInput, company_id: UUID | None = None,
-) -> ProviderView:
+    *, accept_any_request: bool | None = None,
+) -> Provider:
     if company_id:
         company, _ = await company_access(db, company_id, actor_id, manage=True, lock=True)
         predicate = Provider.company_id == company_id
@@ -57,6 +62,9 @@ async def upsert_provider(
             raise HTTPException(409, detail={"code": "PROVIDER_MARKET_IMMUTABLE"})
         row.display_name = data.display_name
         row.active = data.active
+    if not company_id and accept_any_request is not None and row.accept_any_request != accept_any_request:
+        row.accept_any_request = accept_any_request
+        await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     if not data.active and row.evaluator_id:
         stopped = await db.execute(update(SearchPresence).where(
             SearchPresence.user_id == row.evaluator_id, SearchPresence.active.is_(True),
@@ -64,7 +72,7 @@ async def upsert_provider(
         if stopped.rowcount:
             await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     audit(db, "provider_updated", actor_id, row.id)
-    return provider_view(row)
+    return row
 
 
 async def manage_provider(db: AsyncSession, provider_id: UUID, actor_id: UUID, *, lock: bool = False) -> Provider:

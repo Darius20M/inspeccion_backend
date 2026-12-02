@@ -43,15 +43,35 @@ def test_scheduled_publication_acceptance_reschedule_and_cancellation(marketplac
     assert created["status"] == "published"
     assert expect(call(client, own, payload, auth=customer), 201)["id"] == request_id
     [visible] = expect(call(client, offered, auth=evaluator, method="GET"))
-    assert visible["id"] == request_id and visible["location"] is None
+    assert visible["id"] == request_id and visible["location"] == location
+    assert visible["customer_name"] == "customer" and visible["estimated_price"] and visible["total_minor"] == 200_000
     assert expect(call(client, own, auth=outsider, method="GET")) == []
     assert call(client, f"{own}/{request_id}", {"location": location, "starts_at": starts.isoformat()},
                 auth=outsider, method="PATCH").status_code == 404
 
-    taken = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    proposed = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    assert proposed["status"] == "awaiting_customer" and proposed["booking_id"] is None
+    assert expect(call(client, offered + "?assigned=true", auth=evaluator, method="GET")) == []
+    assert expect(call(client, offered + "?pending=true", auth=evaluator, method="GET")) == [proposed]
+    assert expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator)) == proposed
+    confirmation = f"{own}/{request_id}/confirm-evaluator"
+    decline = f"{own}/{request_id}/decline-evaluator"
+    assert call(client, confirmation, {"proposal_id": proposed["proposal_id"]}, auth=outsider).status_code == 404
+    assert expect(call(client, decline, {"proposal_id": proposed["proposal_id"]}, auth=customer))["status"] == "published"
+    second_proposal = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    withdrawn = expect(call(client, f"{offered}/{request_id}/withdraw",
+                            {"proposal_id": second_proposal["proposal_id"]}, auth=evaluator))
+    assert withdrawn["status"] == "published"
+    third_proposal = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    assert call(client, confirmation, {"proposal_id": proposed["proposal_id"]}, auth=customer).status_code == 409
+    taken = expect(call(client, confirmation, {"proposal_id": third_proposal["proposal_id"]}, auth=customer))
     assert taken["status"] == "accepted" and taken["location"] == location
-    assert expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator)) == taken
-    assert expect(call(client, offered + "?assigned=true", auth=evaluator, method="GET")) == [taken]
+    assert taken["booking_id"] and taken["total_minor"] == third_proposal["total_minor"]
+    assert expect(call(client, confirmation, {"proposal_id": third_proposal["proposal_id"]}, auth=customer)) == taken
+    assert call(client, f"{offered}/{request_id}/withdraw",
+                {"proposal_id": third_proposal["proposal_id"]}, auth=evaluator).status_code == 409
+    [assigned] = expect(call(client, offered + "?assigned=true", auth=evaluator, method="GET"))
+    assert assigned["booking_id"] == taken["booking_id"] and assigned["status"] == "accepted"
     assert expect(call(client, offered, auth=evaluator, method="GET")) == []
     early = call(client, f"/bookings/{taken['booking_id']}/journey/arrival", auth=evaluator)
     assert expect(early, 409)["code"] == "JOURNEY_NOT_ACTIVE"
@@ -66,7 +86,8 @@ def test_scheduled_publication_acceptance_reschedule_and_cancellation(marketplac
     old = expect(call(client, f"/bookings/{taken['booking_id']}", auth=customer, method="GET"))
     assert old["status"] == "cancelled"
 
-    retaken = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    retaken_proposal = expect(call(client, f"{offered}/{request_id}/accept", auth=evaluator))
+    retaken = expect(call(client, confirmation, {"proposal_id": retaken_proposal["proposal_id"]}, auth=customer))
     assert retaken["booking_id"] != taken["booking_id"]
     assert expect(call(client, f"{offered}/{request_id}/cancel", auth=evaluator))["status"] == "cancelled"
     assert expect(call(client, f"{own}/{request_id}", auth=customer, method="GET"))["status"] == "cancelled"
@@ -86,6 +107,51 @@ def test_scheduled_journey_never_starts_the_previous_market_day(marketplace):
     journey = Journey(record, None, None, True, False, scheduled_timezone="America/Santo_Domingo")
     assert not journey.sharing_open(starts - timedelta(minutes=31))
     assert journey.sharing_open(starts - timedelta(minutes=30))
+
+
+def test_evaluator_can_ignore_saved_hours_and_coverage_without_allowing_overlap(marketplace, monkeypatch):
+    client, _, _, actors, market, service, sedan, _, starts = marketplace
+    customer, evaluator, another_customer = (actors[key] for key in ("customer", "independent", "outsider"))
+    config = {"market_id": market, "display_name": "Independiente"}
+    provider = expect(call(client, "/me/provider", config, auth=evaluator, method="PUT"))
+    assert provider["accept_any_request"] is False
+    provider_path = f"/providers/{provider['id']}"
+    coverage = {"latitude": 18.48, "longitude": -69.92, "max_drive_meters": 1_000}
+    hours = [{"weekday": day, "start_minute": 60, "end_minute": 120} for day in range(7)]
+    expect(call(client, provider_path + "/coverage", coverage, auth=evaluator, method="PUT"))
+    expect(call(client, "/me/availability", {"hours": hours}, auth=evaluator, method="PUT"))
+    expect(call(client, provider_path + f"/rates/{service}/{sedan}/home", {"base_minor": 200_000},
+                auth=evaluator, method="PUT"))
+
+    async def driving_distance(*_):
+        return 50_000
+
+    monkeypatch.setattr(maps, "driving_distance", driving_distance)
+    own, offered = "/me/scheduled-requests", "/evaluator/scheduled-requests"
+    payload = {"market_id": market, "service_type_id": service, "vehicle_class_id": sedan,
+               "vehicle_description": "Sedán 2020", "starts_at": starts.isoformat(),
+               "location": {"latitude": 18.82, "longitude": -70.10}}
+    first = expect(call(client, own, {**payload, "id": str(uuid4())}, auth=customer), 201)
+    overlapping = expect(call(client, own, {**payload, "id": str(uuid4())}, auth=another_customer), 201)
+    accept = lambda row: call(client, f"{offered}/{row['id']}/accept", auth=evaluator)
+    assert expect(accept(first), 409)["code"] == "EVALUATOR_UNAVAILABLE"
+
+    assert expect(call(client, "/me/provider", {**config, "accept_any_request": True},
+                       auth=evaluator, method="PUT"))["accept_any_request"] is True
+    assert expect(call(client, "/me/provider", config, auth=evaluator, method="PUT"))["accept_any_request"] is True
+    proposed = expect(accept(first))
+    assert proposed["status"] == "awaiting_customer"
+    assert expect(call(client, f"{own}/{first['id']}/confirm-evaluator",
+                       {"proposal_id": proposed["proposal_id"]}, auth=customer))["status"] == "accepted"
+    assert expect(accept(overlapping), 409)["code"] == "EVALUATOR_UNAVAILABLE"
+
+    expect(call(client, f"{own}/{first['id']}/cancel", auth=customer))
+    assert expect(call(client, "/me/provider", {**config, "accept_any_request": False},
+                       auth=evaluator, method="PUT"))["accept_any_request"] is False
+    assert expect(call(client, "/me/provider", auth=evaluator, method="GET"))["accept_any_request"] is False
+    assert expect(call(client, provider_path + "/coverage", auth=evaluator, method="GET"))["max_drive_meters"] == 1_000
+    assert expect(call(client, "/me/availability", auth=evaluator, method="GET"))["hours"] == hours
+    assert expect(accept(overlapping), 409)["code"] == "EVALUATOR_UNAVAILABLE"
 
 
 def test_evaluator_profile_persists_and_is_private(marketplace):

@@ -1,4 +1,4 @@
-from sqlalchemy import and_, exists, select
+from sqlalchemy import and_, exists, or_, select
 
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.centers.models.center import Center, CenterService
@@ -55,6 +55,8 @@ def estimate_providers(slot):
     destination = slot.destination
     latitude_delta = HomeCoverage.latitude - destination.latitude
     longitude_delta = HomeCoverage.longitude - destination.longitude
-    return query.join(HomeCoverage, HomeCoverage.provider_id == Provider.id).order_by(
+    return query.outerjoin(HomeCoverage, HomeCoverage.provider_id == Provider.id).where(
+        or_(HomeCoverage.provider_id.is_not(None), Provider.accept_any_request.is_(True)),
+    ).order_by(
         latitude_delta * latitude_delta + longitude_delta * longitude_delta, Provider.id,
     )
