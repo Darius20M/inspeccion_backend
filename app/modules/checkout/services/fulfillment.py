@@ -83,6 +83,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
     return {
         **quote_view(quote, policy.version).model_dump(),
         "location": quote.details.get("location"), "vehicle_description": quote.details.get("vehicle_description"),
+        "meeting_address": quote.details.get("meeting_address"),
         "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking_id,
         "assignment_deadline": checkout.deadline.astimezone(UTC), "payment": payments.payment_view(payment),
         "pending_evaluator": pending_evaluator, "route": route,
@@ -230,7 +231,7 @@ async def materialize(
 
 
 async def confirm(
-    db: AsyncSession, checkout_id: UUID, customer_id: UUID, method: str,
+    db: AsyncSession, checkout_id: UUID, customer_id: UUID, method: str, *, meeting_address: str | None = None,
 ) -> tuple[dict, bool]:
     quote = await owned_quote(db, checkout_id, customer_id, lock=True)
     await db.get(User, customer_id, with_for_update=True)
@@ -257,6 +258,8 @@ async def confirm(
     timestamp = now()
     if quote.expires_at <= timestamp:
         raise HTTPException(409, detail={"code": "CHECKOUT_QUOTE_EXPIRED"})
+    if meeting_address and quote.details["modality"] == "home":
+        quote.details = {**quote.details, "meeting_address": meeting_address}
     automatic = quote.channel == "automatic"
     deadline = quote.starts_at
     if automatic:

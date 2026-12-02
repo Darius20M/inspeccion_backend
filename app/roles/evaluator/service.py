@@ -9,14 +9,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import digest, now
 from app.core.config import get_settings
+from app.integrations.maps.client import reverse_address
 from app.modules.auth.models.authentication import AuthSession
 from app.modules.auth.repositories.authentication import audit
 from app.modules.auth.services.authentication import active_session
 from app.modules.bookings.models.booking import Booking
 from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.inspections.models.inspection import Inspection
+from app.modules.markets.models.market import Market
 from app.modules.requests.models.inspection_request import InspectionRequest
-from app.modules.checkout.models.checkout import Checkout, CheckoutOffer
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote
 from app.modules.checkout.services import fulfillment
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.providers.models.provider import Provider
@@ -26,7 +29,7 @@ from app.modules.users.models.user import User
 from app.roles.evaluator.models import SearchPresence, SocketTicket
 from app.roles.evaluator.presence import in_search_radius
 from app.roles.evaluator.routing import shortest_driving_route
-from app.roles.evaluator.schemas import Assignment, Position, SearchRequest, Snapshot, StartSearch
+from app.roles.evaluator.schemas import Assignment, Position, RequestSelection, SearchRequest, Snapshot, StartSearch
 
 
 async def notify(db: AsyncSession) -> None:
@@ -132,14 +135,50 @@ def short_name(name: str) -> str:
     return (parts[0] + (f" {parts[-1][0]}." if len(parts) > 1 else "")) if parts else "Cliente"
 
 
+def search_offer_records(user_id: UUID):
+    return fulfillment.offer_records(user_id).add_columns(ServiceType.name, VehicleClass.name, Market.timezone).join(
+        CheckoutPolicy, CheckoutPolicy.id == CheckoutQuote.policy_id,
+    ).join(ServiceType, ServiceType.id == CheckoutPolicy.service_type_id).join(
+        VehicleClass, VehicleClass.id == CheckoutPolicy.vehicle_class_id,
+    ).join(Market, Market.id == CheckoutPolicy.market_id)
+
+
 async def checkout_record(db: AsyncSession, user_id: UUID, request_id: UUID):
-    return (await db.execute(fulfillment.offer_records(user_id).where(
+    return (await db.execute(search_offer_records(user_id).where(
         CheckoutOffer.id == request_id, Provider.evaluator_id == user_id,
     ))).one_or_none()
 
 
+async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: UUID) -> str | None:
+    async def available_quote() -> CheckoutQuote:
+        await authorize_session(db, user_id, session_id)
+        presence = await db.get(SearchPresence, user_id, populate_existing=True)
+        provider_id = await published_search_provider(db, user_id) if is_active(presence, session_id) else None
+        if provider_id is not None:
+            record = (await db.execute(fulfillment.offer_records(user_id).where(
+                Provider.id == provider_id, CheckoutOffer.id == request_id, Checkout.status == "searching",
+                CheckoutOffer.status == "offered", CheckoutOffer.expires_at > now(),
+                CheckoutOffer.notified_at.is_not(None), CheckoutQuote.timing == "now",
+            ))).one_or_none()
+            if record:
+                _, _, quote, _, _ = record
+                if quote.details["modality"] == "home":
+                    return quote
+        raise HTTPException(404, detail={"code": "REQUEST_UNAVAILABLE"})
+
+    quote = await available_quote()
+    if saved_address := quote.details.get("meeting_address"):
+        return saved_address
+    point = quote.details["location"]
+    await db.commit()
+    address = await reverse_address((point["latitude"], point["longitude"]))
+    # A request can expire or be accepted by somebody else during the lookup.
+    await available_quote()
+    return address
+
+
 async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, exact: bool = False) -> SearchRequest:
-    offer, _, quote, booking_quote, _ = record
+    offer, _, quote, booking_quote, _, service_name, vehicle_class, timezone = record
     point = booking_quote.center_snapshot if booking_quote.center_id else quote.details["location"]
     if booking_quote.center_id:
         # Older center snapshots may omit coordinates; those offers are not map-search candidates.
@@ -160,7 +199,13 @@ async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, e
                              ) else []
                          ),
                          amount_minor=quote.price["provider_net_minor"], currency=quote.price["currency"],
-                         notified_at=offer.notified_at, expires_at=offer.expires_at)
+                         notified_at=offer.notified_at, expires_at=offer.expires_at,
+                         selection=RequestSelection(
+                             service_name=service_name, vehicle_class=vehicle_class, modality=quote.details["modality"],
+                             timing=quote.timing, starts_at=booking_quote.starts_at, timezone=timezone,
+                             duration_minutes=int((booking_quote.ends_at - booking_quote.starts_at).total_seconds() // 60),
+                             extras=quote.details.get("extras", []),
+                         ))
 
 
 async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapshot:
@@ -179,13 +224,13 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
     if provider_id is None:
         result.active = False
         return result
-    records = (await db.execute(fulfillment.offer_records(user_id).where(
+    records = (await db.execute(search_offer_records(user_id).where(
         Provider.id == provider_id, Checkout.status == "searching", CheckoutOffer.status == "offered",
         CheckoutOffer.expires_at > now(), CheckoutOffer.notified_at.is_not(None),
         # The roaming evaluator inbox is for immediate home visits, not company-managed appointments.
     ).order_by(CheckoutOffer.notified_at.desc(), CheckoutOffer.id).limit(50))).all()
     for record in records:
-        _, _, quote, _, _ = record
+        _, _, quote, *_ = record
         if quote.timing == "now" and quote.details["modality"] == "home":
             result.requests.append(await checkout_view(db, record, presence))
     result.requests.sort(key=lambda row: (row.distance_meters, row.expires_at, str(row.id)))

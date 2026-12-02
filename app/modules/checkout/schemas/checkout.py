@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.eligibility.schemas.coverage import Coordinates
@@ -13,6 +13,7 @@ Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")]
 Channel = Literal["automatic", "direct"]
+MeetingAddress = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=240)]
 SearchStage = Literal["exact", "nearby_center", "wider_radius", "wider_center", "next_slot", "unavailable"]
 
 
@@ -149,6 +150,7 @@ class ProposalCheckoutInput(Input):
 
 class Confirmation(Input):
     payment_method: Literal["sim_approved", "sim_mastercard", "sim_declined"]
+    meeting_address: MeetingAddress | None = None
 
 
 class Acceptance(Input):
@@ -214,6 +216,7 @@ class PaymentView(BaseModel):
 
 class CheckoutView(CheckoutQuoteView):
     location: Coordinates | None = None
+    meeting_address: MeetingAddress | None = None
     vehicle_description: str | None = None
     status: Literal["searching", "awaiting_assignment", "awaiting_customer", "assigned", "cancelled", "unfulfilled"]
     request_id: UUID | None

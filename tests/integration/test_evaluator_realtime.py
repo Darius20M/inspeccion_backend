@@ -1,3 +1,4 @@
+from asyncio import to_thread
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
@@ -88,18 +89,59 @@ def test_search_socket_receives_committed_requests_offscreen_and_single_use_tick
     with client.websocket_connect("/api/v1/evaluator/realtime") as socket:
         socket.send_json({"type": "authenticate", "ticket": ticket})
         assert socket.receive_json()["active"]
-        checkout.open_home_checkout(client, slot, actors["customer"])
+        address = "Calle de prueba 42, Santo Domingo"
+        confirmed = checkout.open_home_checkout(client, slot, actors["customer"], meeting_address=f"  {address}  ")
+        assert confirmed["meeting_address"] == address
+        retried = checkout.confirm(client, confirmed["id"], actors["customer"], meeting_address="Otra dirección")
+        assert retried.status_code == 200 and retried.json()["meeting_address"] == address
         expected = checkout.inbox(client, {reviewer: token})[reviewer]
         delivered = socket.receive_json()
         assert [item["id"] for item in delivered["requests"]] == [expected["id"]]
+        [offer] = delivered["requests"]
+        selection = offer["selection"]
+        assert offer["approximate"] and offer["vehicle"] == "Toyota RAV4 2021"
+        assert "meeting_address" not in offer
+        address_path = f'/requests/{offer["id"]}/address'
+        assert request(client, token, address_path, method="GET") == {"address": address}
+        assert selection["timing"] == "now" and selection["modality"] == "home"
+        assert datetime.fromisoformat(selection["starts_at"]) == datetime.fromisoformat(expected["starts_at"])
+        assert selection["duration_minutes"] == expected["duration_minutes"]
+        assert selection["timezone"] == checkout.local_noon_timezone()
+        assert selection["service_name"] and selection["vehicle_class"] and selection["extras"] == []
         other_token = next(value for label, value in reviewers.items() if label != reviewer)
         other = request(client, other_token, "/search/start", POINT)
         assert other["requests"] == []
+        assert auth.call(client, "/evaluator" + address_path, auth=other_token, method="GET").status_code == 404
         with client.websocket_connect("/api/v1/evaluator/realtime") as replay:
             replay.send_json({"type": "authenticate", "ticket": ticket})
             assert replay.receive_json()["code"] == "INVALID_SOCKET_TICKET"
         request(client, token, "/search/stop", {"search_id": state["search_id"]})
         assert socket.receive_json()["active"] is False
+
+
+def test_request_address_resolves_the_customer_selected_point(live_market, monkeypatch):
+    client, _, actors, slot, reviewers = live_market
+    token = next(iter(reviewers.values()))
+    state = request(client, token, "/search/start", POINT)
+    checkout.open_home_checkout(client, slot, actors["customer"])
+    [offer] = request(client, token, "/search", method="GET")["requests"]
+    path = f'/requests/{offer["id"]}/address'
+
+    async def lookup(point):
+        assert point == (checkout.LOCATION["latitude"], checkout.LOCATION["longitude"])
+        return "Calle de prueba 42, Santo Domingo"
+
+    monkeypatch.setattr(service, "reverse_address", lookup)
+    response = auth.call(client, "/evaluator" + path, auth=token, method="GET")
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {"address": "Calle de prueba 42, Santo Domingo"}
+
+    async def lookup_during_stop(_):
+        await to_thread(request, client, token, "/search/stop", {"search_id": state["search_id"]})
+        return "Calle de prueba 42, Santo Domingo"
+
+    monkeypatch.setattr(service, "reverse_address", lookup_during_stop)
+    assert auth.call(client, "/evaluator" + path, auth=token, method="GET").status_code == 404
 
 
 def test_route_failure_leaves_request_unassigned_and_retriable(live_market, monkeypatch):

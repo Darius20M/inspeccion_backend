@@ -19,6 +19,17 @@ class UpdatePosition(Position):
     search_id: UUID
 
 
+class RequestSelection(BaseModel):
+    service_name: str
+    vehicle_class: str
+    modality: Literal["home", "center"]
+    timing: Literal["now", "scheduled"]
+    starts_at: datetime
+    timezone: str
+    duration_minutes: int
+    extras: list[str]
+
+
 class SearchRequest(BaseModel):
     id: UUID
     source: Literal["checkout"]
@@ -36,6 +47,11 @@ class SearchRequest(BaseModel):
     currency: str
     notified_at: datetime
     expires_at: datetime
+    selection: RequestSelection | None = None
+
+
+class RequestAddress(BaseModel):
+    address: str | None
 
 
 class DrivingRoute(BaseModel):

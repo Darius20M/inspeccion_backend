@@ -99,7 +99,8 @@ async def preview_checkout(data: CheckoutInput, db: Database, identity: CurrentU
 async def confirm_checkout(checkout_id: UUID, data: Confirmation, response: Response, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
     await require_customer(db, actor.id)
-    result, created = await fulfillment.confirm(db, checkout_id, actor.id, data.payment_method)
+    result, created = await fulfillment.confirm(db, checkout_id, actor.id, data.payment_method,
+                                                meeting_address=data.meeting_address)
     if not created:
         response.status_code = 200
     return result

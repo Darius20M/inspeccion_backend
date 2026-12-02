@@ -47,11 +47,11 @@ def live_home_market(dispatch_market):
     return dispatch_market
 
 
-def open_home_checkout(client, slot, customer, payment="sim_approved"):
+def open_home_checkout(client, slot, customer, payment="sim_approved", *, meeting_address=None):
     data = {**slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now",
             "location": LOCATION, "vehicle_description": "Toyota RAV4 2021"}
     quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
-    return expect(confirm(client, quote["id"], customer, payment), 201)
+    return expect(confirm(client, quote["id"], customer, payment, meeting_address=meeting_address), 201)
 
 
 def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(live_home_market, monkeypatch):
@@ -131,8 +131,11 @@ def publish(client, actors, slot, mode, **changes):
                        auth=actors["admin"], method="PUT"))
 
 
-def confirm(client, checkout_id, actor, method="sim_approved"):
-    return call(client, f"/checkout-quotes/{checkout_id}/confirm", {"payment_method": method}, auth=actor)
+def confirm(client, checkout_id, actor, method="sim_approved", *, meeting_address=None):
+    data = {"payment_method": method}
+    if meeting_address is not None:
+        data["meeting_address"] = meeting_address
+    return call(client, f"/checkout-quotes/{checkout_id}/confirm", data, auth=actor)
 
 
 def inbox(client, actors):

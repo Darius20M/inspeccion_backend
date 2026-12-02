@@ -10,6 +10,28 @@ Point = tuple[float, float]
 ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
 
 
+async def reverse_address(point: Point) -> str | None:
+    settings = get_settings()
+    if not settings.mapbox_access_token:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=settings.maps_timeout_seconds, trust_env=False) as client:
+            response = await client.get("https://api.mapbox.com/search/geocode/v6/reverse", params={
+                "latitude": point[0], "longitude": point[1], "language": "es",
+                "access_token": settings.mapbox_access_token.get_secret_value(),
+            })
+            response.raise_for_status()
+            features = response.json().get("features") or []
+            if features:
+                properties = features[0].get("properties") or {}
+                address = properties.get("full_address") or properties.get("name")
+                if isinstance(address, str):
+                    return address.strip()[:240] or None
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return None
+    return None
+
+
 def waypoint(point: Point) -> dict:
     latitude, longitude = point
     return {"location": {"latLng": {"latitude": latitude, "longitude": longitude}}}

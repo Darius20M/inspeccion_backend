@@ -1,13 +1,13 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, WebSocket
+from fastapi import APIRouter, Depends, Request, Response, WebSocket
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.roles.evaluator import service
 from app.roles.evaluator.realtime import serve
-from app.roles.evaluator.schemas import Assignment, SearchCommand, Snapshot, StartSearch, UpdatePosition
+from app.roles.evaluator.schemas import Assignment, RequestAddress, SearchCommand, Snapshot, StartSearch, UpdatePosition
 
 router = APIRouter(prefix="/evaluator", tags=["evaluator"])
 http = APIRouter(dependencies=[Depends(auth_ip_budget)])
@@ -50,6 +50,13 @@ async def update_search_location(data: UpdatePosition, db: Database, identity: C
 @http.post("/realtime-ticket")
 async def realtime_ticket(db: Database, identity: CurrentUser):
     return await service.ticket(db, identity.user.id, identity.session.id)
+
+
+@http.get("/requests/{request_id}/address", response_model=RequestAddress)
+async def evaluator_request_address(request_id: UUID, response: Response, db: Database, identity: CurrentUser):
+    address = await service.request_address(db, identity.user.id, identity.session.id, request_id)
+    response.headers["Cache-Control"] = "no-store"
+    return RequestAddress(address=address)
 
 
 @http.post("/requests/{request_id}/accept", response_model=Assignment)
