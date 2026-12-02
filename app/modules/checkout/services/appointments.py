@@ -34,7 +34,8 @@ def appointments():
 async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID | None,
                                 limit: int) -> list[ScheduledCheckoutView]:
     scope = CheckoutQuote.customer_id == actor_id
-    query = appointments().where(scope)
+    query = appointments().outerjoin(CheckoutOffer, (CheckoutOffer.checkout_id == Checkout.id)
+                                     & (CheckoutOffer.status == "accepted")).add_columns(CheckoutOffer).where(scope)
     if before:
         cursor = (select(Checkout.created_at, Checkout.id)
                   .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
@@ -42,7 +43,7 @@ async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID |
         query = query.where(tuple_(Checkout.created_at, Checkout.id) < cursor.scalar_subquery())
     rows = await db.execute(query.order_by(Checkout.created_at.desc(), Checkout.id.desc()).limit(limit))
     results = []
-    for checkout, quote, market, service, booking, inspection_status, center in rows:
+    for checkout, quote, market, service, booking, inspection_status, center, offer in rows:
         status = checkout.status
         if status in {"searching", "awaiting_assignment"}:
             status = "pending"
@@ -50,10 +51,12 @@ async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID |
             status = "completed"
         if center is None and quote.channel == "direct":
             center = next((option.get("center") for option in quote.details["location_options"] if option.get("center")), None)
+        price = offer.details.get("price", quote.price) if offer else quote.price
         results.append(ScheduledCheckoutView(
             id=checkout.id, starts_at=quote.starts_at, timezone=market.timezone,
             vehicle_description=quote.details.get("vehicle_description"), service=service, market=market.name,
-            modality=quote.details["modality"], status=status, amount_minor=quote.price["total_minor"],
+            modality=quote.details["modality"], status=status, amount_minor=price["total_minor"],
+            price_is_maximum=offer is None and quote.details.get("price_is_maximum", False),
             currency=quote.price["currency"], booking_id=booking.id if status in {"assigned", "completed"} and booking else None,
             evaluator_name=booking.evaluator_name if status in {"assigned", "completed", "awaiting_customer"} and booking else None,
             center=center,
@@ -63,7 +66,7 @@ async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID |
 
 async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: bool, after: UUID | None,
                                  limit: int) -> list[ScheduledCheckoutOfferView]:
-    query = appointments().add_columns(CheckoutOffer.id, Provider.evaluator_id).join(
+    query = appointments().add_columns(CheckoutOffer, Provider.evaluator_id).join(
         CheckoutOffer, CheckoutOffer.checkout_id == Checkout.id,
     ).join(Provider, Provider.id == CheckoutOffer.provider_id)
     if assigned:
@@ -86,10 +89,10 @@ async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: boo
         query = query.where(tuple_(CheckoutQuote.starts_at, CheckoutOffer.id) > cursor.scalar_subquery())
     rows = await db.execute(query.order_by(CheckoutQuote.starts_at, CheckoutOffer.id).limit(limit))
     return [ScheduledCheckoutOfferView(
-        id=offer_id, starts_at=quote.starts_at, timezone=market.timezone,
+        id=offer.id, starts_at=quote.starts_at, timezone=market.timezone,
         vehicle_description=quote.details.get("vehicle_description"), service=service, market=market.name,
         status=("awaiting_customer" if checkout.status == "awaiting_customer" else "accepted")
-        if assigned else "published", amount_minor=quote.price["provider_net_minor"],
+        if assigned else "published", amount_minor=offer.details.get("price", quote.price)["provider_net_minor"],
         currency=quote.price["currency"], booking_id=booking.id if assigned else None,
         can_withdraw=assigned and evaluator_id == actor_id,
-    ) for checkout, quote, market, service, booking, _, _, offer_id, evaluator_id in rows]
+    ) for checkout, quote, market, service, booking, _, _, offer, evaluator_id in rows]

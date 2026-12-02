@@ -15,6 +15,7 @@ from app.modules.checkout.services.fulfillment import run_round
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
+from app.modules.payments.services import payment
 from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.providers.models.provider import Provider
 from tests.integration import test_catalog_pricing as catalog_tests
@@ -324,6 +325,8 @@ def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):
             "timing": "now", "location": LOCATION}
     quote = expect(call(client, "/checkout-quotes", data, auth=actors["customer"]), 201)
     assert now() < datetime.fromisoformat(quote["starts_at"]) < now() + timedelta(minutes=11)
+    for token in reviewers.values():
+        expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
     expect(confirm(client, quote["id"], actors["customer"]), 201)
     seen = set()
     for min_km, max_km in ((0, 10), (10, 20), (20, 40), (20, 40)):
@@ -518,6 +521,79 @@ def test_automatic_company_chooses_only_qualified_technician(company_offer):
     expect(call(client, f"/companies/{company_id}/inspection-requests/{request_id}/cancel", auth=owner))
     status = expect(call(client, f"/checkouts/{quote['id']}", auth=customer, method="GET"))
     assert status["status"] == "unfulfilled" and status["payment"]["status"] == "released"
+
+
+@pytest.mark.parametrize("winner", ["company", "independent"])
+def test_open_center_dispatch_waits_for_acceptance_at_the_winning_rate(company_offer, winner):
+    client, run, ids, actors, company_id, local, _, _ = company_offer
+    all_day = [{"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)]
+
+    async def prepare(db):
+        provider = await db.get(Provider, UUID(local["provider_id"]))
+        await db.execute(update(Availability).values(hours=all_day))
+        await db.execute(update(Center).values(hours=all_day))
+        return str(provider.market_id)
+
+    market = run(prepare)
+    service, category = local["service_type_id"], local["vehicle_class_id"]
+    customer, owner, independent = (actors[key] for key in ("customer", "owner", "independent"))
+    shop = expect(call(client, "/me/provider", {"market_id": market, "display_name": "Independiente"},
+                       method="PUT", auth=independent))
+    prefix = f"/providers/{shop['id']}"
+    center = expect(call(client, prefix + "/centers", {
+        **catalog_tests.center_fields(service), **LOCATION, "hours": all_day,
+    }, auth=independent), 201)
+    expect(call(client, f"{prefix}/rates/{service}/{category}/center", {"base_minor": 190_000},
+                method="PUT", auth=independent))
+    expect(call(client, "/me/availability", {"hours": all_day}, method="PUT", auth=independent))
+    expect(call(client, "/evaluator/search/start", LOCATION, auth=independent))
+    data = {"market_id": market, "service_type_id": service, "vehicle_class_id": category,
+            "location": LOCATION, "modality": "center", "timing": "now", "channel": "automatic"}
+    publish(client, actors, data, "center", round_seconds=120)
+
+    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    assert quote["location_options"] == [] and quote["price_is_maximum"]
+    assert quote["price"]["total_minor"] == 222_000
+    inbox_path = f"/me/checkout-offers?company_id={company_id}"
+    assert expect(call(client, inbox_path, auth=owner, method="GET")) == []
+    opened = expect(confirm(client, quote["id"], customer), 201)
+    assert opened["status"] == "searching" and opened["location_options"] == []
+    assert opened["booking_id"] is None and opened["payment"]["amount_minor"] == 222_000
+    radar = expect(call(client, f"/checkouts/{quote['id']}/availability", auth=customer, method="GET"))
+    assert len(radar["centers"]) == 2 and radar["evaluators"] == []
+    [company_offer_row] = expect(call(client, inbox_path, auth=owner, method="GET"))
+    assert expect(call(client, inbox_path, auth=actors["outsider"], method="GET")) == []
+    search = expect(call(client, "/evaluator/search", method="GET", auth=independent))
+    [self_offer] = search["requests"]
+    assert self_offer["selection"]["modality"] == "center"
+    if winner == "company":
+        chosen = expect(call(client, f"/checkout-offers/{company_offer_row['id']}/accept",
+                             {"evaluator_id": str(ids["team"])}, auth=owner))
+        expected_center, total = local["center_id"], 222_000
+    else:
+        chosen = expect(call(client, f"/evaluator/requests/{self_offer['id']}/accept",
+                             {"search_id": search["search_id"]}, auth=independent))
+        assert chosen["route"] is None
+        expected_center, total = center["id"], 202_000
+
+    assert chosen["status"] == "awaiting_customer"
+    path = f"/checkouts/{quote['id']}"
+    pending = expect(call(client, path, auth=customer, method="GET"))
+    assert [option["center_id"] for option in pending["location_options"]] == [expected_center]
+    assert pending["price"]["total_minor"] == total and not pending["price_is_maximum"]
+    assert call(client, f"/bookings/{chosen['booking_id']}/journey", auth=customer, method="GET").status_code == 409
+    assigned = expect(call(client, path + "/accept-evaluator", auth=customer))
+    assert assigned["status"] == "assigned" and assigned["booking_id"] == chosen["booking_id"]
+
+    async def capture(db):
+        await payment.capture_request(db, UUID(assigned["request_id"]))
+    run(capture)
+    payment_path = f"/admin/simulated-payments/{quote['id']}"
+    captured = expect(call(client, payment_path, method="GET", auth=actors["admin"]))
+    assert captured["captured_minor"] == total
+    entries = {entry["kind"]: entry["amount_minor"] for entry in captured["entries"]}
+    assert entries["authorization"] == 222_000 and entries["capture"] == total
+    assert entries.get("release", 0) == 222_000 - total
 
 
 def test_guided_search_prefers_exact_then_center_then_wider_radius(dispatch_market):

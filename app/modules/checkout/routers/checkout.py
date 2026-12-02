@@ -128,7 +128,8 @@ async def get_checkout_availability(checkout_id: UUID, db: Database, identity: C
         "market_id", "service_type_id", "vehicle_class_id", "modality", "timing", "location",
     )})
     if criteria.modality == "center":
-        result["centers"] = await nearby_centers(db, criteria)
+        result["centers"] = (await fulfillment.available_center_locations(db, checkout_id)
+                             if quote.channel == "automatic" else await nearby_centers(db, criteria))
     else:
         result["evaluators"] = await nearby_presence(db, identity.user.id, criteria)
     return result
@@ -206,8 +207,8 @@ async def cancel_checkout(
 
 
 @router.get("/me/checkout-offers")
-async def checkout_offers(db: Database, identity: CurrentUser, limit: PageLimit = 30):
-    return await fulfillment.inbox(db, identity.user.id, limit)
+async def checkout_offers(db: Database, identity: CurrentUser, limit: PageLimit = 30, company_id: UUID | None = None):
+    return await fulfillment.inbox(db, identity.user.id, limit, company_id)
 
 
 @router.get("/checkout-offers/{offer_id}/eligible-evaluators")

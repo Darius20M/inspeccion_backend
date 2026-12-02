@@ -197,6 +197,7 @@ class CheckoutQuoteView(BaseModel):
     starts_at: datetime
     expires_at: datetime
     price: CustomerPrice
+    price_is_maximum: bool = False
     policy_version: int
     duration_minutes: int
     cancellation_window_minutes: int
@@ -215,6 +216,7 @@ class PaymentView(BaseModel):
 
 
 class CheckoutView(CheckoutQuoteView):
+    modality: Modality
     location: Coordinates | None = None
     meeting_address: MeetingAddress | None = None
     vehicle_description: str | None = None
@@ -244,6 +246,7 @@ class ScheduledCheckoutView(BaseModel):
     modality: Modality
     status: Literal["pending", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
     amount_minor: int
+    price_is_maximum: bool = False
     currency: str
     booking_id: UUID | None
     evaluator_name: str | None

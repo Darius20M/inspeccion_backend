@@ -250,7 +250,8 @@ async def search(
     matches = await load_candidates(db, data, slot, rules, automatic=automatic,
                                     provider_id=provider_id, center_id=center_id)
     await db.commit()
-    ranked = await rank_matches(slot, rules, matches, restrict_radius=provider_id is None and not automatic)
+    ranked = await rank_matches(slot, rules, matches,
+                                restrict_radius=provider_id is None and (not automatic or slot.modality == "center"))
     return policy, rules, slot, ranked
 
 
@@ -299,11 +300,6 @@ async def preview(
     )
     if not matches:
         raise HTTPException(409, detail={"code": "NO_ELIGIBLE_PROVIDER"})
-    if data.modality == "center":
-        # A single authorization can only cover centers with the same published terms.
-        selected = matches[0].basis
-        matches = [match for match in matches if match.basis.base_minor == selected.base_minor
-                   and match.basis.ends_at == selected.ends_at]
     await require_customer(db, customer_id)
     current, _ = await find_policy(db, data)
     if current.id != policy.id:
@@ -316,16 +312,20 @@ async def preview(
         if match.basis.ends_at != original.ends_at or not within_band(original.base_minor, rules):
             raise HTTPException(409, detail={"code": "PROPOSAL_TERMS_UNAVAILABLE"})
         match.basis = replace(match.basis, base_minor=original.base_minor, rate_version=original.rate_version)
-    price = price_match(rules, data, matches[0], automatic=automatic, extras=data.extras)
+    prices = [price_match(rules, data, match, automatic=automatic, extras=data.extras) for match in matches]
+    price = max(prices, key=lambda item: item.total_minor)
     details = data.model_dump(mode="json")
     if data.modality == "center" and proposal is None:
         details["center_customer_confirmation"] = True
+        if automatic:
+            details["price_is_maximum"] = any(item.total_minor < price.total_minor for item in prices)
     details["extras"] = sorted(data.extras)
     if automatic and data.modality == "home":
         areas = dict.fromkeys((round(origin[0], 2), round(origin[1], 2)) for m in matches if (origin := m.basis.origin))
         details["map_areas"] = [{"latitude": lat, "longitude": lng} for lat, lng in areas]
     details["rules"] = policy.rules
-    details["duration_minutes"] = int((matches[0].basis.ends_at - slot.starts_at).total_seconds() // 60)
+    ends_at = max(match.basis.ends_at for match in matches)
+    details["duration_minutes"] = int((ends_at - slot.starts_at).total_seconds() // 60)
     details["location_options"] = [
         location_option(match).model_dump(mode="json") for match in matches
         if not automatic or data.modality == "center"
@@ -342,7 +342,7 @@ async def preview(
                           created_at=timestamp, expires_at=expires_at)
     db.add(quote)
     await db.flush()
-    for rank, match in enumerate(matches):
+    for rank, (match, price) in enumerate(zip(matches, prices, strict=True)):
         stored_price = Price(
             base_minor=price.base_minor, travel_minor=price.travel_minor, tax_minor=price.tax_minor,
             total_minor=price.total_minor, distance_meters=match.distance_meters if data.modality == "home" else 0,
@@ -354,6 +354,6 @@ async def preview(
             checkout_id=quote.id, booking_quote_id=booking_quote.id, provider_id=match.basis.provider_id,
             rank=rank, radius_index=match.radius_index, status="queued",
             details={"distance_meters": match.distance_meters, "origin": match.basis.origin,
-                     "criteria_warnings": match.criteria_warnings},
+                     "criteria_warnings": match.criteria_warnings, "price": price.model_dump()},
         ))
     return quote, policy.version

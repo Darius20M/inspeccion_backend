@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import now
 from app.integrations.payments import client as simulation
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
+from app.modules.checkout.repositories.customer_confirmation import accepted_offer
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment, Settlement
 from app.modules.providers.models.provider import Provider
@@ -91,14 +92,20 @@ async def capture_request(db: AsyncSession, request_id: UUID) -> None:
         return
     payment = await require_authorization(db, checkout.id)
     quote = await db.get(CheckoutQuote, checkout.id)
-    price = quote.price
+    offer = await db.scalar(accepted_offer(checkout.id))
+    price = offer.details.get("price", quote.price) if offer else quote.price
+    amount = price["total_minor"]
+    if amount > payment.amount_minor or price["currency"] != payment.currency:
+        raise HTTPException(409, detail={"code": "PAYMENT_AUTHORIZATION_REQUIRED"})
     payment.status = "captured"
-    payment.captured_minor = payment.amount_minor
+    payment.captured_minor = amount
     append_entry(
-        db, payment, "capture", payment.amount_minor, processor=payment.amount_minor,
+        db, payment, "capture", amount, processor=amount,
         provider=price["provider_net_minor"], platform=price["platform_net_minor"],
         processing=price["processing_minor"], tax=price["tax_minor"],
     )
+    if amount < payment.amount_minor:
+        append_entry(db, payment, "release", payment.amount_minor - amount)
 
 
 def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0) -> None:
@@ -181,7 +188,9 @@ async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str, *, wa
     remaining = (quote.starts_at - now()).total_seconds()
     fee = 0
     if not waive_fee and kind == "customer" and checkout.status == "assigned" and remaining <= rules["cancellation_window_minutes"] * 60:
-        fee = (payment.amount_minor * rules["cancellation_fee_bps"] + 5_000) // 10_000
+        offer = await db.scalar(accepted_offer(checkout.id))
+        price = offer.details.get("price", quote.price) if offer else quote.price
+        fee = (price["total_minor"] * rules["cancellation_fee_bps"] + 5_000) // 10_000
     release(db, payment, fee)
     checkout.status = "cancelled"
     checkout.next_action_at = None

@@ -73,7 +73,7 @@ async def future_probes(
 
     rows = await search.candidate_rows(db, data, slot, company_only=data.company_only)
     automatic = data.channel == "automatic"
-    providers = [row for row in rows if automatic or within_band(row[3].base_minor, rules)]
+    providers = [row for row in rows if (automatic and slot.modality == "home") or within_band(row[3].base_minor, rules)]
     if not providers:
         return []
     schedules = {}

@@ -203,7 +203,7 @@ async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, e
                          "Zona aproximada del cliente" if not exact else "Punto de encuentro del cliente",
                          distance_meters=round(great_circle_meters((presence.latitude, presence.longitude), (position.latitude, position.longitude))),
                          criteria_warnings=warnings,
-                         amount_minor=quote.price["provider_net_minor"], currency=quote.price["currency"],
+                         amount_minor=offer.details.get("price", quote.price)["provider_net_minor"], currency=quote.price["currency"],
                          notified_at=offer.notified_at, expires_at=offer.expires_at,
                          selection=RequestSelection(
                              service_name=service_name, vehicle_class=vehicle_class, modality=quote.details["modality"],

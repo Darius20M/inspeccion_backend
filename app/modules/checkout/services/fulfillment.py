@@ -14,7 +14,9 @@ from app.modules.bookings.services.booking import (
     confirm_booking, current_provider, eligible_evaluators, validate_location,
 )
 from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
+from app.modules.checkout.repositories.customer_confirmation import accepted_offer
 from app.modules.checkout.schemas.checkout import CheckoutQuoteView
 from app.modules.companies.models.company import Company
 from app.modules.dispatch.services.invitation import close_dispatch, require_collecting
@@ -45,12 +47,15 @@ def unavailable() -> HTTPException:
 
 def quote_view(quote: CheckoutQuote, version: int) -> CheckoutQuoteView:
     rules = quote.details["rules"]
+    open_search = quote.channel == "automatic" and not quote.details.get("center_id")
     return CheckoutQuoteView(
         id=quote.id, channel=quote.channel, timing=quote.timing, starts_at=quote.starts_at.astimezone(UTC),
         expires_at=quote.expires_at.astimezone(UTC), policy_version=version, price=quote.price,
+        price_is_maximum=quote.details.get("price_is_maximum", False),
         map_areas=quote.details.get("map_areas", []), duration_minutes=quote.details["duration_minutes"],
         cancellation_window_minutes=rules["cancellation_window_minutes"],
-        cancellation_fee_bps=rules["cancellation_fee_bps"], location_options=quote.details["location_options"],
+        cancellation_fee_bps=rules["cancellation_fee_bps"],
+        location_options=[] if open_search else quote.details["location_options"],
     )
 
 
@@ -69,30 +74,29 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
         quote = await db.get(CheckoutQuote, checkout.id)
     policy = await db.get(CheckoutPolicy, quote.policy_id)
     payment = await db.get(Payment, checkout.id)
-    booking_id = await db.scalar(select(Booking.id).where(Booking.request_id == checkout.request_id))
+    booking = await db.scalar(select(Booking).where(Booking.request_id == checkout.request_id)) if checkout.request_id else None
     pending_evaluator = None
     route = None
     view = quote_view(quote, policy.version).model_dump()
-    if checkout.request_id and quote.details["modality"] == "center":
-        center_id = await db.scalar(select(Quote.center_id).join(
-            InspectionRequest, InspectionRequest.quote_id == Quote.id,
-        ).where(InspectionRequest.id == checkout.request_id))
-        if center_id:
-            view["location_options"] = [option for option in view["location_options"] if option["center_id"] == center_id]
-    if checkout.status == "awaiting_customer" and checkout.request_id:
-        booking = await db.scalar(select(Booking).where(Booking.request_id == checkout.request_id))
-        offer = await db.scalar(select(CheckoutOffer).where(
-            CheckoutOffer.checkout_id == checkout.id, CheckoutOffer.status == "accepted",
-        ))
-        if booking and offer:
+    modality = quote.details["modality"]
+    if booking and (modality == "center" or checkout.status == "awaiting_customer"):
+        offer = await db.scalar(accepted_offer(checkout.id))
+        if modality == "center" and offer:
+            booking_quote = await db.get(Quote, offer.booking_quote_id)
+            view["location_options"] = [option for option in quote.details["location_options"]
+                                        if str(option["center_id"]) == str(booking_quote.center_id)]
+            view["price"] = offer.details.get("price", view["price"])
+            view["price_is_maximum"] = False
+            view["duration_minutes"] = (booking_quote.ends_at - booking_quote.starts_at) // timedelta(minutes=1)
+        if checkout.status == "awaiting_customer" and offer:
             block = await db.get(CalendarBlock, booking.calendar_block_id)
             pending_evaluator = {"id": block.evaluator_id, "full_name": booking.evaluator_name}
             route = offer.details.get("route")
     return {
-        **view,
+        **view, "modality": modality,
         "location": quote.details.get("location"), "vehicle_description": quote.details.get("vehicle_description"),
         "meeting_address": quote.details.get("meeting_address"),
-        "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking_id,
+        "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking.id if booking else None,
         "assignment_deadline": checkout.deadline.astimezone(UTC), "payment": payments.payment_view(payment),
         "pending_evaluator": pending_evaluator, "route": route,
     }
@@ -105,9 +109,11 @@ async def offer_rows(db: AsyncSession, checkout_id: UUID, *filters) -> list[Chec
 
 
 async def immediate_providers(
-    db: AsyncSession, quote: CheckoutQuote, offers: list[CheckoutOffer], timestamp: datetime,
+    db: AsyncSession, offers: list[CheckoutOffer], timestamp: datetime,
 ) -> dict[UUID, bool]:
-    """Include any online independent evaluator; their preferred radius is a soft warning."""
+    """Companies receive offers through their inbox. Independent evaluators must be online."""
+    if not offers:
+        return {}
     providers = (await db.execute(published_providers().with_only_columns(Provider.id, Provider.evaluator_id).where(
         Provider.id.in_({offer.provider_id for offer in offers}),
     ))).all()
@@ -116,6 +122,22 @@ async def immediate_providers(
     online = {presence.user_id for presence in positions}
     return {provider_id: evaluator_id is not None for provider_id, evaluator_id in providers
             if evaluator_id is None or evaluator_id in online}
+
+
+async def available_center_locations(db: AsyncSession, checkout_id: UUID) -> list[dict]:
+    offers = await offer_rows(db, checkout_id, CheckoutOffer.status.in_(("queued", "offered")))
+    ready = await immediate_providers(db, offers, now())
+    eligible = [offer.id for offer in offers if offer.provider_id in ready]
+    if not eligible:
+        return []
+    points = await db.scalars(select(Quote.center_snapshot).join(Center, Center.id == Quote.center_id)
+                              .join(CheckoutOffer, CheckoutOffer.booking_quote_id == Quote.id)
+                              .where(CheckoutOffer.id.in_(eligible), Center.active.is_(True))
+                              .order_by(CheckoutOffer.rank))
+    centers = dict.fromkeys(
+        (point["latitude"], point["longitude"]) for point in points
+    )
+    return [{"latitude": lat, "longitude": lng} for lat, lng in list(centers)[:12]]
 
 
 async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) -> None:
@@ -138,7 +160,8 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         if offer.expires_at <= timestamp or checkout.deadline <= timestamp:
             offer.status = "expired"
     live = [offer for offer in active if offer.status == "offered"]
-    immediate = quote.timing == "now" and quote.details["modality"] == "home"
+    center = quote.details["modality"] == "center"
+    immediate = quote.timing == "now" and (not center or quote.channel == "automatic")
     if live and not immediate:
         checkout.next_action_at = min(offer.expires_at for offer in live)
         return
@@ -156,7 +179,7 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
     rules = quote.details["rules"]
     candidates = queued
     if immediate:
-        ready = await immediate_providers(db, quote, live + queued, timestamp)
+        ready = await immediate_providers(db, live + queued, timestamp)
         for offer in live:
             if offer.provider_id not in ready:
                 offer.status = "queued"
@@ -166,7 +189,7 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         use_independents = any(ready.values())
         candidates = sorted(
             (offer for offer in queued if offer.provider_id in ready
-             and ready[offer.provider_id] == use_independents),
+             and (center or ready[offer.provider_id] == use_independents)),
             key=lambda offer: offer.rank,
         )
 
@@ -384,15 +407,19 @@ def offer_view(offer: CheckoutOffer, quote: CheckoutQuote, booking_quote: Quote,
         "starts_at": booking_quote.starts_at, "ends_at": booking_quote.ends_at,
         "duration_minutes": (booking_quote.ends_at - booking_quote.starts_at).total_seconds() // 60,
         "expires_at": offer.expires_at, "notified_at": offer.notified_at,
-        "currency": quote.price["currency"], "provider_net_minor": quote.price["provider_net_minor"],
+        "currency": quote.price["currency"],
+        "provider_net_minor": offer.details.get("price", quote.price)["provider_net_minor"],
     }
 
 
-async def inbox(db: AsyncSession, actor_id: UUID, limit: int) -> list[dict]:
-    rows = await db.execute(offer_records(actor_id).where(
+async def inbox(db: AsyncSession, actor_id: UUID, limit: int, company_id: UUID | None = None) -> list[dict]:
+    query = offer_records(actor_id).where(
         Checkout.status == "searching", CheckoutOffer.status == "offered", CheckoutOffer.expires_at > now(),
         Provider.id.in_(published_providers().with_only_columns(Provider.id)),
-    ).order_by(CheckoutOffer.expires_at, CheckoutOffer.id).limit(limit))
+    )
+    if company_id is not None:
+        query = query.where(Provider.company_id == company_id)
+    rows = await db.execute(query.order_by(CheckoutOffer.expires_at, CheckoutOffer.id).limit(limit))
     return [offer_view(offer, quote, booking_quote, provider) for offer, _, quote, booking_quote, provider in rows]
 
 
