@@ -232,3 +232,33 @@ class PendingCheckoutView(BaseModel):
     starts_at: datetime
     vehicle_description: str | None = None
     status: Literal["searching", "awaiting_assignment"]
+
+
+class ScheduledCheckoutView(BaseModel):
+    id: UUID
+    starts_at: datetime
+    timezone: str
+    vehicle_description: str | None
+    service: str
+    market: str
+    modality: Modality
+    status: Literal["pending", "assigned", "cancelled", "unfulfilled", "completed"]
+    amount_minor: int
+    currency: str
+    booking_id: UUID | None
+    evaluator_name: str | None
+    center: QuoteCenter | None
+
+
+class ScheduledCheckoutOfferView(BaseModel):
+    id: UUID
+    starts_at: datetime
+    timezone: str
+    vehicle_description: str | None
+    service: str
+    market: str
+    status: Literal["published", "accepted"]
+    amount_minor: int
+    currency: str
+    booking_id: UUID | None
+    can_withdraw: bool

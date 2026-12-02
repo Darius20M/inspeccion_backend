@@ -5,6 +5,7 @@ from sqlalchemy import select, text
 
 from app.api.dependencies import Database
 from app.core.config import get_settings
+from app.core.security import now
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
@@ -14,8 +15,9 @@ from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.checkout.schemas.checkout import (
     Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
+    ScheduledCheckoutOfferView, ScheduledCheckoutView,
 )
-from app.modules.checkout.services import alternatives, fulfillment, policy, search
+from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
@@ -121,6 +123,8 @@ async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: Curre
         return await fulfillment.checkout_view(db, checkout, quote)
     if checkout.status != "awaiting_customer" or request is None:
         raise HTTPException(409, detail={"code": "EVALUATOR_NOT_WAITING_FOR_CUSTOMER"})
+    if quote.details.get("center_customer_confirmation") and checkout.deadline <= now():
+        raise HTTPException(409, detail={"code": "CENTER_CONFIRMATION_EXPIRED"})
     checkout.status = "assigned"
     checkout.next_action_at = None
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
@@ -146,11 +150,25 @@ async def pending_checkouts(db: Database, identity: CurrentUser):
         select(Checkout.id, Checkout.status, CheckoutQuote.starts_at,
                CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"))
         .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
-        .where(CheckoutQuote.customer_id == identity.user.id, Checkout.status.in_(("searching", "awaiting_assignment")))
+        .where(CheckoutQuote.customer_id == identity.user.id, CheckoutQuote.timing == "now",
+               Checkout.status.in_(("searching", "awaiting_assignment")))
         .order_by(Checkout.created_at.desc(), Checkout.id)
         .limit(20)
     )
     return [PendingCheckoutView(**row) for row in (await db.execute(query)).mappings()]
+
+
+@router.get("/me/scheduled-checkouts", response_model=list[ScheduledCheckoutView])
+async def customer_scheduled_checkouts(db: Database, identity: CurrentUser, before: UUID | None = None,
+                                       limit: PageLimit = 20):
+    await require_customer(db, identity.user.id)
+    return await appointments.customer_appointments(db, identity.user.id, before, limit)
+
+
+@router.get("/evaluator/scheduled-checkout-offers", response_model=list[ScheduledCheckoutOfferView])
+async def evaluator_scheduled_checkouts(db: Database, identity: CurrentUser, assigned: bool = False,
+                                        after: UUID | None = None, limit: PageLimit = 20):
+    return await appointments.evaluator_appointments(db, identity.user.id, assigned, after, limit)
 
 
 @router.get("/me/active-flow")

@@ -187,11 +187,24 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
     assert publish(client, actors, slot, "home", base_minor=250_000)["version"] == 2
     checkout = expect(confirm(client, quote["id"], customer), 201)
     assert checkout["status"] == "searching" and checkout["payment"]["amount_minor"] == 229_000
+    assert datetime.fromisoformat(checkout["assignment_deadline"]) == datetime.fromisoformat(quote["starts_at"])
     assert expect(confirm(client, quote["id"], customer)) == checkout
     assert confirm(client, quote["id"], actors["outsider"]).status_code == 404
+    appointments_path = "/me/scheduled-checkouts"
+    [pending] = expect(call(client, appointments_path, auth=customer, method="GET"))
+    assert pending["status"] == "pending" and pending["id"] == quote["id"] and pending["booking_id"] is None
+    assert pending["amount_minor"] == quote["price"]["total_minor"]
+    assert expect(call(client, appointments_path, auth=actors["outsider"], method="GET")) == []
+    assert expect(call(client, "/me/active-flow", auth=customer, method="GET")) is None
+    assert expect(call(client, "/me/pending-checkouts", auth=customer, method="GET")) == []
+    duplicate = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    assert confirm(client, duplicate["id"], customer).status_code == 409
     offers = inbox(client, reviewers)
-    assert len(offers) == 2
-    first, second = offers
+    assert len(offers) > 2
+    first, second = tuple(offers)[:2]
+    [available] = expect(call(client, "/evaluator/scheduled-checkout-offers", auth=reviewers[first], method="GET"))
+    assert available["id"] == offers[first]["id"] and available["booking_id"] is None
+    assert "location" not in available
     assert "destination" not in offers[first] and "location" not in offers[first]
     assert offers[first]["distance_meters"] == 3500 and offers[first]["provider_net_minor"] == 187_000
     path = lambda handle: f"/checkout-offers/{offers[handle]['id']}"
@@ -201,18 +214,25 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
         return call(client, path(handle) + "/accept", auth=reviewers[handle])
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        responses = dict(zip(offers, pool.map(accept, offers)))
+        responses = dict(zip((first, second), pool.map(accept, (first, second))))
     assert sorted(response.status_code for response in responses.values()) == [200, 409], [
         response.json() for response in responses.values()
     ]
     winner = next(name for name, response in responses.items() if response.status_code == 200)
     booking = expect(responses[winner])
+    [assigned] = expect(call(client, appointments_path, auth=customer, method="GET"))
+    assert assigned["booking_id"] == booking["booking_id"] and assigned["status"] == "assigned"
+    [owned] = expect(call(client, "/evaluator/scheduled-checkout-offers?assigned=true", auth=reviewers[winner], method="GET"))
+    assert owned["booking_id"] == booking["booking_id"] and owned["status"] == "accepted"
     assert expect(accept(winner)) == booking
     assert expect(call(client, f"/bookings/{booking['booking_id']}", auth=reviewers[winner],
                        method="GET"))["quote"]["total_minor"] == 229_000
 
     expect(call(client, path(winner) + "/withdraw", auth=reviewers[winner]))
-    assert not call(client, f"/bookings/{booking['booking_id']}", auth=reviewers[winner], method="GET").is_success
+    assert expect(call(client, f"/bookings/{booking['booking_id']}", auth=reviewers[winner],
+                       method="GET"))["status"] == "cancelled"
+    assert expect(call(client, "/evaluator/scheduled-checkout-offers?assigned=true",
+                       auth=reviewers[winner], method="GET")) == []
     updated = inbox(client, reviewers)
     assert winner not in updated and updated
     replacement = next(iter(updated))
@@ -224,7 +244,34 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
 
     ended = expect(call(client, f"/checkouts/{quote['id']}/cancel", auth=customer))
     assert ended["payment"]["status"] == "released"
+    [cancelled] = expect(call(client, appointments_path, auth=customer, method="GET"))
+    assert cancelled["status"] == "cancelled"
     assert expect(call(client, f"/checkouts/{quote['id']}/cancel", auth=customer)) == ended
+
+
+def test_scheduled_center_waits_for_provider_and_releases_if_unassigned(dispatch_market, monkeypatch):
+    from app.modules.checkout.services import fulfillment
+
+    client, run, actors, slot, reviewers = dispatch_market
+    customer = actors["customer"]
+    publish(client, actors, slot, "center")
+    data = {**slot, "modality": "center", "channel": "direct", "timing": "scheduled", "location": LOCATION}
+    available = expect(call(client, "/checkout-search", data, auth=customer))
+    choice = next(option for option in available["options"] if option["provider_name"] in reviewers)
+    quote = expect(call(client, "/checkout-quotes", choice["quote_input"], auth=customer), 201)
+    pending = expect(confirm(client, quote["id"], customer), 201)
+    assert pending["booking_id"] is None and pending["payment"]["status"] == "authorized"
+    provider = reviewers[choice["provider_name"]]
+    [offer] = expect(call(client, "/evaluator/scheduled-checkout-offers", auth=provider, method="GET"))
+    assert not offer["can_withdraw"]
+    assert expect(call(client, f"/evaluator/scheduled-checkout-offers?after={offer['id']}",
+                       auth=provider, method="GET")) == []
+
+    monkeypatch.setattr(fulfillment, "now", lambda: datetime.fromisoformat(quote["starts_at"]) + timedelta(seconds=1))
+    assert run(run_round)
+    [ended] = expect(call(client, "/me/scheduled-checkouts", auth=customer, method="GET"))
+    assert ended["status"] == "unfulfilled"
+    assert expect(call(client, f"/checkouts/{quote['id']}", auth=customer, method="GET"))["payment"]["status"] == "released"
 
 
 def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):

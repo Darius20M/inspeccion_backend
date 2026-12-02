@@ -79,8 +79,10 @@ async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID) -
     if checkout is not None:
         payment = await require_authorization(db, checkout.id)
         payment.provider_id = provider_id
-        checkout.status = "assigned"
-        checkout.next_action_at = None
+        quote = await db.get(CheckoutQuote, checkout.id)
+        requires_confirmation = quote.details.get("center_customer_confirmation", False)
+        checkout.status = "awaiting_customer" if requires_confirmation else "assigned"
+        checkout.next_action_at = checkout.deadline if requires_confirmation else None
 
 
 async def capture_request(db: AsyncSession, request_id: UUID) -> None:

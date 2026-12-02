@@ -129,11 +129,11 @@ async def load_candidates(
         signals = profiles.get(provider.id, {})
         if not rules.required_capabilities.issubset(signals.get("capabilities", [])):
             continue
-        if not automatic and not within_band(rate.base_minor, rules):
+        if (not automatic or slot.modality == "center") and not within_band(rate.base_minor, rules):
             continue
         basis = await candidate(
             db, slot, row, slot.starts_at, center_id, near=near,
-            duration_minutes=rules.duration_minutes if automatic else None,
+            duration_minutes=rules.duration_minutes if automatic and slot.modality == "home" else None,
             require_availability=not (automatic and slot.modality == "home"),
         )
         if basis is None:
@@ -242,7 +242,7 @@ def price_match(rules: Rules, data: SearchInput, match: Match, *, automatic: boo
     if data.modality == "home":
         meters = rules.automatic_billable_meters if automatic else match.distance_meters
     return price_for_checkout(rules, match.basis.currency,
-                              rules.base_minor if automatic else match.basis.base_minor, meters, extras)
+                              rules.base_minor if automatic and data.modality == "home" else match.basis.base_minor, meters, extras)
 
 
 def match_view(match: Match, price: PriceView) -> dict:
@@ -282,6 +282,8 @@ async def preview(
     )
     if not matches:
         raise HTTPException(409, detail={"code": "NO_ELIGIBLE_PROVIDER"})
+    if data.modality == "center":
+        matches = matches[:1]
     await require_customer(db, customer_id)
     current, _ = await find_policy(db, data)
     if current.id != policy.id:
@@ -296,6 +298,8 @@ async def preview(
         match.basis = replace(match.basis, base_minor=original.base_minor, rate_version=original.rate_version)
     price = price_match(rules, data, matches[0], automatic=automatic, extras=data.extras)
     details = data.model_dump(mode="json")
+    if data.modality == "center" and proposal is None:
+        details["center_customer_confirmation"] = True
     details["extras"] = sorted(data.extras)
     if automatic and data.modality == "home":
         areas = dict.fromkeys((round(m.basis.origin[0], 2), round(m.basis.origin[1], 2)) for m in matches)

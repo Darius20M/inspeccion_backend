@@ -113,7 +113,7 @@ async def future_probes(
 
     probes = []
     for provider, market, _, rate, _ in providers:
-        duration = timedelta(minutes=rules.duration_minutes if automatic else rate.duration_minutes)
+        duration = timedelta(minutes=rules.duration_minutes if automatic and slot.modality == "home" else rate.duration_minutes)
         for starts_at in times:
             ends_at = starts_at + duration
             if not any(

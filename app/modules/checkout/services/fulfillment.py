@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, text
+from sqlalchemy import Integer, cast, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
@@ -115,6 +115,17 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
     timestamp = now()
     if checkout.status != "searching":
         return
+    if quote.timing == "scheduled" and timestamp < quote.starts_at:
+        # Honor the appointment window even for searches created with earlier round deadlines.
+        checkout.deadline = quote.starts_at
+        candidates = await offer_rows(db, checkout.id, CheckoutOffer.status.in_(("queued", "offered", "expired")))
+        if candidates:
+            for offer in candidates:
+                offer.status = "offered"
+                offer.notified_at = offer.notified_at or timestamp
+                offer.expires_at = checkout.deadline
+            checkout.next_action_at = checkout.deadline
+            return
     active = await offer_rows(db, checkout.id, CheckoutOffer.status == "offered")
     for offer in active:
         if offer.expires_at <= timestamp or checkout.deadline <= timestamp:
@@ -201,6 +212,7 @@ async def materialize(
             quote_id=quote.id if provider.company_id else None, company_id=provider.company_id,
             provider_name=provider.display_name if provider.company_id else None, created_at=now(),
             status="awaiting_assignment" if provider.company_id else "collecting",
+            scheduled_publication=checkout_quote.timing == "scheduled",
         )
         db.add(request)
         await db.flush()
@@ -241,11 +253,36 @@ async def active_customer_flow(db: AsyncSession, customer_id: UUID) -> dict | No
         Inspection, Inspection.booking_id == Booking.id,
     ).where(
         CheckoutQuote.customer_id == customer_id,
+        or_(CheckoutQuote.timing == "now", (Checkout.status == "assigned") & (CheckoutQuote.starts_at <= now())),
         Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer")) |
         ((Checkout.status == "assigned") & (InspectionRequest.status == "confirmed") &
          ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
     ).order_by(Checkout.created_at.desc(), Checkout.id).limit(1))).mappings().first()
     return {**row, "booking_id": row["booking_id"] if row["status"] == "assigned" else None} if row else None
+
+
+def checkout_overlap(quote: CheckoutQuote):
+    duration = timedelta(minutes=quote.details["duration_minutes"])
+    other_duration = cast(CheckoutQuote.details["duration_minutes"].as_string(), Integer) * literal(timedelta(minutes=1))
+    return (CheckoutQuote.starts_at < quote.starts_at + duration) & (
+        CheckoutQuote.starts_at + other_duration > quote.starts_at
+    )
+
+
+async def customer_has_conflicting_checkout(db: AsyncSession, quote: CheckoutQuote) -> bool:
+    conflict = checkout_overlap(quote)
+    if quote.timing == "now":
+        conflict = or_(conflict, CheckoutQuote.timing == "now",
+                       (Checkout.status == "assigned") & (CheckoutQuote.starts_at <= now()))
+    return bool(await db.scalar(select(Checkout.id).join(
+        CheckoutQuote, CheckoutQuote.id == Checkout.id,
+    ).outerjoin(Booking, Booking.request_id == Checkout.request_id).outerjoin(
+        Inspection, Inspection.booking_id == Booking.id,
+    ).where(
+        CheckoutQuote.customer_id == quote.customer_id, Checkout.id != quote.id, conflict,
+        Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer")) |
+        ((Checkout.status == "assigned") & ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
+    ).limit(1)))
 
 
 async def confirm(
@@ -258,25 +295,22 @@ async def confirm(
         return await checkout_view(db, existing, quote), False
     if quote.timing == "scheduled" and "proposal_id" not in quote.details:
         validate_scheduled_start(quote.starts_at, now())
-    active_checkout = await db.scalar(select(Checkout.id).join(
-        CheckoutQuote, CheckoutQuote.id == Checkout.id,
-    ).outerjoin(InspectionRequest, InspectionRequest.id == Checkout.request_id).outerjoin(
-        Booking, Booking.request_id == InspectionRequest.id,
-    ).outerjoin(Inspection, Inspection.booking_id == Booking.id).where(
-        CheckoutQuote.customer_id == customer_id,
-        Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer")) |
-        ((Checkout.status == "assigned") & ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
-    ).limit(1))
+    if await customer_has_conflicting_checkout(db, quote):
+        raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
+    overlaps = (Quote.starts_at < quote.starts_at + timedelta(minutes=quote.details["duration_minutes"])) & (
+        Quote.ends_at > quote.starts_at
+    )
+    conflict = overlaps if quote.timing == "scheduled" else or_(
+        overlaps, InspectionRequest.scheduled_publication.is_(False), Quote.starts_at <= now(),
+    )
     active_booking = await db.scalar(select(Booking.id).join(
         InspectionRequest, InspectionRequest.id == Booking.request_id,
     ).join(Quote, Quote.id == InspectionRequest.quote_id).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).where(Quote.customer_id == customer_id, InspectionRequest.status == "confirmed",
-            or_(InspectionRequest.scheduled_publication.is_(False), Quote.starts_at <= now(),
-                (Quote.starts_at < quote.starts_at + timedelta(minutes=quote.details["duration_minutes"]))
-                & (Quote.ends_at > quote.starts_at)),
+            conflict,
             (Inspection.id.is_(None)) | (Inspection.status != "submitted")).limit(1))
-    if active_checkout or active_booking:
+    if active_booking:
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
     timestamp = now()
     if quote.expires_at <= timestamp:
@@ -284,8 +318,14 @@ async def confirm(
     if meeting_address and quote.details["modality"] == "home":
         quote.details = {**quote.details, "meeting_address": meeting_address}
     automatic = quote.channel == "automatic"
+    direct_offer = None
+    if not automatic:
+        [direct_offer] = await offer_rows(db, checkout_id)
+        if (quote.timing == "scheduled" and "proposal_id" not in quote.details) or quote.details.get("center_customer_confirmation"):
+            provider = await db.get(Provider, direct_offer.provider_id)
+            automatic = provider.evaluator_id is not None
     deadline = quote.starts_at
-    if automatic:
+    if automatic and quote.timing == "now":
         deadline = min(deadline, timestamp + timedelta(minutes=quote.details["rules"]["search_minutes"]))
     checkout = Checkout(id=checkout_id, status="searching" if automatic else "awaiting_assignment",
                         deadline=deadline, created_at=timestamp)
@@ -295,8 +335,7 @@ async def confirm(
     if automatic:
         await advance(db, checkout, quote)
     else:
-        [offer] = await offer_rows(db, checkout_id)
-        await materialize(db, checkout, offer, customer_id, None)
+        await materialize(db, checkout, direct_offer, customer_id, None)
     audit(db, "checkout_authorized", customer_id, checkout_id)
     await db.flush()
     return await checkout_view(db, checkout, quote), True
@@ -319,7 +358,10 @@ def offer_records(actor_id: UUID):
     ).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).join(
         Quote, Quote.id == CheckoutOffer.booking_quote_id,
     ).join(Provider, Provider.id == CheckoutOffer.provider_id).where(
-        provider_access(actor_id), CheckoutQuote.channel == "automatic",
+        provider_access(actor_id), or_(CheckoutQuote.channel == "automatic",
+                                      Provider.evaluator_id.is_not(None) & CheckoutQuote.details["proposal_id"].as_string().is_(None)
+                                      & or_(CheckoutQuote.timing == "scheduled",
+                                            CheckoutQuote.details["center_customer_confirmation"].as_boolean().is_(True))),
     )
 
 
@@ -379,11 +421,7 @@ async def respond(
                                          else "INDEPENDENT_TECHNICIAN_FIXED"})
 
     await db.get(User, quote.customer_id, with_for_update=True)
-    active_other = await db.scalar(select(Checkout.id).join(
-        CheckoutQuote, CheckoutQuote.id == Checkout.id,
-    ).where(CheckoutQuote.customer_id == quote.customer_id, Checkout.id != checkout.id,
-            Checkout.status.in_(("searching", "awaiting_assignment", "awaiting_customer", "assigned"))).limit(1))
-    if active_other:
+    if await customer_has_conflicting_checkout(db, quote):
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
     await payments.require_authorization(db, checkout.id)
     await materialize(db, checkout, offer, actor_id, evaluator_id)
@@ -399,7 +437,7 @@ async def respond(
         checkout.next_action_at = None
         offer.details = {**offer.details, "route": route}
         return {"status": "awaiting_customer", "booking_id": booking_id}
-    return {"status": "assigned", "booking_id": booking_id}
+    return {"status": checkout.status, "booking_id": booking_id}
 
 
 async def locked_checkout(db: AsyncSession, checkout_id: UUID) -> tuple[Checkout, InspectionRequest | None]:
@@ -444,7 +482,10 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     await db.refresh(offer)
     if offer.status == "withdrawn":
         return {"status": "withdrawn"}
-    if offer.status != "accepted" or checkout.status != "assigned" or request is None:
+    if (offer.status != "accepted" or request is None or
+        (checkout.status != "assigned" and not (
+            checkout.status == "awaiting_customer" and quote.details.get("center_customer_confirmation")
+        ))):
         raise unavailable()
     booking = await db.scalar(select(Booking).where(Booking.request_id == request.id))
     block = await db.get(CalendarBlock, booking.calendar_block_id)
@@ -454,7 +495,8 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     checkout.request_id = None
     checkout.status = "searching"
     # A fresh search window is allowed only within the original appointment and price.
-    checkout.deadline = min(quote.starts_at, now() + timedelta(minutes=quote.details["rules"]["search_minutes"]))
+    checkout.deadline = (quote.starts_at if quote.timing == "scheduled"
+                         else min(quote.starts_at, now() + timedelta(minutes=quote.details["rules"]["search_minutes"])))
     payment = await payments.require_authorization(db, checkout.id)
     payment.provider_id = None
     await db.flush()
@@ -468,13 +510,25 @@ async def run_round(db: AsyncSession) -> bool:
     ).order_by(Checkout.next_action_at, Checkout.id).limit(1).with_for_update(skip_locked=True))
     if checkout is None:
         return False
-    if checkout.status == "awaiting_assignment":
+    quote = await db.get(CheckoutQuote, checkout.id)
+    if checkout.status == "awaiting_customer" and quote.details.get("center_customer_confirmation"):
+        # The other writers lock the request first. Skip it if a confirmation or cancellation is in progress.
+        request = await db.get(InspectionRequest, checkout.request_id, with_for_update={"skip_locked": True})
+        if request is None:
+            return False
+        booking = await db.scalar(select(Booking).where(Booking.request_id == request.id))
+        block = await db.get(CalendarBlock, booking.calendar_block_id)
+        cancel_inspection(db, request, quote.starts_at, None, "system", "Venció el plazo de confirmación.",
+                          block, force=True)
+        await payments.cancel_checkout(db, checkout, "system", waive_fee=True)
+        checkout.status = "unfulfilled"
+    elif checkout.status == "awaiting_assignment":
         payment = await payments.require_authorization(db, checkout.id)
         payments.release(db, payment)
         checkout.status = "unfulfilled"
         checkout.next_action_at = None
     else:
-        await advance(db, checkout, await db.get(CheckoutQuote, checkout.id))
+        await advance(db, checkout, quote)
     return True
 
 

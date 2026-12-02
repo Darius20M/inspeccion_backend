@@ -32,8 +32,9 @@ class InspectionRequest(Base):
             name="ck_inspection_request_channel",
         ),
         CheckConstraint(
-            "(status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL "
-            "AND cancelled_by_kind IS NOT NULL AND cancelled_by_kind IN ('customer', 'company', 'evaluator')) OR "
+            "(status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_by_kind IS NOT NULL AND "
+            "((cancelled_by IS NOT NULL AND cancelled_by_kind IN ('customer', 'company', 'evaluator')) OR "
+            "(cancelled_by IS NULL AND cancelled_by_kind = 'system'))) OR "
             "(status <> 'cancelled' AND cancelled_at IS NULL AND cancelled_by IS NULL "
             "AND cancelled_by_kind IS NULL AND cancellation_reason IS NULL)",
             name="ck_inspection_request_cancellation",

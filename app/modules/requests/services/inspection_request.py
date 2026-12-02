@@ -154,7 +154,7 @@ async def cancel_request(
 
 
 def cancel_inspection(
-    db: AsyncSession, request: InspectionRequest, starts_at: datetime, actor_id: UUID,
+    db: AsyncSession, request: InspectionRequest, starts_at: datetime, actor_id: UUID | None,
     kind: ActorKind, reason: str | None, block: CalendarBlock | None = None, *, force: bool = False,
 ) -> None:
     if request.status == "cancelled":
