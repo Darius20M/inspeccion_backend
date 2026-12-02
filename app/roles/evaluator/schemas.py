@@ -75,6 +75,7 @@ class Snapshot(BaseModel):
     server_time: datetime
     search_id: UUID | None = None
     active: bool = False
+    accept_any_request: bool = False
     position: Position | None = None
     requests: list[SearchRequest] = Field(default_factory=list)
     assignment: Assignment | None = None

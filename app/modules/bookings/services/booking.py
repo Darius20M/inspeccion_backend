@@ -12,6 +12,7 @@ from app.modules.availability.models.availability import Availability
 from app.modules.availability.services.availability import (
     fits_weekly_hours,
     free_evaluator_schedules,
+    free_independent_evaluator,
 )
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.schemas.booking import BookingView
@@ -77,6 +78,11 @@ async def eligible_evaluators(
     quote = record.quote
     if capabilities is None and record.request.id is not None:
         capabilities = await payments.request_technician_requirements(db, record.request.id)
+    if quote.center_id is None and provider.evaluator_id is not None and provider.accept_any_request:
+        if evaluator_id is not None and provider.evaluator_id != evaluator_id:
+            return []
+        rows = await db.execute(free_independent_evaluator(provider, quote.starts_at, quote.ends_at, capabilities=capabilities))
+        return [EvaluatorView(id=user_id, full_name=name) for user_id, name in rows]
     query = free_evaluator_schedules(provider, quote.starts_at, quote.ends_at, capabilities=capabilities).add_columns(
         Availability.evaluator_id, User.full_name,
     )
@@ -99,6 +105,8 @@ async def validate_location(
 ) -> None:
     quote = record.quote
     if quote.center_id is None:
+        if provider.evaluator_id is not None and provider.accept_any_request:
+            return
         coverage = await db.get(HomeCoverage, provider.id)
         if not coverage or quote.distance_meters > coverage.max_drive_meters:
             raise HTTPException(409, detail={"code": "HOME_COVERAGE_UNAVAILABLE"})
@@ -168,7 +176,7 @@ async def confirm_booking(
     if active_booking:
         raise HTTPException(409, detail={"code": "EVALUATOR_HAS_ACTIVE_BOOKING"})
     available = await eligible_evaluators(db, record, provider, market, evaluator_id)
-    if not available and not allow_outside_schedule:
+    if not available and (not allow_outside_schedule or provider.accept_any_request):
         raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
     evaluator = await db.get(User, evaluator_id)
     if not evaluator or not evaluator.active or evaluator.email_verified_at is None:

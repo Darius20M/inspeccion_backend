@@ -179,7 +179,7 @@ async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, req
 
 
 async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, exact: bool = False) -> SearchRequest:
-    offer, _, quote, booking_quote, _, service_name, vehicle_class, timezone = record
+    offer, _, quote, booking_quote, provider, service_name, vehicle_class, timezone = record
     point = booking_quote.center_snapshot if booking_quote.center_id else quote.details["location"]
     if booking_quote.center_id:
         # Older center snapshots may omit coordinates; those offers are not map-search candidates.
@@ -189,16 +189,17 @@ async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, e
     if not exact:
         position = Position(latitude=round(position.latitude, 2), longitude=round(position.longitude, 2))
     customer = await db.get(User, quote.customer_id)
+    warnings = list(offer.details.get("criteria_warnings", []))
+    if provider.accept_any_request:
+        warnings = [warning for warning in warnings if warning == "price_outside_range"]
+    elif not in_search_radius(presence, point["latitude"], point["longitude"]):
+        warnings.append("outside_evaluator_radius")
     return SearchRequest(id=offer.id, source="checkout", customer_name=short_name(customer.full_name),
                          vehicle=quote.details.get("vehicle_description") or "Evaluación de vehículo",
                          position=position, approximate=not exact,
                          location_label="Zona aproximada del cliente" if not exact else "Punto de encuentro del cliente",
                          distance_meters=round(great_circle_meters((presence.latitude, presence.longitude), (position.latitude, position.longitude))),
-                         criteria_warnings=list(offer.details.get("criteria_warnings", [])) + (
-                             ["outside_evaluator_radius"] if not in_search_radius(
-                                 presence, point["latitude"], point["longitude"],
-                             ) else []
-                         ),
+                         criteria_warnings=warnings,
                          amount_minor=quote.price["provider_net_minor"], currency=quote.price["currency"],
                          notified_at=offer.notified_at, expires_at=offer.expires_at,
                          selection=RequestSelection(
@@ -221,12 +222,13 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
     result.assignment = await current_assignment(db, presence)
     if not result.active:
         return result
-    provider_id = await published_search_provider(db, user_id)
-    if provider_id is None:
+    provider = await db.scalar(published_providers().where(Provider.evaluator_id == user_id))
+    if provider is None:
         result.active = False
         return result
+    result.accept_any_request = provider.accept_any_request
     records = (await db.execute(search_offer_records(user_id).where(
-        Provider.id == provider_id, Checkout.status == "searching", CheckoutOffer.status == "offered",
+        Provider.id == provider.id, Checkout.status == "searching", CheckoutOffer.status == "offered",
         CheckoutOffer.expires_at > now(), CheckoutOffer.notified_at.is_not(None),
         # The roaming evaluator inbox is for immediate home visits, not company-managed appointments.
     ).order_by(CheckoutOffer.notified_at.desc(), CheckoutOffer.id).limit(50))).all()
@@ -242,7 +244,7 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
 async def ticket(db: AsyncSession, user_id: UUID, session_id: UUID) -> dict:
     await authorize_session(db, user_id, session_id)
     await db.execute(delete(SocketTicket).where(SocketTicket.expires_at < now()))
-    await db.execute(delete(SocketTicket).where(SocketTicket.session_id == session_id))
+    await db.execute(delete(SocketTicket).where(SocketTicket.session_id == session_id, SocketTicket.scope == "evaluator"))
     token = token_urlsafe(32)
     db.add(SocketTicket(token_hash=digest(token), user_id=user_id, session_id=session_id,
                         expires_at=now() + timedelta(seconds=30)))
@@ -253,7 +255,7 @@ async def consume_ticket(db: AsyncSession, token: str) -> tuple[UUID, UUID]:
     if not 30 <= len(token) <= 100:
         raise HTTPException(401, detail={"code": "INVALID_SOCKET_TICKET"})
     record = await db.get(SocketTicket, digest(token), with_for_update=True)
-    if not record or record.expires_at <= now():
+    if not record or record.scope != "evaluator" or record.expires_at <= now():
         raise HTTPException(401, detail={"code": "INVALID_SOCKET_TICKET"})
     await authorize_session(db, record.user_id, record.session_id)
     identity = record.user_id, record.session_id

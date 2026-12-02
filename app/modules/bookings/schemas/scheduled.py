@@ -22,6 +22,10 @@ class ScheduledCreate(ScheduledSlot):
     vehicle_description: Title
 
 
+class ScheduledDecision(Input):
+    proposal_id: UUID
+
+
 class ScheduledView(BaseModel):
     id: UUID
     vehicle_description: str
@@ -30,7 +34,12 @@ class ScheduledView(BaseModel):
     timezone: str
     starts_at: datetime
     editable_until: datetime
-    status: Literal["published", "accepted", "cancelled", "expired", "completed"]
+    status: Literal["published", "awaiting_customer", "accepted", "cancelled", "expired", "completed"]
     booking_id: UUID | None = None
     evaluator_name: str | None = None
     location: Coordinates | None = None
+    customer_name: str | None = None
+    proposal_id: UUID | None = None
+    total_minor: int | None = None
+    currency: str | None = None
+    estimated_price: bool = False

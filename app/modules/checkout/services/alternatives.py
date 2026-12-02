@@ -44,7 +44,7 @@ def result(stage: SearchStage, data: GuidedSearchInput, rules: Rules, matches: l
         view = search.match_view(match, price)
         options.append(GuidedSearchOption(**view, quote_input=quote_input))
     areas = dict.fromkeys(
-        (round(match.basis.origin[0], 2), round(match.basis.origin[1], 2)) for match in matches[:MAX_OPTIONS]
+        (round(origin[0], 2), round(origin[1], 2)) for match in matches[:MAX_OPTIONS] if (origin := match.basis.origin)
     ) if data.modality == "home" else {}
     return GuidedSearchView(stage=stage, options=options, map_areas=[
         Coordinates(latitude=latitude, longitude=longitude) for latitude, longitude in areas
@@ -78,6 +78,9 @@ async def future_probes(
         return []
     schedules = {}
     for provider, *_ in providers:
+        if slot.modality == "home" and provider.evaluator_id is not None and provider.accept_any_request:
+            schedules[provider.id] = [(None, provider.evaluator_id)]
+            continue
         query = eligible_evaluator_schedules(provider, capabilities=sorted(rules.required_technician_capabilities))
         schedules[provider.id] = (await db.execute(query.add_columns(Availability.evaluator_id))).all()
     evaluator_ids = {evaluator_id for entries in schedules.values() for _, evaluator_id in entries}
@@ -117,7 +120,7 @@ async def future_probes(
         for starts_at in times:
             ends_at = starts_at + duration
             if not any(
-                fits_weekly_hours(hours, starts_at, ends_at, market.timezone)
+                (hours is None or fits_weekly_hours(hours, starts_at, ends_at, market.timezone))
                 and all(right <= starts_at or left >= ends_at for left, right in evaluator_blocks[evaluator_id])
                 for hours, evaluator_id in schedules[provider.id]
             ):

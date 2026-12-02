@@ -56,6 +56,7 @@ class QuoteBasis:
     center: QuoteCenter | None
     origin: maps.Point | None
     max_drive_meters: int | None
+    accept_any_request: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,12 +71,16 @@ class Price:
 
 
 def price_for(basis: QuoteBasis, meters: int) -> Price:
-    travel = (max(0, meters - basis.included_meters) * basis.per_km_minor + 500) // 1000
-    if basis.center_id is not None:
-        travel = 0
-    taxable = basis.base_minor + travel
-    tax = (taxable * basis.tax_bps + 5_000) // 10_000
-    return Price(basis.base_minor, travel, tax, taxable + tax, meters)
+    return price_with_travel(basis.base_minor, basis.included_meters, basis.per_km_minor, basis.tax_bps,
+                             meters, include_travel=basis.center_id is None)
+
+
+def price_with_travel(base_minor: int, included_meters: int, per_km_minor: int, tax_bps: int, meters: int,
+                      *, include_travel: bool = True) -> Price:
+    travel = (max(0, meters - included_meters) * per_km_minor + 500) // 1000 if include_travel else 0
+    taxable = base_minor + travel
+    tax = (taxable * tax_bps + 5_000) // 10_000
+    return Price(base_minor, travel, tax, taxable + tax, meters)
 
 
 def great_circle_meters(a: maps.Point, b: maps.Point) -> float:
@@ -142,16 +147,19 @@ async def candidate(
     origin = None
     max_drive_meters = None
     center_snapshot = None
+    accept_any_request = slot.modality == "home" and provider.evaluator_id is not None and provider.accept_any_request
     if slot.modality == "home":
         coverage = await db.get(HomeCoverage, provider.id)
-        if coverage is None:
+        if coverage is None and not accept_any_request:
             return None
-        destination = (slot.destination.latitude, slot.destination.longitude)
-        origin = (coverage.latitude, coverage.longitude)
-        max_drive_meters = coverage.max_drive_meters
-        # A small tolerance avoids excluding the edge before the road-distance check.
-        if great_circle_meters(origin, destination) > max_drive_meters + 50:
-            return None
+        if coverage is not None:
+            origin = (coverage.latitude, coverage.longitude)
+            if not accept_any_request:
+                max_drive_meters = coverage.max_drive_meters
+                destination = (slot.destination.latitude, slot.destination.longitude)
+                # Allow a small tolerance before checking the road distance.
+                if great_circle_meters(origin, destination) > max_drive_meters + 50:
+                    return None
     if require_availability and not await evaluator_is_available(db, provider, starts_at, ends_at, market.timezone):
         return None
     if slot.modality == "center":
@@ -164,7 +172,7 @@ async def candidate(
     return QuoteBasis(
         provider.id, rate.id, revision.version, market.id, policy.version, market.currency, revision.base_minor,
         policy.included_meters, policy.per_km_minor, policy.tax_bps, starts_at, ends_at,
-        center_id, center_snapshot, origin, max_drive_meters,
+        center_id, center_snapshot, origin, max_drive_meters, accept_any_request,
     )
 
 
@@ -181,8 +189,13 @@ async def distance_for(basis: QuoteBasis, slot: ServiceSlot) -> int:
     if basis.origin is None:
         return 0
     destination = (slot.destination.latitude, slot.destination.longitude)
-    meters = await maps.driving_distance(basis.origin, destination)
-    if meters > basis.max_drive_meters:
+    try:
+        meters = await maps.driving_distance(basis.origin, destination)
+    except HTTPException as error:
+        if basis.accept_any_request and error.detail == {"code": "DRIVING_ROUTE_NOT_FOUND"}:
+            return 0
+        raise
+    if basis.max_drive_meters is not None and meters > basis.max_drive_meters:
         raise HTTPException(422, detail={"code": "OUTSIDE_DRIVING_COVERAGE"})
     return meters
 
@@ -223,11 +236,11 @@ async def create_quote(db: AsyncSession, customer_id: UUID, data: QuoteInput) ->
 
 async def store_quote(
     db: AsyncSession, customer_id: UUID, data: ServiceSlot, basis: QuoteBasis, meters: int,
-    *, deadline: datetime | None = None, price: Price | None = None,
+    *, deadline: datetime | None = None, price: Price | None = None, valid_until: datetime | None = None,
 ) -> Quote:
     price = price or price_for(basis, meters)
     timestamp = now()
-    expires_at = min(basis.starts_at, timestamp + timedelta(minutes=get_settings().quote_ttl_minutes))
+    expires_at = min(basis.starts_at, valid_until or timestamp + timedelta(minutes=get_settings().quote_ttl_minutes))
     if deadline is not None:
         expires_at = min(expires_at, deadline)
     if expires_at <= timestamp:

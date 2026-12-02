@@ -101,8 +101,23 @@ def free_evaluator_schedules(
     return eligible_evaluator_schedules(provider, capabilities=capabilities).where(~busy)
 
 
+def free_independent_evaluator(
+    provider: Provider, starts_at: datetime, ends_at: datetime, *, capabilities: list[str] | None = None,
+):
+    busy = exists(select(CalendarBlock.id).where(
+        CalendarBlock.evaluator_id == provider.evaluator_id, *overlapping_blocks(starts_at, ends_at),
+    ))
+    query = select(User.id, User.full_name).join(EvaluatorProfile, EvaluatorProfile.user_id == User.id).where(
+        User.id == provider.evaluator_id, User.active.is_(True), User.email_verified_at.is_not(None),
+        EvaluatorProfile.status == "approved", ~busy,
+    )
+    return query.where(EvaluatorProfile.capabilities.contains(capabilities)) if capabilities else query
+
+
 async def evaluator_is_available(
     db: AsyncSession, provider: Provider, starts_at: datetime, ends_at: datetime, timezone: str,
 ) -> bool:
+    if provider.evaluator_id is not None and provider.accept_any_request:
+        return await db.scalar(free_independent_evaluator(provider, starts_at, ends_at)) is not None
     query = free_evaluator_schedules(provider, starts_at, ends_at)
     return any(fits_weekly_hours(hours, starts_at, ends_at, timezone) for hours in (await db.scalars(query)).all())

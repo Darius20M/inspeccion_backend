@@ -4,14 +4,14 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import now
 from app.modules.bookings.schedule_rules import validate_scheduled_start
 from app.modules.availability.services.availability import (
-    eligible_evaluator_schedules, fits_weekly_hours, free_evaluator_schedules,
+    eligible_evaluator_schedules, fits_weekly_hours, free_evaluator_schedules, free_independent_evaluator,
 )
 from app.modules.centers.models.center import Center, CenterService
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
@@ -88,7 +88,9 @@ async def candidate_rows(
     if slot.modality == "home":
         lat = HomeCoverage.latitude - near[0]
         lng = HomeCoverage.longitude - near[1]
-        query = query.join(HomeCoverage, HomeCoverage.provider_id == Provider.id).order_by(lat * lat + lng * lng)
+        query = query.outerjoin(HomeCoverage, HomeCoverage.provider_id == Provider.id).where(
+            or_(HomeCoverage.provider_id.is_not(None), Provider.accept_any_request.is_(True)),
+        ).order_by(lat * lat + lng * lng)
     else:
         lat = Center.latitude - near[0]
         lng = Center.longitude - near[1]
@@ -139,10 +141,21 @@ async def load_candidates(
         if basis is None:
             continue
         origin = basis.origin if basis.center is None else (basis.center.latitude, basis.center.longitude)
-        meters = round(great_circle_meters(origin, near))
-        if meters > rules.radii_km[-1] * 1000 and provider_id is None and not automatic:
+        meters = round(great_circle_meters(origin, near)) if origin else 0
+        if meters > rules.radii_km[-1] * 1000 and provider_id is None and not automatic and not basis.accept_any_request:
             continue
         capabilities = sorted(rules.required_technician_capabilities)
+        if basis.accept_any_request:
+            if await db.scalar(free_independent_evaluator(
+                provider, basis.starts_at, basis.ends_at, capabilities=capabilities,
+            )) is None:
+                continue
+            warnings = ["price_outside_range"] if automatic and not within_band(rate.base_minor, rules) else []
+            matches.append(Match(basis, provider.display_name, provider.company_id,
+                                 signals.get("reputation_bps"), signals.get("experience_bps"),
+                                 signals.get("fulfillment_bps"), 1, counts.get(provider.id, 0), meters,
+                                 criteria_warnings=warnings))
+            continue
         all_schedules = list(await db.scalars(eligible_evaluator_schedules(provider)))
         qualified_schedules = list(await db.scalars(
             eligible_evaluator_schedules(provider, capabilities=capabilities),
@@ -196,13 +209,17 @@ async def rank_matches(
                     if error.status_code == 422:
                         return None
                     raise
-        radius = next((index for index, km in enumerate(rules.radii_km) if match.distance_meters <= km * 1000), None)
+        radius = 0 if match.basis.accept_any_request else next(
+            (index for index, km in enumerate(rules.radii_km) if match.distance_meters <= km * 1000), None,
+        )
         if radius is None and restrict_radius:
             return None
         match.radius_index = radius if radius is not None else len(rules.radii_km)
         if radius is None and "outside_customer_radius" not in match.criteria_warnings:
             match.criteria_warnings.append("outside_customer_radius")
-        proximity = max(0, 10_000 - match.distance_meters * 10 // rules.radii_km[-1])
+        proximity = None if slot.modality == "home" and match.basis.origin is None else max(
+            0, 10_000 - match.distance_meters * 10 // rules.radii_km[-1],
+        )
         availability = 10_000 - 5_000 // match.available_count
         fairness = 10_000 // (1 + match.recent_assignments)
         signals = (proximity, match.reputation_bps, match.fulfillment_bps, availability,
@@ -298,7 +315,7 @@ async def preview(
     details = data.model_dump(mode="json")
     details["extras"] = sorted(data.extras)
     if automatic and data.modality == "home":
-        areas = dict.fromkeys((round(m.basis.origin[0], 2), round(m.basis.origin[1], 2)) for m in matches)
+        areas = dict.fromkeys((round(origin[0], 2), round(origin[1], 2)) for m in matches if (origin := m.basis.origin))
         details["map_areas"] = [{"latitude": lat, "longitude": lng} for lat, lng in areas]
     details["rules"] = policy.rules
     details["duration_minutes"] = int((matches[0].basis.ends_at - slot.starts_at).total_seconds() // 60)

@@ -22,5 +22,7 @@ class ScheduledRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     booking_id: Mapped[UUID | None] = mapped_column(ForeignKey("bookings.id"), unique=True)
+    proposed_quote_id: Mapped[UUID | None] = mapped_column(ForeignKey("quotes.id"), unique=True)
+    proposal_id: Mapped[UUID | None]
     evaluator_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
     cancelled_by: Mapped[str | None] = mapped_column(String(9))
