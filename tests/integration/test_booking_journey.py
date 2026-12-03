@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import update
@@ -126,6 +127,9 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     current += timedelta(seconds=7)
     arrived = expect(call(client, endpoint + "/location", fix(state["destination"]), method="PUT", auth=publisher))
     assert arrived["status"] == "arrived"
+    if modality == "home":
+        assert arrived["position"] is None and not arrived["can_share"]
+        assert call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher).status_code == 409
     current += timedelta(seconds=50)
     assert expect(call(client, endpoint, method="GET", auth=customer))["position"] is None
     run(journey.purge_stale_positions)
@@ -170,9 +174,19 @@ def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live
     assert booking["status"] == "awaiting_customer"
     booking_id = booking["booking_id"]
     start = f"/bookings/{booking_id}/inspection/start"
-    assert call(client, start, auth=evaluator).status_code == 404
-    expect(call(client, f"/checkouts/{request['id']}/accept-evaluator", auth=customer))
     endpoint = path_booking(booking_id)
+    tracking = endpoint + "/location-session"
+    assert call(client, start, auth=evaluator).status_code == 404
+    assert call(client, tracking, auth=evaluator).status_code in (404, 409)
+    expect(call(client, f"/checkouts/{request['id']}/accept-evaluator", auth=customer))
+    assert call(client, tracking, auth=customer).status_code == 404
+    assert call(client, tracking, fix(ORIGIN), method="PUT", auth=evaluator).status_code == 401
+    scoped = expect(call(client, tracking, auth=evaluator))["token"]
+    assert call(client, endpoint, method="GET", auth=scoped).status_code == 401
+    assert call(client, path_booking(uuid4()) + "/location-session", fix(ORIGIN), method="PUT", auth=scoped).status_code == 401
+    assert expect(call(client, tracking, fix(ORIGIN), method="PUT", auth=scoped)) == {"active": True}
+    customer_journey = expect(call(client, endpoint, method="GET", auth=customer))
+    assert customer_journey["status"] == "en_route" and customer_journey["position"] == ORIGIN
     state = expect(call(client, endpoint, method="GET", auth=evaluator))
     early = datetime.fromisoformat(state["starts_at"]) - timedelta(minutes=1)
     monkeypatch.setattr(routes, "now", lambda: early)
@@ -181,6 +195,9 @@ def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live
     assert call(client, start, auth=evaluator).status_code == 409
     arrived = expect(call(client, endpoint + "/arrival", auth=evaluator))
     assert arrived["status"] == "arrived" and arrived["can_start_inspection"]
+    assert arrived["position"] is None and not arrived["can_share"]
+    assert call(client, tracking, fix(ORIGIN), method="PUT", auth=scoped).status_code == 409
+    assert call(client, tracking, auth=evaluator).status_code == 409
     assert not expect(call(client, endpoint, method="GET", auth=customer))["can_start_inspection"]
     expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
                 {"title": "Revisión básica", "fields": [{"key": "motor", "label": "Motor", "kind": "check"}]}, auth=actors["admin"]))
@@ -189,6 +206,8 @@ def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live
     assert expect(call(client, start, auth=evaluator))["id"] == started["id"]
     in_progress = expect(call(client, endpoint, method="GET", auth=evaluator))
     assert in_progress["status"] == "in_progress" and not in_progress["can_start_inspection"]
+    assert call(client, "/auth/logout", auth=evaluator).status_code == 204
+    assert call(client, tracking, fix(ORIGIN), method="PUT", auth=scoped).status_code == 401
 
 
 def test_online_areas_are_rounded_revocable_and_expire(dispatch_market, monkeypatch):

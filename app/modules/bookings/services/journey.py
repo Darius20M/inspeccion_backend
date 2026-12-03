@@ -81,10 +81,17 @@ class Journey:
     def sharing_open(self, at: datetime) -> bool:
         quote = self.record.quote
         return (
-            self.record.request.status == "confirmed" and not self.inspection and
+            self.record.request.status == "confirmed" and self.record.block.status == "confirmed" and
+            not self.inspection and not (self.home and self.state and self.state.arrived_at) and
             self.scheduled_day_reached(at) and
             quote.starts_at - SHARING_LEAD <= at <= quote.ends_at + SHARING_LEAD
         )
+
+    def require_sharing_destination(self, at: datetime) -> Point:
+        destination = self.destination
+        if not self.sharing_open(at) or destination is None:
+            raise HTTPException(409, detail={"code": "JOURNEY_NOT_ACTIVE"})
+        return destination
 
     def center_route_open(self, at: datetime) -> bool:
         return (not self.home and self.customer and self.record.request.status == "confirmed" and
@@ -187,9 +194,7 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
     at = now()
     if not journey.may_publish:
         raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
-    destination = journey.destination
-    if not journey.sharing_open(at) or destination is None:
-        raise HTTPException(409, detail={"code": "JOURNEY_NOT_ACTIVE"})
+    destination = journey.require_sharing_destination(at)
     if fix.accuracy_meters > 100:
         raise HTTPException(422, detail={"code": "JOURNEY_FIX_INACCURATE"})
     point = (fix.latitude, fix.longitude)
@@ -207,7 +212,7 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
     if great_circle_meters(point, destination) + fix.accuracy_meters <= ARRIVAL_METERS:
         row.arrived_at = row.arrived_at or at
     if journey.home:
-        row.latitude, row.longitude = point
+        row.latitude, row.longitude = (None, None) if row.arrived_at else point
     return journey.view(at)
 
 

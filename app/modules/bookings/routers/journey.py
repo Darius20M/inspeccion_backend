@@ -1,18 +1,22 @@
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api.dependencies import Database
 from app.core.security import now
 from app.integrations.maps.client import driving_route
 from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
-from app.modules.auth.services.authorization import CurrentUser, require_app_key
+from app.modules.auth.services.authorization import CurrentUser, bearer, require_app_key
 from app.modules.bookings.models.journey import BookingJourney, BookingMessage
 from app.modules.bookings.schemas.journey import (
-    BookingCancellation, ChatMessageCreate, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView, JourneyView,
+    BookingCancellation, ChatMessageCreate, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView,
+    JourneyTrackingState, JourneyTrackingToken, JourneyView,
 )
 from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, stop_sharing
+from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
 from app.modules.bookings.services.presence import nearby_presence, publish_presence, remove_presence
 from app.modules.checkout.schemas.checkout import SearchInput
 from app.modules.eligibility.schemas.coverage import Coordinates
@@ -58,6 +62,27 @@ async def journey_location(booking_id: UUID, data: JourneyFix, db: Database, ide
     return await publish_fix(db, await read_journey(db, booking_id, actor.id, lock=True), data)
 
 
+@router.post("/bookings/{booking_id}/journey/location-session", response_model=JourneyTrackingToken)
+async def journey_location_session(booking_id: UUID, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    journey = await read_journey(db, booking_id, actor.id)
+    return issue_tracking_token(journey, actor.id, identity.session)
+
+
+@router.put("/bookings/{booking_id}/journey/location-session", response_model=JourneyTrackingState)
+async def journey_background_location(
+    booking_id: UUID, data: JourneyFix, db: Database,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+):
+    actor_id = await tracking_evaluator(db, booking_id, credentials.credentials if credentials else "")
+    await limit(db, "journey_fix", str(actor_id), 30, 60)
+    journey = await read_journey(db, booking_id, actor_id, lock=True)
+    if not journey.home or not journey.evaluator:
+        raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
+    result = await publish_fix(db, journey, data)
+    return JourneyTrackingState(active=result.can_share)
+
+
 @router.delete("/bookings/{booking_id}/journey/location", status_code=204)
 async def journey_stop(booking_id: UUID, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
@@ -84,6 +109,7 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
     row.departed_at = row.departed_at or timestamp
     row.arrived_at = row.arrived_at or timestamp
     row.received_at = timestamp
+    row.latitude = row.longitude = None
     return journey.view(timestamp)
 
 

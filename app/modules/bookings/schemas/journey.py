@@ -17,6 +17,15 @@ class JourneyRouteInput(Input):
     origin: Coordinates | None = None
 
 
+class JourneyTrackingToken(BaseModel):
+    token: str
+    expires_at: datetime
+
+
+class JourneyTrackingState(BaseModel):
+    active: bool
+
+
 class JourneyStep(BaseModel):
     key: Literal["received", "assigned", "en_route", "arrived", "in_progress", "completed"]
     title: str
