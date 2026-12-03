@@ -29,6 +29,7 @@ from app.modules.vehicles.routers.vehicle import router as vehicles
 from app.roles.customer.router import router as customer_workspace
 from app.roles.evaluator.profile import router as evaluator_profile
 from app.roles.evaluator.router import router as evaluator_workspace
+from app.roles.evaluator.wallet import router as evaluator_wallet
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(auth)
@@ -59,3 +60,4 @@ router.include_router(vehicle_catalog)
 router.include_router(customer_workspace)
 router.include_router(evaluator_workspace)
 router.include_router(evaluator_profile)
+router.include_router(evaluator_wallet)

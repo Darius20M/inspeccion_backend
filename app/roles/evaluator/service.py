@@ -217,12 +217,14 @@ async def snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> Snapsho
     await authorize_session(db, user_id, session_id)
     presence = await db.get(SearchPresence, user_id, populate_existing=True)
     result = Snapshot(server_time=now())
-    if not presence or presence.session_id != session_id:
+    if not presence:
+        return result
+    result.assignment = await current_assignment(db, presence)
+    if presence.session_id != session_id:
         return result
     result.search_id = presence.search_id
     result.position = Position(latitude=presence.latitude, longitude=presence.longitude)
     result.active = is_active(presence, session_id)
-    result.assignment = await current_assignment(db, presence)
     if not result.active:
         return result
     provider = await db.scalar(published_providers().where(Provider.evaluator_id == user_id))

@@ -11,6 +11,7 @@ from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, Checko
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment, Settlement
+from app.modules.payments.services.balance import allocated_amount, provider_available
 from app.modules.providers.models.provider import Provider
 
 
@@ -159,14 +160,21 @@ async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: U
     already_settled = exists(select(PaymentEntry.checkout_id).where(
         PaymentEntry.checkout_id == Payment.checkout_id, PaymentEntry.kind == "settlement",
     ).correlate(Payment))
-    rows = (await db.execute(
-        select(Payment, PaymentEntry.provider_minor).join(
+    remaining_credit = PaymentEntry.provider_minor - allocated_amount()
+    candidates = (await db.execute(
+        select(Payment, remaining_credit).join(
             PaymentEntry, (PaymentEntry.checkout_id == Payment.checkout_id) & (PaymentEntry.kind == "capture"),
         ).where(
             Payment.provider_id == provider_id, Payment.currency == currency, Payment.status == "captured",
-            Payment.reconciled_at.is_not(None), PaymentEntry.provider_minor > 0, ~already_settled,
+            Payment.reconciled_at.is_not(None), remaining_credit > 0, ~already_settled,
         ).order_by(Payment.checkout_id).limit(500).with_for_update(of=Payment, skip_locked=True)
     )).all()
+    available = await provider_available(db, provider_id, currency)
+    rows = []
+    for payment, amount in candidates:
+        if amount <= available:
+            rows.append((payment, amount))
+            available -= amount
     if not rows:
         raise HTTPException(409, detail={"code": "NO_SETTLEABLE_BALANCE"})
     settlement = Settlement(provider_id=provider_id, currency=currency,

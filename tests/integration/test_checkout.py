@@ -21,7 +21,7 @@ from app.modules.providers.models.provider import Provider
 from tests.integration import test_catalog_pricing as catalog_tests
 from tests.integration import test_company_bookings as company_tests
 from tests.integration import test_independent_dispatch as dispatch_tests
-from tests.integration.test_authentication import call
+from tests.integration.test_authentication import call, login
 from tests.integration.test_catalog_pricing import expect
 
 pytestmark = catalog_tests.pytestmark
@@ -72,6 +72,9 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     ]
     reviewer, token = next(iter(reviewers.items()))
     expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
+    other_session = login(client, f"{reviewer}@example.com")["access_token"]
+    other_state = expect(call(client, "/evaluator/search", auth=other_session, method="GET"))
+    assert not other_state["active"] and other_state["search_id"] is None and other_state["position"] is None
     checkout = open_home_checkout(client, slot, customer, "sim_mastercard")
     assert checkout["payment"]["status"] == "authorized" and checkout["payment"]["mode"] == "simulated"
     offers = inbox(client, reviewers)
@@ -85,6 +88,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert accepted["status"] == "awaiting_customer"
     assert expect(call(client, evaluator_offer, search_command, auth=token)) == accepted
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] == accepted
+    assert expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"] == accepted
     original = expect(call(client, f'/checkout-offers/{item["id"]}/accept', auth=token))
     assert original["booking_id"] == accepted["booking_id"]
     booking_path = f'/bookings/{accepted["booking_id"]}'
@@ -96,6 +100,11 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert call(client, consent_path, auth=actors["outsider"]).status_code == 404
     assigned = expect(call(client, consent_path, auth=customer))
     assert assigned["status"] == "assigned" and assigned["booking_id"] == accepted["booking_id"]
+    assert expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"] == {
+        **accepted, "status": "assigned",
+    }
+    blocked = call(client, "/evaluator/search/start", LOCATION, auth=other_session)
+    assert blocked.status_code == 409 and blocked.json()["code"] == "EVALUATOR_HAS_ACTIVE_BOOKING"
     assert expect(call(client, consent_path, auth=customer)) == assigned
     assert expect(call(client, booking_path + "/journey", auth=customer, method="GET"))["route"]["distance_meters"] == 3500
     active_path = "/customer/active-state"
@@ -127,6 +136,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     cancelled = expect(call(client, f"/checkouts/{checkout['id']}", auth=customer, method="GET"))
     assert cancelled["payment"]["status"] == "released"
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] is None
+    assert expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"] is None
 
 
 def test_flexible_evaluator_receives_live_offer_without_coverage_or_hours(live_home_market, monkeypatch):

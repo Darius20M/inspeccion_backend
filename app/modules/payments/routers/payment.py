@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.api.dependencies import Database
 from app.core.security import now
@@ -14,6 +14,7 @@ from app.modules.checkout.models.checkout import CheckoutQuote
 from app.modules.checkout.schemas.checkout import SimulationReconciliation
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment
+from app.modules.payments.services.balance import provider_available
 from app.modules.payments.services.payment import payment_for_admin, payment_view, refund, settle
 from app.modules.providers.services.provider import manage_provider
 
@@ -81,7 +82,5 @@ async def create_settlement(provider_id: UUID, currency: Currency, db: Database,
 @router.get("/providers/{provider_id}/simulated-balance/{currency}")
 async def provider_balance(provider_id: UUID, currency: Currency, db: Database, identity: CurrentUser):
     await manage_provider(db, provider_id, identity.user.id)
-    outstanding = await db.scalar(select(func.coalesce(func.sum(PaymentEntry.provider_minor), 0)).join(
-        Payment, Payment.checkout_id == PaymentEntry.checkout_id,
-    ).where(Payment.provider_id == provider_id, Payment.currency == currency))
+    outstanding = await provider_available(db, provider_id, currency)
     return {"provider_id": provider_id, "currency": currency, "pending_minor": outstanding, "mode": "simulated"}
