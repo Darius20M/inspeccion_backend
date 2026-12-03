@@ -27,6 +27,7 @@ from app.modules.storage.routers.evidence import router as evidence
 from app.modules.vehicles.routers.catalog import router as vehicle_catalog
 from app.modules.vehicles.routers.vehicle import router as vehicles
 from app.roles.customer.router import router as customer_workspace
+from app.roles.customer.profile import router as customer_profile
 from app.roles.evaluator.profile import router as evaluator_profile
 from app.roles.evaluator.router import router as evaluator_workspace
 from app.roles.evaluator.wallet import router as evaluator_wallet
@@ -58,6 +59,7 @@ router.include_router(payments)
 router.include_router(vehicles)
 router.include_router(vehicle_catalog)
 router.include_router(customer_workspace)
+router.include_router(customer_profile)
 router.include_router(evaluator_workspace)
 router.include_router(evaluator_profile)
 router.include_router(evaluator_wallet)

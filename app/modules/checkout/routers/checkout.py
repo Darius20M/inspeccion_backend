@@ -14,9 +14,10 @@ from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
+from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.schemas.checkout import (
     Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
-    PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
+    ActivityCheckoutDetailView, ActivityCheckoutView, PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
     ScheduledCheckoutOfferView, ScheduledCheckoutView,
 )
 from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, search
@@ -24,6 +25,8 @@ from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
 from app.modules.requests.schemas.inspection_request import CancelRequest
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.services.catalog_photos import photo_url
 
 router = APIRouter(tags=["checkout"], dependencies=[Depends(auth_ip_budget)])
 POLICY = "/admin/checkout-policies/{market_id}/{service_id}/{vehicle_id}/{modality}"
@@ -169,14 +172,17 @@ async def payment_methods(db: Database, identity: CurrentUser):
 async def pending_checkouts(db: Database, identity: CurrentUser):
     query = (
         select(Checkout.id, Checkout.status, CheckoutQuote.starts_at,
-               CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"))
+               CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"), VehicleModel.photo_key)
         .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
+        .outerjoin(VehicleModel, checkout_vehicle())
         .where(CheckoutQuote.customer_id == identity.user.id, CheckoutQuote.timing == "now",
                Checkout.status.in_(("searching", "awaiting_assignment")))
         .order_by(Checkout.created_at.desc(), Checkout.id)
         .limit(20)
     )
-    return [PendingCheckoutView(**row) for row in (await db.execute(query)).mappings()]
+    return [PendingCheckoutView(id=checkout_id, status=status, starts_at=starts_at,
+                                vehicle_description=description, vehicle_photo_url=photo_url(key))
+            for checkout_id, status, starts_at, description, key in await db.execute(query)]
 
 
 @router.get("/me/scheduled-checkouts", response_model=list[ScheduledCheckoutView])
@@ -184,6 +190,19 @@ async def customer_scheduled_checkouts(db: Database, identity: CurrentUser, befo
                                        limit: PageLimit = 20):
     await require_customer(db, identity.user.id)
     return await appointments.customer_appointments(db, identity.user.id, before, limit)
+
+
+@router.get("/me/activity-checkouts", response_model=list[ActivityCheckoutView])
+async def customer_activity_checkouts(db: Database, identity: CurrentUser, before: UUID | None = None,
+                                      limit: PageLimit = 20):
+    await require_customer(db, identity.user.id)
+    return await appointments.customer_appointments(db, identity.user.id, before, limit, timing=None)
+
+
+@router.get("/me/activity-checkouts/{checkout_id}", response_model=ActivityCheckoutDetailView)
+async def customer_activity_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
+    await require_customer(db, identity.user.id)
+    return await appointments.customer_appointment_detail(db, identity.user.id, checkout_id)
 
 
 @router.get("/evaluator/scheduled-checkout-offers", response_model=list[ScheduledCheckoutOfferView])

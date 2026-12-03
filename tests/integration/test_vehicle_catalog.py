@@ -31,7 +31,7 @@ def test_catalog_paginates_searches_and_uses_server_category_for_quotes(dispatch
     async def seed(db):
         db.add_all([
             VehicleModel(id=model_id, make="Toyota", model="Corolla", category_code="sedan",
-                         priority=2, search_text="toyota corolla toyotacorolla"),
+                         priority=2, search_text="toyota corolla toyotacorolla", photo_key=photo_key),
             VehicleModel(id=uuid4(), make="Mazda", model="CX-9", category_code="suv",
                          priority=0, search_text="mazda cx 9 mazdacx9", photo_key=photo_key),
             VehicleModel(id=uuid4(), make="Mazda", model="CX-3", category_code="suv",
@@ -68,3 +68,5 @@ def test_catalog_paginates_searches_and_uses_server_category_for_quotes(dispatch
     quote = expect(call(client, "/checkout-quotes", criteria, auth=customer), 201)
     confirmed = expect(checkout.confirm(client, quote["id"], customer), 201)
     assert confirmed["vehicle_description"] == "Toyota Corolla 2018"
+    [scheduled_card] = expect(call(client, "/me/scheduled-checkouts", auth=customer, method="GET"))
+    assert scheduled_card["vehicle_photo_url"] == photo_path

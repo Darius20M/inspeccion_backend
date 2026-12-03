@@ -12,6 +12,7 @@ from app.modules.bookings.services.booking import (
     list_eligible_evaluators,
 )
 from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
 from app.modules.companies.services.company import company_access
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -20,6 +21,7 @@ from app.modules.requests.schemas.inspection_request import (
     AssignEvaluator,
     CancelRequest,
     CreateRequest,
+    CustomerRequestView,
     EvaluatorView,
     RequestView,
 )
@@ -34,11 +36,13 @@ router = APIRouter(tags=["inspection requests"], dependencies=[Depends(auth_ip_b
 COMPANY_REQUEST = "/companies/{company_id}/inspection-requests/{request_id}"
 
 
-@router.get("/inspection-requests", response_model=list[RequestView])
-async def customer_requests(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
+@router.get("/inspection-requests", response_model=list[CustomerRequestView], response_model_exclude_unset=True)
+async def customer_requests(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30,
+                            starts_at_desc: bool = False):
     records = await request_page(db, and_(Quote.customer_id == identity.user.id,
-                                          InspectionRequest.company_id.is_not(None)), before, limit)
-    return [request_view(record) for record in records]
+                                          InspectionRequest.company_id.is_not(None)), before, limit, starts_at_desc=starts_at_desc)
+    vehicles = await activity_vehicles(db, (record.quote.id for record in records))
+    return [{**request_view(record).model_dump(), **vehicles.get(record.quote.id, {})} for record in records]
 
 
 @router.post("/inspection-requests", status_code=201, response_model=RequestView)
@@ -50,11 +54,12 @@ async def submit_request(data: CreateRequest, response: Response, db: Database, 
     return result
 
 
-@router.get("/inspection-requests/{request_id}", response_model=RequestView)
+@router.get("/inspection-requests/{request_id}", response_model=CustomerRequestView, response_model_exclude_unset=True)
 async def customer_request(request_id: UUID, db: Database, identity: CurrentUser):
     record = await read_request(db, request_id, and_(Quote.customer_id == identity.user.id,
                                                  InspectionRequest.company_id.is_not(None)))
-    return request_view(record)
+    vehicles = await activity_vehicles(db, [record.quote.id])
+    return {**request_view(record).model_dump(), **vehicles.get(record.quote.id, {})}
 
 
 @router.post("/inspection-requests/{request_id}/cancel", response_model=RequestView)

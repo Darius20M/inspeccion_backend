@@ -1,11 +1,8 @@
-from base64 import b64decode, b64encode
-from binascii import Error as Base64Error
-from io import BytesIO
+import asyncio
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from PIL import Image
 from pydantic import BaseModel, StringConstraints
 
 from app.api.dependencies import Database
@@ -13,6 +10,7 @@ from app.modules.auth.schemas.authentication import Input
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.storage.services.profile_photo import MAX_PROFILE_PHOTO_LENGTH, sanitize_profile_photo
 
 router = APIRouter(prefix="/evaluator/profile", tags=["evaluator profile"], dependencies=[Depends(auth_ip_budget)])
 
@@ -23,25 +21,11 @@ class PersonalDetails(Input):
     city: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
     address: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] = ""
     bio: Annotated[str, StringConstraints(strip_whitespace=True, max_length=280)] = ""
-    photo: Annotated[str, StringConstraints(max_length=1_000_000)] | None = None
+    photo: Annotated[str, StringConstraints(max_length=MAX_PROFILE_PHOTO_LENGTH)] | None = None
 
 
 class ProfileResponse(BaseModel):
     details: PersonalDetails | None
-
-
-def avatar(source: str) -> str:
-    try:
-        raw = b64decode(source, validate=True)
-        with Image.open(BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as image:
-            if image.width * image.height > 20_000_000:
-                raise ValueError("Image too large")
-            image.thumbnail((512, 512))
-            png_or_jpeg = BytesIO()
-            image.convert("RGB").save(png_or_jpeg, format="JPEG", quality=80)
-        return b64encode(png_or_jpeg.getvalue()).decode("ascii")
-    except (Base64Error, OSError, ValueError, Image.DecompressionBombError):
-        raise HTTPException(422, detail={"code": "EVALUATOR_PROFILE_PHOTO_INVALID"}) from None
 
 
 async def profile(db: Database, user_id: UUID, *, lock: bool = False) -> EvaluatorProfile:
@@ -63,6 +47,7 @@ async def save_profile(data: PersonalDetails, db: Database, identity: CurrentUse
     row = await profile(db, user.id, lock=True)
     details = data.model_dump(exclude={"photo"})
     if "photo" in data.model_fields_set:
-        details["photo"] = avatar(data.photo) if data.photo is not None else None
+        details["photo"] = (await asyncio.to_thread(sanitize_profile_photo, data.photo, "EVALUATOR_PROFILE_PHOTO_INVALID")
+                            if data.photo is not None else None)
     row.personal_details = {**(row.personal_details or {}), **details}
     return row.personal_details

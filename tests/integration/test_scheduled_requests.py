@@ -99,6 +99,15 @@ def test_scheduled_publication_acceptance_reschedule_and_cancellation(marketplac
     expect(call(client, f"{offered}/{second}/accept", auth=evaluator))
     assert expect(call(client, f"{own}/{second}/cancel", auth=customer))["status"] == "cancelled"
 
+    latest = "?limit=1&starts_at_desc=true"
+    [newer] = expect(call(client, own + latest, auth=customer, method="GET"))
+    assert newer["id"] == request_id
+    [older] = expect(call(client, f"{own}{latest}&after={newer['id']}", auth=customer, method="GET"))
+    assert older["id"] == second
+    [new_booking] = expect(call(client, "/bookings" + latest, auth=customer, method="GET"))
+    [old_booking] = expect(call(client, f"/bookings{latest}&before={new_booking['id']}", auth=customer, method="GET"))
+    assert new_booking["id"] == retaken["booking_id"] and old_booking["id"] == taken["booking_id"]
+
 
 def test_scheduled_journey_never_starts_the_previous_market_day(marketplace):
     starts = datetime(2027, 1, 5, 4, 30, tzinfo=UTC)

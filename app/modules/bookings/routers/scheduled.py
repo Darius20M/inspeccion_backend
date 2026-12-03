@@ -18,10 +18,11 @@ router = APIRouter(tags=["scheduled requests"], dependencies=[Depends(auth_ip_bu
 
 
 @router.get("/me/scheduled-requests", response_model=list[ScheduledView])
-async def own_requests(db: Database, identity: CurrentUser, after: UUID | None = None, limit: PageLimit = 30):
+async def own_requests(db: Database, identity: CurrentUser, after: UUID | None = None, limit: PageLimit = 30,
+                       starts_at_desc: bool = False):
     actor = identity.user.id
     await require_customer(db, actor)
-    return await scheduled.page(db, ScheduledRequest.customer_id == actor, actor, after, limit)
+    return await scheduled.page(db, ScheduledRequest.customer_id == actor, actor, after, limit, starts_at_desc=starts_at_desc)
 
 
 @router.post("/me/scheduled-requests", response_model=ScheduledView, status_code=201)

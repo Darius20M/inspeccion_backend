@@ -50,3 +50,9 @@ class RequestView(FulfillmentView):
     assignment_deadline: datetime
     booking_id: UUID | None
     evaluator: EvaluatorView | None
+
+
+class CustomerRequestView(RequestView):
+    checkout_id: UUID | None = None
+    vehicle_description: str | None = None
+    vehicle_photo_url: str | None = None

@@ -8,11 +8,13 @@ from app.modules.auth.schemas.authentication import Input
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MINOR
 from app.modules.pricing.schemas.rate import Modality, QuoteCenter
+from app.modules.requests.schemas.inspection_request import CancellationView
 
 Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")]
 Channel = Literal["automatic", "direct"]
+Timing = Literal["now", "scheduled"]
 MeetingAddress = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=240)]
 SearchStage = Literal["exact", "nearby_center", "wider_radius", "wider_center", "next_slot", "unavailable"]
 
@@ -82,7 +84,7 @@ class SearchInput(Input):
     service_type_id: UUID
     vehicle_class_id: UUID
     modality: Modality
-    timing: Literal["now", "scheduled"]
+    timing: Timing
     starts_at: AwareDatetime | None = None
     location: Coordinates
 
@@ -233,24 +235,44 @@ class PendingCheckoutView(BaseModel):
     id: UUID
     starts_at: datetime
     vehicle_description: str | None = None
+    vehicle_photo_url: str | None = None
     status: Literal["searching", "awaiting_assignment"]
 
 
-class ScheduledCheckoutView(BaseModel):
+class CustomerCheckoutFields(BaseModel):
     id: UUID
     starts_at: datetime
     timezone: str
     vehicle_description: str | None
+    vehicle_photo_url: str | None = None
     service: str
     market: str
     modality: Modality
-    status: Literal["pending", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
     amount_minor: int
     price_is_maximum: bool = False
     currency: str
     booking_id: UUID | None
     evaluator_name: str | None
     center: QuoteCenter | None
+
+
+class ScheduledCheckoutView(CustomerCheckoutFields):
+    status: Literal["pending", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
+
+
+class ActivityCheckoutView(CustomerCheckoutFields):
+    timing: Timing
+    status: Literal["pending", "searching", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
+    request_id: UUID | None
+    inspection_in_progress: bool = False
+
+
+class ActivityCheckoutDetailView(ActivityCheckoutView):
+    location: Coordinates | None = None
+    meeting_address: str | None
+    provider_name: str | None
+    cancellation: CancellationView | None
+    inspection_id: UUID | None
 
 
 class ScheduledCheckoutOfferView(BaseModel):

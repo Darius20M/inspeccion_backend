@@ -73,6 +73,10 @@ python -m app.commands.bootstrap_admin --email admin@tu-dominio.com --name "Admi
 
 El comando solicita la contraseña sin mostrarla, encola la verificación y protege contra un segundo bootstrap. El administrador verifica el correo, entra al portal web para activar TOTP y vuelve a iniciar sesión antes de revisar empresas o evaluadores. Si tenía MFA por correo, puede iniciar sesión para cambiarlo por TOTP. La recuperación de contraseña por correo para administradores está habilitada después de enrolar TOTP.
 
+## Perfil privado del cliente
+
+`GET /api/v1/customer/profile` obtiene los datos del cliente autenticado. Las cuentas existentes pueden consultarlo antes de guardar información adicional. `PUT` actualiza el nombre de la cuenta y los campos opcionales de teléfono y ciudad. Omite `photo` para conservar la foto, envía `null` para quitarla o envía una imagen JPEG, PNG o WebP en Base64. La API valida la imagen y guarda una versión JPEG de hasta 512 píxeles por lado. El teléfono, la ciudad y la foto se devuelven solo en la ruta privada del perfil.
+
 ## Configuración y entrega de correo
 
 Configura por entorno `APP_KEY` y `JWT_SECRET`, además de un `OTP_SECRET` aleatorio diferente. Genera `MAIL_ENCRYPTION_KEY` y `TOTP_ENCRYPTION_KEY` como claves Fernet independientes. Completa `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` y `SMTP_SECURITY` en el archivo privado del entorno. Usa el puerto que indique el proveedor. Normalmente es `587` para `starttls` o `465` para `ssl`. Cuando el relay requiera autenticación, establece `SMTP_USER` y `SMTP_PASSWORD`. Ejecuta el worker junto con la API:

@@ -1,5 +1,7 @@
+from datetime import UTC
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,7 +10,8 @@ from app.modules.bookings.models.booking import Booking
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote
-from app.modules.checkout.schemas.checkout import ScheduledCheckoutOfferView, ScheduledCheckoutView
+from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
+from app.modules.checkout.schemas.checkout import ActivityCheckoutDetailView, ActivityCheckoutView, ScheduledCheckoutOfferView, Timing
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.markets.models.market import Market
 from app.modules.pricing.models.rate import Quote
@@ -16,10 +19,13 @@ from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import assigned_evaluator_access
+from app.modules.requests.schemas.inspection_request import CancellationView
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.services.catalog_photos import photo_url
 
 
-def appointments():
-    return (select(Checkout, CheckoutQuote, Market, ServiceType.name, Booking, Inspection.status, Quote.center_snapshot)
+def appointments(timing: Timing | None = "scheduled"):
+    query = (select(Checkout, CheckoutQuote, Market, ServiceType.name, Booking, Inspection.status, Quote.center_snapshot)
             .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
             .join(CheckoutPolicy, CheckoutPolicy.id == CheckoutQuote.policy_id)
             .join(Market, Market.id == CheckoutPolicy.market_id)
@@ -27,41 +33,80 @@ def appointments():
             .outerjoin(InspectionRequest, InspectionRequest.id == Checkout.request_id)
             .outerjoin(Quote, Quote.id == InspectionRequest.quote_id)
             .outerjoin(Booking, Booking.request_id == Checkout.request_id)
-            .outerjoin(Inspection, Inspection.booking_id == Booking.id)
-            .where(CheckoutQuote.timing == "scheduled"))
+            .outerjoin(Inspection, Inspection.booking_id == Booking.id))
+    return query.where(CheckoutQuote.timing == timing) if timing else query
 
 
 async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID | None,
-                                limit: int) -> list[ScheduledCheckoutView]:
+                                limit: int, *, timing: Timing | None = "scheduled") -> list[ActivityCheckoutView]:
     scope = CheckoutQuote.customer_id == actor_id
-    query = appointments().outerjoin(CheckoutOffer, (CheckoutOffer.checkout_id == Checkout.id)
-                                     & (CheckoutOffer.status == "accepted")).add_columns(CheckoutOffer).where(scope)
+    date = CheckoutQuote.starts_at if timing is None else Checkout.created_at
+    query = customer_appointment_rows(timing).where(scope)
     if before:
-        cursor = (select(Checkout.created_at, Checkout.id)
+        cursor = (select(date, Checkout.id)
                   .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
-                  .where(scope, Checkout.id == before, CheckoutQuote.timing == "scheduled"))
-        query = query.where(tuple_(Checkout.created_at, Checkout.id) < cursor.scalar_subquery())
-    rows = await db.execute(query.order_by(Checkout.created_at.desc(), Checkout.id.desc()).limit(limit))
-    results = []
-    for checkout, quote, market, service, booking, inspection_status, center, offer in rows:
-        status = checkout.status
-        if status in {"searching", "awaiting_assignment"}:
-            status = "pending"
-        elif status == "assigned" and inspection_status == "submitted":
+                  .where(scope, Checkout.id == before))
+        if timing:
+            cursor = cursor.where(CheckoutQuote.timing == timing)
+        query = query.where(tuple_(date, Checkout.id) < cursor.scalar_subquery())
+    rows = await db.execute(query.order_by(date.desc(), Checkout.id.desc()).limit(limit))
+    return [customer_appointment_view(*row, history=timing is None) for row in rows]
+
+
+def customer_appointment_rows(timing: Timing | None):
+    return appointments(timing).outerjoin(
+        CheckoutOffer, (CheckoutOffer.checkout_id == Checkout.id) & (CheckoutOffer.status == "accepted"),
+    ).outerjoin(VehicleModel, checkout_vehicle()).add_columns(CheckoutOffer, VehicleModel.photo_key, InspectionRequest.status)
+
+
+def customer_appointment_view(checkout, quote, market, service, booking, inspection_status, center, offer, photo_key,
+                              request_status, *, history: bool) -> ActivityCheckoutView:
+    status = checkout.status
+    if status == "awaiting_assignment" or (status == "searching" and quote.timing == "scheduled"):
+        status = "pending"
+    elif status == "assigned":
+        if request_status == "cancelled":
+            status = "cancelled"
+        elif inspection_status == "submitted":
             status = "completed"
-        if center is None and quote.channel == "direct":
-            center = next((option.get("center") for option in quote.details["location_options"] if option.get("center")), None)
-        price = offer.details.get("price", quote.price) if offer else quote.price
-        results.append(ScheduledCheckoutView(
-            id=checkout.id, starts_at=quote.starts_at, timezone=market.timezone,
-            vehicle_description=quote.details.get("vehicle_description"), service=service, market=market.name,
-            modality=quote.details["modality"], status=status, amount_minor=price["total_minor"],
-            price_is_maximum=offer is None and quote.details.get("price_is_maximum", False),
-            currency=quote.price["currency"], booking_id=booking.id if status in {"assigned", "completed"} and booking else None,
-            evaluator_name=booking.evaluator_name if status in {"assigned", "completed", "awaiting_customer"} and booking else None,
-            center=center,
-        ))
-    return results
+    if center is None and quote.channel == "direct":
+        center = next((option.get("center") for option in quote.details["location_options"] if option.get("center")), None)
+    price = offer.details.get("price", quote.price) if offer else quote.price
+    booking_visible = status in {"assigned", "completed"} or (history and status == "cancelled")
+    evaluator_visible = booking_visible or status == "awaiting_customer"
+    return ActivityCheckoutView(
+        id=checkout.id, starts_at=quote.starts_at, timezone=market.timezone, timing=quote.timing,
+        request_id=checkout.request_id,
+        vehicle_description=quote.details.get("vehicle_description"), vehicle_photo_url=photo_url(photo_key),
+        service=service, market=market.name,
+        modality=quote.details["modality"], status=status, amount_minor=price["total_minor"],
+        price_is_maximum=offer is None and quote.details.get("price_is_maximum", False),
+        currency=quote.price["currency"], booking_id=booking.id if booking and booking_visible else None,
+        inspection_in_progress=status == "assigned" and inspection_status is not None,
+        evaluator_name=booking.evaluator_name if booking and evaluator_visible else None,
+        center=center,
+    )
+
+
+async def customer_appointment_detail(db: AsyncSession, actor_id: UUID, checkout_id: UUID) -> ActivityCheckoutDetailView:
+    query = customer_appointment_rows(None).add_columns(InspectionRequest, Inspection.id).where(
+        CheckoutQuote.customer_id == actor_id, Checkout.id == checkout_id,
+    )
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
+    summary = customer_appointment_view(*row[:-2], history=True)
+    request, inspection_id = row[-2:]
+    cancellation = None
+    if request and request.cancelled_at:
+        cancellation = CancellationView(at=request.cancelled_at.astimezone(UTC), by=request.cancelled_by_kind,
+                                        reason=request.cancellation_reason)
+    quote = row[1]
+    return ActivityCheckoutDetailView(
+        **summary.model_dump(), location=quote.details.get("location"), meeting_address=quote.details.get("meeting_address"),
+        provider_name=request.provider_name if request else None, cancellation=cancellation,
+        inspection_id=inspection_id if summary.status == "completed" else None,
+    )
 
 
 async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: bool, after: UUID | None,

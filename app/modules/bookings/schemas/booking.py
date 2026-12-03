@@ -15,3 +15,9 @@ class BookingView(FulfillmentView):
     confirmed_at: datetime
     evaluator: EvaluatorView
     scheduled_publication: bool = False
+
+
+class CustomerBookingView(BookingView):
+    checkout_id: UUID | None = None
+    vehicle_description: str | None = None
+    vehicle_photo_url: str | None = None

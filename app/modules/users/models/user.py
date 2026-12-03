@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -38,3 +38,12 @@ class UserRole(Base):
         CheckConstraint("role IN ('CUSTOMER', 'EVALUATOR', 'PLATFORM_ADMIN')", name="ck_user_roles_role"),
         CheckConstraint("status IN ('active', 'pending', 'suspended', 'rejected')", name="ck_user_roles_status"),
     )
+
+
+class CustomerProfile(Base):
+    __tablename__ = "customer_profiles"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    phone: Mapped[str | None] = mapped_column(String(25))
+    city: Mapped[str | None] = mapped_column(String(80))
+    photo: Mapped[str | None] = mapped_column(Text)

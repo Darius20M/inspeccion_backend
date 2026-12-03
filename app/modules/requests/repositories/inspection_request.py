@@ -66,14 +66,15 @@ def booking_access(user_id: UUID, *, include_cancelled: bool = False):
 
 
 async def request_page(
-    db: AsyncSession, scope, before: UUID | None, limit: int, *, booking_cursor: bool = False,
+    db: AsyncSession, scope, before: UUID | None, limit: int, *, booking_cursor: bool = False, starts_at_desc: bool = False,
 ) -> list[RequestRecord]:
     query = request_records().where(scope)
+    date = Quote.starts_at if starts_at_desc else InspectionRequest.created_at
     if before is not None:
         cursor_id = Booking.id if booking_cursor else InspectionRequest.id
-        cursor = query.with_only_columns(InspectionRequest.created_at, InspectionRequest.id).where(
+        cursor = query.with_only_columns(date, InspectionRequest.id).where(
             cursor_id == before,
         ).correlate(None)
-        query = query.where(tuple_(InspectionRequest.created_at, InspectionRequest.id) < cursor.scalar_subquery())
-    ordering = (InspectionRequest.created_at.desc(), InspectionRequest.id.desc())
+        query = query.where(tuple_(date, InspectionRequest.id) < cursor.scalar_subquery())
+    ordering = (date.desc(), InspectionRequest.id.desc())
     return [RequestRecord(*row) for row in await db.execute(query.order_by(*ordering).limit(limit))]

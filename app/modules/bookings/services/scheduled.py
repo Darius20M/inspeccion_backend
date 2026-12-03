@@ -99,14 +99,16 @@ async def fetch_row(db: AsyncSession, request_id: UUID, *, lock: bool = False) -
 
 
 async def page(db: AsyncSession, scope, actor_id: UUID, after: UUID | None, limit: int,
-               *, preview_provider: Provider | None = None) -> list[ScheduledView]:
+               *, preview_provider: Provider | None = None, starts_at_desc: bool = False) -> list[ScheduledView]:
     query = view_query().where(scope)
     if after is not None:
         cursor = select(ScheduledRequest.starts_at, ScheduledRequest.id).where(
             ScheduledRequest.id == after, scope,
         ).correlate(None)
-        query = query.where(tuple_(ScheduledRequest.starts_at, ScheduledRequest.id) > cursor.scalar_subquery())
-    rows = (await db.execute(query.order_by(ScheduledRequest.starts_at, ScheduledRequest.id).limit(limit))).all()
+        position = tuple_(ScheduledRequest.starts_at, ScheduledRequest.id)
+        query = query.where(position < cursor.scalar_subquery() if starts_at_desc else position > cursor.scalar_subquery())
+    ordering = (ScheduledRequest.starts_at.desc(), ScheduledRequest.id.desc()) if starts_at_desc else (ScheduledRequest.starts_at, ScheduledRequest.id)
+    rows = (await db.execute(query.order_by(*ordering).limit(limit))).all()
     if rows and preview_provider is not None:
         coverage = await db.get(HomeCoverage, preview_provider.id)
         market = rows[0][1]

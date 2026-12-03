@@ -7,10 +7,11 @@ from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.bookings.models.booking import Booking
-from app.modules.bookings.schemas.booking import BookingView
+from app.modules.bookings.schemas.booking import BookingView, CustomerBookingView
 from app.modules.bookings.services.booking import booking_view
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import Quote
@@ -34,12 +35,14 @@ def booking_not_found() -> HTTPException:
     return HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
 
 
-@router.get("/bookings", response_model=list[BookingView])
-async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30):
+@router.get("/bookings", response_model=list[CustomerBookingView], response_model_exclude_unset=True)
+async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30,
+                            starts_at_desc: bool = False):
     scope = and_(Booking.id.is_not(None), Quote.customer_id == identity.user.id,
                  ~awaiting_customer_confirmation(InspectionRequest.id))
-    records = await request_page(db, scope, before, limit, booking_cursor=True)
-    return [booking_view(record) for record in records]
+    records = await request_page(db, scope, before, limit, booking_cursor=True, starts_at_desc=starts_at_desc)
+    vehicles = await activity_vehicles(db, (record.quote.id for record in records))
+    return [{**booking_view(record).model_dump(), **vehicles.get(record.quote.id, {})} for record in records]
 
 
 @router.get("/me/assigned-bookings", response_model=list[BookingView])
@@ -58,13 +61,18 @@ async def assigned_bookings(
     return [booking_view(record) for record in records]
 
 
-@router.get("/bookings/{booking_id}", response_model=BookingView)
+@router.get("/bookings/{booking_id}", response_model=CustomerBookingView, response_model_exclude_unset=True)
 async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser):
     statement = request_records().where(Booking.id == booking_id, booking_access(identity.user.id, include_cancelled=True))
     row = (await db.execute(statement)).one_or_none()
     if row is None:
         raise booking_not_found()
-    return booking_view(RequestRecord(*row))
+    record = RequestRecord(*row)
+    result = booking_view(record).model_dump()
+    if record.quote.customer_id == identity.user.id:
+        vehicles = await activity_vehicles(db, [record.quote.id])
+        result.update(vehicles.get(record.quote.id, {}))
+    return result
 
 
 @router.post("/bookings/{booking_id}/cancel", response_model=BookingView)
