@@ -42,6 +42,7 @@ class JourneyView(BaseModel):
     starts_at: datetime
     can_share: bool
     can_route: bool = False
+    can_start_inspection: bool = False
     center: QuoteCenter | None = None
     inspection_id: UUID | None
     timeline: list[JourneyStep]

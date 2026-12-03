@@ -44,6 +44,7 @@ class Journey:
     evaluator: bool
     route: JourneyRouteView | None = None
     scheduled_timezone: str | None = None
+    immediate: bool = False
 
     @property
     def home(self) -> bool:
@@ -68,6 +69,14 @@ class Journey:
             return True
         zone = ZoneInfo(self.scheduled_timezone)
         return at.astimezone(zone).date() >= self.record.quote.starts_at.astimezone(zone).date()
+
+    def can_start_inspection(self, at: datetime) -> bool:
+        return bool(
+            self.evaluator and self.record.request.status == "confirmed" and self.record.block.status == "confirmed"
+            and not self.inspection and (
+                at >= self.record.quote.starts_at or (self.immediate and self.state and self.state.arrived_at is not None)
+            )
+        )
 
     def sharing_open(self, at: datetime) -> bool:
         quote = self.record.quote
@@ -128,6 +137,7 @@ class Journey:
             starts_at=self.record.quote.starts_at.astimezone(UTC),
             can_share=self.may_publish and self.sharing_open(at) and destination is not None,
             can_route=self.center_route_open(at) and destination is not None,
+            can_start_inspection=self.can_start_inspection(at),
             center=self.record.quote.center_snapshot if not self.home else None,
             inspection_id=self.inspection.id if self.inspection else None,
             timeline=steps,
@@ -154,6 +164,7 @@ async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lo
     journey = Journey(RequestRecord(*row[:5]), *row[5:])
     checkout = await db.scalar(select(Checkout).where(Checkout.request_id == journey.record.request.id))
     checkout_quote = await db.get(CheckoutQuote, checkout.id) if checkout else None
+    journey.immediate = bool(checkout_quote and checkout_quote.timing == "now" and not journey.record.request.scheduled_publication)
     if journey.record.request.scheduled_publication or (checkout_quote and checkout_quote.timing == "scheduled"):
         market = await db.get(Market, journey.record.quote.market_id)
         journey.scheduled_timezone = market.timezone

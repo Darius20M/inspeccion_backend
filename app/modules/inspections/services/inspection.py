@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
+from app.modules.bookings.services.journey import read_journey
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.inspections.models.report import InspectionReport
@@ -83,7 +84,11 @@ async def start_inspection(db: AsyncSession, access: InspectionAccess, actor_id:
         return access.inspection, False
     record = access.record
     timestamp = now()
-    if record.block.status != "confirmed" or timestamp < record.quote.starts_at:
+    if record.block.status != "confirmed":
+        raise HTTPException(409, detail={"code": "INSPECTION_CANNOT_START"})
+    if timestamp < record.quote.starts_at and not (
+        await read_journey(db, record.booking.id, actor_id)
+    ).can_start_inspection(timestamp):
         raise HTTPException(409, detail={"code": "INSPECTION_CANNOT_START"})
     template = await current_template(db, record.rate.service_type_id)
     service = await db.get(ServiceType, record.rate.service_type_id)

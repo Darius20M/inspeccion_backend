@@ -12,6 +12,8 @@ from app.modules.bookings.services import journey
 from app.modules.bookings.services import presence
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
+from app.roles.evaluator import service as evaluator_search
+from app.roles.evaluator.schemas import DrivingRoute as EvaluatorRoute
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
 from tests.integration.test_catalog_pricing import expect
@@ -20,6 +22,7 @@ pytestmark = checkout.pytestmark
 runtime = checkout.runtime
 marketplace = checkout.marketplace
 dispatch_market = checkout.dispatch_market
+live_home_market = checkout.live_home_market
 simulator = checkout.simulator
 
 ORIGIN = {"latitude": 18.4743, "longitude": -69.8845}
@@ -129,7 +132,13 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
 
     expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
                 {"title": "Revisión básica", "fields": [{"key": "motor", "label": "Motor", "kind": "check"}]}, auth=actors["admin"]))
-    monkeypatch.setattr(inspection, "now", lambda: starts + timedelta(minutes=1))
+    monkeypatch.setattr(inspection, "now", lambda: current)
+    scheduled = expect(call(client, endpoint, method="GET", auth=evaluator))
+    assert scheduled["status"] == "arrived" and not scheduled["can_start_inspection"]
+    blocked = call(client, f"/bookings/{booking_id}/inspection/start", auth=evaluator)
+    assert blocked.status_code == 409 and blocked.json()["code"] == "INSPECTION_CANNOT_START"
+    current = starts
+    assert expect(call(client, endpoint, method="GET", auth=evaluator))["can_start_inspection"]
     work = expect(call(client, f"/bookings/{booking_id}/inspection/start", auth=evaluator), 201)
     assert expect(call(client, endpoint, method="GET", auth=customer))["status"] == "in_progress"
     work = expect(call(client, f"/inspections/{work['id']}", {"revision": work["revision"], "answers": {"motor": {"value": "pass"}}},
@@ -141,6 +150,45 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     assert payment["captured_minor"] == payment["amount_minor"]
     final = expect(call(client, endpoint, method="GET", auth=customer))
     assert final["status"] == "completed" and final["destination"] is None and final["position"] is None
+
+
+def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live_home_market, monkeypatch):
+    client, _, actors, slot, reviewers = live_home_market
+    customer = actors["customer"]
+    evaluator = next(iter(reviewers.values()))
+
+    async def route(origin, destination):
+        return EvaluatorRoute(provider="mapbox", distance_meters=2_500, duration_seconds=240,
+                              coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
+
+    monkeypatch.setattr(evaluator_search, "shortest_driving_route", route)
+    expect(call(client, "/evaluator/search/start", checkout.LOCATION, auth=evaluator))
+    request = checkout.open_home_checkout(client, slot, customer)
+    search = expect(call(client, "/evaluator/search", method="GET", auth=evaluator))
+    offer, = search["requests"]
+    booking = expect(call(client, f"/evaluator/requests/{offer['id']}/accept", {"search_id": search["search_id"]}, auth=evaluator))
+    assert booking["status"] == "awaiting_customer"
+    booking_id = booking["booking_id"]
+    start = f"/bookings/{booking_id}/inspection/start"
+    assert call(client, start, auth=evaluator).status_code == 404
+    expect(call(client, f"/checkouts/{request['id']}/accept-evaluator", auth=customer))
+    endpoint = path_booking(booking_id)
+    state = expect(call(client, endpoint, method="GET", auth=evaluator))
+    early = datetime.fromisoformat(state["starts_at"]) - timedelta(minutes=1)
+    monkeypatch.setattr(routes, "now", lambda: early)
+    monkeypatch.setattr(inspection, "now", lambda: early)
+    assert not expect(call(client, endpoint, method="GET", auth=evaluator))["can_start_inspection"]
+    assert call(client, start, auth=evaluator).status_code == 409
+    arrived = expect(call(client, endpoint + "/arrival", auth=evaluator))
+    assert arrived["status"] == "arrived" and arrived["can_start_inspection"]
+    assert not expect(call(client, endpoint, method="GET", auth=customer))["can_start_inspection"]
+    expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
+                {"title": "Revisión básica", "fields": [{"key": "motor", "label": "Motor", "kind": "check"}]}, auth=actors["admin"]))
+    started = expect(call(client, start, auth=evaluator), 201)
+    assert datetime.fromisoformat(started["started_at"]) == early
+    assert expect(call(client, start, auth=evaluator))["id"] == started["id"]
+    in_progress = expect(call(client, endpoint, method="GET", auth=evaluator))
+    assert in_progress["status"] == "in_progress" and not in_progress["can_start_inspection"]
 
 
 def test_online_areas_are_rounded_revocable_and_expire(dispatch_market, monkeypatch):
