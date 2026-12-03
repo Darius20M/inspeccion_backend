@@ -21,7 +21,7 @@ export function Overview() {
   return <>
     <Resource state={metrics}>{data => <>
       <div className="metrics">
-        {[[Users,'Clientes',data.customers,'Usuarios con acceso','lime'],[ScanLine,'Evaluadores',data.evaluators,`${data.pending_evaluators} pendientes de revisión`,'blue'],
+        {[[Users,'Clientes',data.customers,'Usuarios con acceso','brand-tone'],[ScanLine,'Evaluadores',data.evaluators,`${data.pending_evaluators} pendientes de revisión`,'blue'],
           [Building2,'Empresas',data.companies,`${data.pending_companies} pendientes de revisión`,'violet'],
           [ClipboardCheck,'Inspecciones',data.inspections,'Informes iniciados','amber']].map(([Icon,title,count,hint,tone]) =>
           <section className="metric" key={title}><span className={`metric-icon ${tone}`}><Icon size={20} /></span>
@@ -163,7 +163,7 @@ export function Criteria() {
 function CriteriaForm({ value, onSaved }) {
   const [confirm, setConfirm] = useState(null);
   return <Box title="Desembolsos" description="Define el saldo mínimo y la antigüedad de conciliación para las liquidaciones."
-    extra={<span className="metric-icon lime"><Banknote size={20} /></span>}>
+    extra={<span className="metric-icon brand-tone"><Banknote size={20} /></span>}>
     <form className="config-form" onSubmit={event => {
       event.preventDefault();
       const values = new FormData(event.currentTarget);

@@ -1,37 +1,37 @@
 :root {
   font-family: Inter, "Segoe UI", system-ui, sans-serif;
   color-scheme: dark;
-  --bg: #111411;
-  --side: #151815;
-  --surface: #1a1e1b;
-  --raised: #212622;
-  --line: #2b322c;
-  --text: #edf2eb;
-  --muted: #a0ac9f;
-  --subtle: #778378;
-  --accent: #bcf466;
-  --accent-ink: #1b2b10;
-  --accent-bg: #283821;
+  --bg: #141311;
+  --side: #181715;
+  --surface: #1e1d1a;
+  --raised: #262420;
+  --line: #332f29;
+  --text: #f4f1eb;
+  --muted: #ada69a;
+  --subtle: #938a7a;
+  --brand-yellow: #ffbe00;
+  --brand-ink: #151515;
+  --accent: var(--brand-yellow);
+  --accent-bg: #382d17;
   --danger: #ff9487;
   --danger-bg: #38201c;
   --shadow: rgba(0, 0, 0, 0.35);
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f2f5ef;
-  --side: #fafcf8;
+  --bg: #f5f3ef;
+  --side: #fcfaf7;
   --surface: #fff;
-  --raised: #edf3e9;
-  --line: #dce5d8;
-  --text: #172419;
-  --muted: #536357;
-  --subtle: #637568;
-  --accent: #36791b;
-  --accent-ink: #fff;
-  --accent-bg: #e2f0da;
+  --raised: #f2eee7;
+  --line: #e6e0d6;
+  --text: #232017;
+  --muted: #635b4e;
+  --subtle: #6d6456;
+  --accent: #765600;
+  --accent-bg: #fff1cb;
   --danger: #9d2b20;
   --danger-bg: #fff0eb;
-  --shadow: rgba(22, 50, 27, 0.14);
+  --shadow: rgba(32, 25, 11, 0.14);
 }
 * {
   box-sizing: border-box;
@@ -110,8 +110,8 @@ p {
 .brand-mark {
   width: 37px;
   height: 37px;
-  background: #bcf466;
-  color: #192715;
+  background: var(--brand-yellow);
+  color: var(--brand-ink);
   border-radius: 12px;
   display: grid;
   place-items: center;
@@ -147,9 +147,9 @@ p {
   transform: translateY(1px);
 }
 .primary {
-  color: var(--accent-ink);
-  background: var(--accent);
-  border-color: var(--accent);
+  color: var(--brand-ink);
+  background: var(--brand-yellow);
+  border-color: var(--brand-yellow);
   font-weight: 750;
 }
 .danger {
@@ -200,17 +200,17 @@ p {
   padding: clamp(2rem, 5vw, 5.5rem);
   position: relative;
   overflow: hidden;
-  color: #f1f7ed;
+  color: #f7f3eb;
   background: radial-gradient(
     ellipse at 64% 48%,
-    #304b29 0,
-    #192a1a 34%,
-    #0f1811 75%
+    #443714 0,
+    #2a2112 34%,
+    #161310 75%
   );
   isolation: isolate;
 }
 .auth-visual .brand-period {
-  color: #bcf466;
+  color: var(--brand-yellow);
 }
 .auth-visual .brand {
   position: relative;
@@ -224,7 +224,7 @@ p {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: #b5e789;
+  color: #ffda70;
   font-size: 0.87rem;
   font-weight: 650;
   margin-bottom: 1rem;
@@ -246,10 +246,10 @@ p {
   position: absolute;
   width: min(68%, 470px);
   aspect-ratio: 1;
-  border: 1px solid rgba(194, 244, 147, 0.32);
+  border: 1px solid color-mix(in srgb, var(--brand-yellow) 32%, transparent);
   border-radius: 34%;
   transform: rotate(20deg);
-  box-shadow: 0 0 60px #90ec7028;
+  box-shadow: 0 0 60px color-mix(in srgb, var(--brand-yellow) 16%, transparent);
   animation: breathe 8s ease-in-out infinite;
 }
 .auth-orbit i:nth-child(2) {
@@ -275,18 +275,18 @@ p {
   height: 130px;
   display: grid;
   place-items: center;
-  color: #bcf466;
-  border: 1px solid #a0ef6866;
-  background: #22371ddf;
+  color: var(--brand-yellow);
+  border: 1px solid color-mix(in srgb, var(--brand-yellow) 40%, transparent);
+  background: #382d17df;
   border-radius: 38px;
   transform: rotate(-10deg);
-  box-shadow: 0 12px 58px #97e45032;
+  box-shadow: 0 12px 58px color-mix(in srgb, var(--brand-yellow) 20%, transparent);
   animation: emblem 7s ease-in-out infinite;
 }
 @keyframes breathe {
   50% {
-    border-color: #d1ff89aa;
-    box-shadow: 0 0 65px #a4ff6044;
+    border-color: color-mix(in srgb, var(--brand-yellow) 66%, transparent);
+    box-shadow: 0 0 65px color-mix(in srgb, var(--brand-yellow) 27%, transparent);
   }
 }
 @keyframes emblem {
@@ -604,7 +604,7 @@ p {
   border-radius: 10px;
   flex-shrink: 0;
 }
-.metric-icon.lime {
+.metric-icon.brand-tone {
   background: var(--accent-bg);
   color: var(--accent);
 }
@@ -1060,7 +1060,7 @@ td select {
   box-shadow: 0 20px 80px var(--shadow);
 }
 .dialog::backdrop {
-  background: #070c08b8;
+  background: #0c0a07b8;
 }
 .dialog[open] {
   display: grid;
@@ -1116,7 +1116,7 @@ td select {
     position: fixed;
     z-index: 3;
     inset: 0;
-    background: #030503a0;
+    background: #050403a0;
     border: 0;
   }
   .nav-close,
