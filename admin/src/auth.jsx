@@ -42,14 +42,21 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
     }
   }
 
+  async function login() {
+    const result = await request('/auth/login', { body: { email: email.trim(), password, client: 'web' }, token: '' });
+    if (result.challenge_token) { setChallenge(result); setStep('factor'); }
+    else await enter(result);
+  }
+
   async function submit(event) {
     event.preventDefault();
     setBusy(true); setError(null); setNotice('');
     try {
       if (step === 'login') {
-        const result = await request('/auth/login', { body: { email: email.trim(), password, client: 'web' }, token: '' });
-        if (result.challenge_token) { setChallenge(result); setStep('factor'); }
-        else await enter(result);
+        await login();
+      } else if (step === 'verify-email') {
+        await request('/auth/email-verification/confirm', { token: '', body: { email: email.trim(), password, code: proof.trim() } });
+        await login();
       } else if (step === 'factor') {
         const result = await request(recovery ? '/auth/mfa/recover' : '/auth/mfa/verify', {
           token: '', body: { challenge_token: challenge.challenge_token, [recovery ? 'recovery_code' : 'code']: proof.trim() },
@@ -69,7 +76,10 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
         forgetSession(); setCodes(result.recovery_codes ?? []); setStep('recovery');
       }
       setProof('');
-    } catch (issue) { setError(issue); }
+    } catch (issue) {
+      if (step === 'login' && issue.code === 'EMAIL_NOT_VERIFIED') setStep('verify-email');
+      else setError(issue);
+    }
     finally { setBusy(false); }
   }
 
@@ -82,14 +92,21 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
   }
   async function resend() {
     setBusy(true); setError(null);
-    try { await request('/auth/mfa/resend', { body: { challenge_token: challenge.challenge_token }, token: '' }); setNotice('Código solicitado. Revisa tu correo.'); }
+    try {
+      await (step === 'verify-email'
+        ? request('/auth/email-verification/resend', { body: { email: email.trim() }, token: '' })
+        : request('/auth/mfa/resend', { body: { challenge_token: challenge.challenge_token }, token: '' }));
+      setNotice('Código solicitado. Revisa tu correo.');
+    }
     catch (issue) { setError(issue); }
     finally { setBusy(false); }
   }
 
-  const titles = { login: 'Acceso al panel', factor: 'Verifica tu identidad', setup: 'Configura el autenticador',
+  const titles = { login: 'Acceso al panel', 'verify-email': 'Verifica tu correo', factor: 'Verifica tu identidad', setup: 'Configura el autenticador',
     activate: 'Confirma el segundo factor', recovery: 'Códigos de recuperación' };
-  const subtitle = step === 'login' ? 'Inicia sesión con tu cuenta de administrador.' : step === 'factor'
+  const subtitle = step === 'login' ? 'Inicia sesión con tu cuenta de administrador.'
+    : step === 'verify-email' ? 'Ingresa el código de seis dígitos enviado a ' + email.trim() + '.'
+    : step === 'factor'
     ? challenge?.method === 'email' ? 'Ingresa el código que llegó a tu correo.' : 'Ingresa el código de tu aplicación de autenticación.'
     : step === 'setup' ? 'Revvy requiere un autenticador para el acceso administrativo.' : step === 'activate'
       ? setup?.provisioning_uri ? 'Añade la clave a tu autenticador y confirma el código de seis dígitos.' : 'Verifica tu método de seguridad actual.'
@@ -117,7 +134,7 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
                 onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={19} /> : <Eye size={19} />}</button>
             </div></label>}
             {setup?.provisioning_uri && step === 'activate' && <label>Clave del autenticador<input readOnly value={new URL(setup.provisioning_uri).searchParams.get('secret') || ''} /></label>}
-            {(step === 'factor' || step === 'activate') && <label>{recovery ? 'Código de recuperación' : 'Código de verificación'}
+            {(step === 'factor' || step === 'activate' || step === 'verify-email') && <label>{recovery ? 'Código de recuperación' : 'Código de verificación'}
               <input key={step + recovery} autoComplete="one-time-code" inputMode={recovery ? 'text' : 'numeric'}
                 pattern={recovery ? undefined : '[0-9]{6}'} maxLength={recovery ? 160 : 6} required value={proof}
                 onChange={event => setProof(event.target.value)} />
@@ -129,6 +146,7 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
               <button type="button" className="text-button" onClick={() => { setRecovery(value => !value); setProof(''); }}>{recovery ? 'Usar un código de verificación' : 'Usar un código de recuperación'}</button>
               {step === 'factor' && challenge?.method === 'email' && <button type="button" className="text-button" disabled={busy} onClick={resend}>Reenviar</button>}
             </div>}
+            {step === 'verify-email' && <button type="button" className="text-button" disabled={busy} onClick={resend}>Reenviar código</button>}
             {step !== 'login' && <BackLink onClick={back}>Volver al inicio de sesión</BackLink>}
           </form>}
         <p className="auth-foot"><ShieldCheck size={15} /> Acceso reservado a administradores de plataforma.</p>

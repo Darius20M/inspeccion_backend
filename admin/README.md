@@ -2,6 +2,8 @@
 
 Panel web de la misma API que usa Revvy. Las operaciones administrativas requieren una cuenta de plataforma con correo verificado y autenticador TOTP. El formulario permite configurar el autenticador si la cuenta administrativa aún no lo tiene.
 
+Si la plataforma todavía no tiene un administrador, crea la primera cuenta con `docker compose exec api python -m app.commands.bootstrap_admin --email <correo-nuevo> --name <nombre>` desde la carpeta del backend en el servidor. El comando pide la contraseña sin guardarla en el historial. La cuenta verifica su correo y activa el autenticador desde el panel.
+
 ## Desarrollo local
 
 Desde `admin`, ejecuta `npm ci` y `npm run dev`. El destino predeterminado es `http://127.0.0.1:18110`. Para trabajar con producción por SSH, reenvía el puerto de la API con `ssh -NT -L 127.0.0.1:18110:127.0.0.1:8110 <servidor>` y abre `http://localhost:5173`.
