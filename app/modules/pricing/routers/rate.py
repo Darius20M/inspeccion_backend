@@ -9,6 +9,7 @@ from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
+from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.pricing.repositories.rate import (
     available_rates,
@@ -98,7 +99,7 @@ async def upsert_rate(
     return await store_rate(db, provider.id, service_type_id, vehicle_class_id, modality, data, actor.id, market.currency)
 
 
-@router.post("/quotes", status_code=201, response_model=QuoteView)
+@router.post("/quotes", status_code=201, response_model=QuoteView, dependencies=[Depends(require_module("customer_booking"))])
 async def quote_inspection(data: QuoteInput, db: Database, identity: CurrentUser):
     return await create_quote(db, identity.user.id, data)
 
@@ -108,6 +109,6 @@ async def read_quote(quote_id: UUID, db: Database, identity: CurrentUser):
     return await load_quote(db, identity.user.id, quote_id)
 
 
-@router.post("/price-estimates", response_model=EstimateView)
+@router.post("/price-estimates", response_model=EstimateView, dependencies=[Depends(require_module("customer_booking"))])
 async def estimate_inspection(data: EstimateInput, db: Database, identity: CurrentUser):
     return await range_estimate(db, identity.user.id, data)

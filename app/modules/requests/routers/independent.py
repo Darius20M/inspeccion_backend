@@ -7,6 +7,7 @@ from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.platform.settings import require_module
 from app.modules.requests.schemas.independent import IndependentCreate, IndependentView
 from app.modules.requests.schemas.inspection_request import CancelRequest
 from app.modules.requests.services.independent import (
@@ -22,7 +23,7 @@ IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=8, ma
                                        pattern=r"^[A-Za-z0-9_.:-]+$")]
 
 
-@router.post("", status_code=201, response_model=IndependentView)
+@router.post("", status_code=201, response_model=IndependentView, dependencies=[Depends(require_module("customer_booking"))])
 async def submit_independent_request(
     data: IndependentCreate, key: IdempotencyKey, response: Response, db: Database, identity: CurrentUser,
 ):

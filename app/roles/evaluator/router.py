@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Request, Response, WebSocket
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.platform.settings import require_module
 from app.roles.evaluator import service
 from app.roles.evaluator.realtime import serve
 from app.roles.evaluator.schemas import Assignment, RequestAddress, SearchCommand, Snapshot, StartSearch, UpdatePosition
@@ -23,7 +24,7 @@ async def search_status(db: Database, identity: CurrentUser):
     return await service.snapshot(db, identity.user.id, identity.session.id)
 
 
-@http.post("/search/start", response_model=Snapshot)
+@http.post("/search/start", response_model=Snapshot, dependencies=[Depends(require_module("evaluator_search"))])
 async def start_search(data: StartSearch, db: Database, identity: CurrentUser, request: Request):
     await confirm_current_session(db, identity)
     await service.start(db, identity.user.id, identity.session.id, data)
@@ -39,7 +40,7 @@ async def stop_search(data: SearchCommand, db: Database, identity: CurrentUser, 
     return await service.snapshot(db, identity.user.id, identity.session.id)
 
 
-@http.put("/search/location", response_model=Snapshot)
+@http.put("/search/location", response_model=Snapshot, dependencies=[Depends(require_module("evaluator_search"))])
 async def update_search_location(data: UpdatePosition, db: Database, identity: CurrentUser, request: Request):
     await confirm_current_session(db, identity)
     await service.touch(db, identity.user.id, identity.session.id, data.search_id, data)
@@ -59,7 +60,7 @@ async def evaluator_request_address(request_id: UUID, response: Response, db: Da
     return RequestAddress(address=address)
 
 
-@http.post("/requests/{request_id}/accept", response_model=Assignment)
+@http.post("/requests/{request_id}/accept", response_model=Assignment, dependencies=[Depends(require_module("evaluator_search"))])
 async def accept_request(request_id: UUID, data: SearchCommand, db: Database, identity: CurrentUser, request: Request):
     await confirm_current_session(db, identity)
     result = await service.accept(db, identity.user.id, identity.session.id, request_id, data.search_id)

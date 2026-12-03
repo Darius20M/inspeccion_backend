@@ -16,6 +16,7 @@ from app.modules.eligibility.routers.coverage import router as coverage
 from app.modules.inspections.routers.inspection import router as inspections
 from app.modules.markets.routers.market import router as markets
 from app.modules.payments.routers.payment import router as payments
+from app.modules.platform.router import router as platform
 from app.modules.pricing.routers.rate import router as pricing
 from app.modules.proposals.routers.proposal import router as proposals
 from app.modules.providers.routers.provider import router as providers
@@ -37,6 +38,7 @@ router.include_router(auth)
 router.include_router(me)
 router.include_router(companies)
 router.include_router(admin)
+router.include_router(platform)
 router.include_router(catalog)
 router.include_router(markets)
 router.include_router(providers)

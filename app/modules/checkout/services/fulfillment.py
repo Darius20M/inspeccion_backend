@@ -27,6 +27,7 @@ from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
+from app.modules.platform.settings import ensure_module
 from app.modules.pricing.models.rate import ProviderRate, Quote, RateVersion
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
@@ -450,6 +451,8 @@ async def respond(
         await db.flush()
         await advance(db, checkout, quote)
         return {"status": "declined"}
+    if provider.company_id is None:
+        await ensure_module(db, "evaluator_agenda" if quote.timing == "scheduled" else "evaluator_search")
     if (provider.company_id is not None) != (evaluator_id is not None):
         raise HTTPException(422, detail={"code": "COMPANY_TECHNICIAN_REQUIRED" if provider.company_id
                                          else "INDEPENDENT_TECHNICIAN_FIXED"})

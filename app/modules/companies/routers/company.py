@@ -9,6 +9,7 @@ from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.companies.schemas.company import (
     AcceptInvitation, AccountStatus, InvitationInput, InvitationView, MembershipStatus, MemberView, Review,
 )
+from app.modules.platform.settings import require_module
 from app.modules.companies.services import company
 
 router = APIRouter(prefix="/companies", tags=["companies"], dependencies=[Depends(auth_ip_budget)])
@@ -36,13 +37,13 @@ async def list_invitations(
     return await company.list_invitations(db, company_id, identity.user.id, after, limit)
 
 
-@router.post("/{company_id}/invitations", status_code=202, response_model=InvitationView)
+@router.post("/{company_id}/invitations", status_code=202, response_model=InvitationView, dependencies=[Depends(require_module("company_team"))])
 async def create_invitation(company_id: UUID, data: InvitationInput, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     return await company.invite(db, company_id, user, str(data.email).casefold(), data.role)
 
 
-@router.post("/{company_id}/invitations/{invitation_id}/resend", status_code=202, response_model=InvitationView)
+@router.post("/{company_id}/invitations/{invitation_id}/resend", status_code=202, response_model=InvitationView, dependencies=[Depends(require_module("company_team"))])
 async def resend_invitation(company_id: UUID, invitation_id: UUID, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     return await company.manage_invitation(db, company_id, invitation_id, user.id, resend=True)
@@ -61,7 +62,7 @@ async def accept_invitation(data: AcceptInvitation, db: Database, identity: Curr
     return {"company_id": member.company_id, "role": member.role, "active": member.active}
 
 
-@router.patch("/{company_id}/members/{user_id}")
+@router.patch("/{company_id}/members/{user_id}", dependencies=[Depends(require_module("company_team"))])
 async def update_member(company_id: UUID, user_id: UUID, data: MembershipStatus, db: Database,
                         identity: CurrentUser):
     user = await confirm_current_session(db, identity)

@@ -10,6 +10,7 @@ from app.modules.bookings.models.scheduled import ScheduledRequest
 from app.modules.bookings.schemas.scheduled import ScheduledCreate, ScheduledDecision, ScheduledSlot, ScheduledView
 from app.modules.bookings.services import scheduled
 from app.modules.catalog.routers.service_type import PageLimit
+from app.modules.platform.settings import ensure_module, require_module
 from app.modules.pricing.services.quote import require_customer
 from app.modules.providers.services.provider import require_independent
 from app.modules.requests.schemas.inspection_request import CancelRequest
@@ -25,7 +26,7 @@ async def own_requests(db: Database, identity: CurrentUser, after: UUID | None =
     return await scheduled.page(db, ScheduledRequest.customer_id == actor, actor, after, limit, starts_at_desc=starts_at_desc)
 
 
-@router.post("/me/scheduled-requests", response_model=ScheduledView, status_code=201)
+@router.post("/me/scheduled-requests", response_model=ScheduledView, status_code=201, dependencies=[Depends(require_module("customer_booking"))])
 async def publish_request(data: ScheduledCreate, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     return await scheduled.publish(db, user.id, data)
@@ -80,11 +81,12 @@ async def evaluator_requests(
         else:
             scope &= ScheduledRequest.booking_id.is_not(None)
         return await scheduled.page(db, scope, actor, after, limit)
+    await ensure_module(db, "evaluator_agenda")
     scope, provider = await scheduled.open_scope(db, actor)
     return await scheduled.page(db, scope, actor, after, limit, preview_provider=provider)
 
 
-@router.post("/evaluator/scheduled-requests/{request_id}/accept", response_model=ScheduledView)
+@router.post("/evaluator/scheduled-requests/{request_id}/accept", response_model=ScheduledView, dependencies=[Depends(require_module("evaluator_agenda"))])
 async def evaluator_accept(request_id: UUID, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     return await scheduled.accept(db, request_id, user.id)

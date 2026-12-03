@@ -1,0 +1,22 @@
+# Revvy · Administración
+
+Panel web de la misma API que usa Revvy. Las operaciones administrativas requieren una cuenta de plataforma con correo verificado y autenticador TOTP. El formulario permite configurar el autenticador si la cuenta administrativa aún no lo tiene.
+
+## Desarrollo local
+
+Desde `admin`, ejecuta `npm ci` y `npm run dev`. El destino predeterminado es `http://127.0.0.1:18110`. Para trabajar con producción por SSH, reenvía el puerto de la API con `ssh -NT -L 127.0.0.1:18110:127.0.0.1:8110 <servidor>` y abre `http://localhost:5173`.
+
+El proxy toma la clave de aplicación de `REVVY_APP_KEY` o del `.env` local de `inspeccion_app`. Para una API de desarrollo diferente configura `REVVY_API_TARGET` y `REVVY_UPSTREAM_ORIGIN` en el entorno del proceso. Usa un destino HTTPS o un puerto local reenviado por SSH. El proxy valida el origen del navegador e inyecta la clave.
+
+## Producción
+
+Aplica `alembic upgrade head` y despliega la API del mismo commit. El Compose de este directorio conecta el panel a la red de la API y escucha en `127.0.0.1:18112` del servidor. Pasa la clave de aplicación al proceso de Compose como `REVVY_APP_KEY`. Nunca se incluye en el JavaScript del navegador.
+
+Puedes abrir el panel con `ssh -NT -L 127.0.0.1:18112:127.0.0.1:18112 <servidor>` y acceder a `http://localhost:18112`. El puerto escucha únicamente en la interfaz local del servidor.
+
+## Operación
+
+- **Usuarios y empresas** permite revisar perfiles y cambiar el acceso. Para conceder acceso administrativo a otra cuenta, esta debe estar activa, verificada y tener TOTP.
+- **Criterios** configura el mínimo en DOP y la antigüedad de conciliación para retiros del evaluador y liquidaciones simuladas. Los valores iniciales son cero.
+- **Módulos** controla la búsqueda en vivo y las oportunidades nuevas del evaluador, la creación de reservas y la gestión de equipos. Los módulos están habilitados inicialmente. Las reservas y asignaciones que ya existen conservan su acceso.
+- **Checklists** publica versiones por tipo de servicio. **Auditoría** lista los eventos registrados por la API.

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from app.modules.markets.models.market import Market
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.models.withdrawal import PayoutAccount, Withdrawal, WithdrawalAllocation
 from app.modules.payments.services.balance import allocated_amount, provider_available
+from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.services.provider import require_independent
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -161,6 +162,9 @@ async def withdrawal_plan(db: AsyncSession, user_id: UUID, provider: Provider | 
         raise fail("WITHDRAWAL_EVALUATIONS_REQUIRED")
     if not provider:
         raise fail("WITHDRAWAL_INSUFFICIENT_BALANCE")
+    criteria = await payout_criteria(db)
+    if currency == "DOP" and amount < criteria.minimum_dop_minor:
+        raise fail("PAYOUT_MINIMUM_NOT_REACHED")
     used = allocated_amount()
     settled = exists(select(PaymentEntry.checkout_id).where(
         PaymentEntry.checkout_id == Payment.checkout_id, PaymentEntry.kind == "settlement",
@@ -171,6 +175,8 @@ async def withdrawal_plan(db: AsyncSession, user_id: UUID, provider: Provider | 
         Payment.provider_id == provider.id, Payment.currency == currency, Payment.status == "captured",
         PaymentEntry.provider_minor > used, ~settled,
     ).order_by(PaymentEntry.created_at, Payment.checkout_id)
+    if criteria.reconciliation_age_days:
+        query = query.where(Payment.reconciled_at <= now() - timedelta(days=criteria.reconciliation_age_days))
     credits = (await db.execute(query.with_for_update(of=Payment) if lock else query)).all()
     if amount > await provider_available(db, provider.id, currency):
         raise fail("WITHDRAWAL_INSUFFICIENT_BALANCE")

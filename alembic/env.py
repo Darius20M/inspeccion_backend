@@ -27,6 +27,7 @@ from app.modules.ledger.models import entry  # noqa: F401
 from app.modules.markets.models import market  # noqa: F401
 from app.modules.memberships.models import membership  # noqa: F401
 from app.modules.payments.models import payment, withdrawal  # noqa: F401
+from app.modules.platform import settings as platform_settings  # noqa: F401
 from app.modules.pricing.models import rate  # noqa: F401
 from app.modules.proposals.models import proposal  # noqa: F401
 from app.modules.providers.models import provider  # noqa: F401

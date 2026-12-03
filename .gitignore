@@ -3,6 +3,7 @@
 !.env.example
 !.env.*.example
 .venv/
+.venv-local/
 __pycache__/
 *.py[cod]
 *.egg-info/

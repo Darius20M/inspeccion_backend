@@ -1,4 +1,4 @@
-from datetime import UTC
+from datetime import UTC, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -12,6 +12,7 @@ from app.modules.checkout.repositories.customer_confirmation import accepted_off
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment, Settlement
 from app.modules.payments.services.balance import allocated_amount, provider_available
+from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
 
 
@@ -157,6 +158,8 @@ async def refund(db: AsyncSession, checkout_id: UUID) -> Payment:
 async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: UUID) -> Settlement:
     if not await db.get(Provider, provider_id, with_for_update=True):
         raise HTTPException(404, detail={"code": "PROVIDER_NOT_FOUND"})
+    criteria = await payout_criteria(db)
+    timestamp = now()
     already_settled = exists(select(PaymentEntry.checkout_id).where(
         PaymentEntry.checkout_id == Payment.checkout_id, PaymentEntry.kind == "settlement",
     ).correlate(Payment))
@@ -166,7 +169,8 @@ async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: U
             PaymentEntry, (PaymentEntry.checkout_id == Payment.checkout_id) & (PaymentEntry.kind == "capture"),
         ).where(
             Payment.provider_id == provider_id, Payment.currency == currency, Payment.status == "captured",
-            Payment.reconciled_at.is_not(None), remaining_credit > 0, ~already_settled,
+            Payment.reconciled_at <= timestamp - timedelta(days=criteria.reconciliation_age_days),
+            remaining_credit > 0, ~already_settled,
         ).order_by(Payment.checkout_id).limit(500).with_for_update(of=Payment, skip_locked=True)
     )).all()
     available = await provider_available(db, provider_id, currency)
@@ -177,8 +181,11 @@ async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: U
             available -= amount
     if not rows:
         raise HTTPException(409, detail={"code": "NO_SETTLEABLE_BALANCE"})
-    settlement = Settlement(provider_id=provider_id, currency=currency,
-                            amount_minor=sum(amount for _, amount in rows), created_at=now(), created_by=actor_id)
+    amount = sum(value for _, value in rows)
+    if currency == "DOP" and amount < criteria.minimum_dop_minor:
+        raise HTTPException(409, detail={"code": "PAYOUT_MINIMUM_NOT_REACHED"})
+    settlement = Settlement(provider_id=provider_id, currency=currency, amount_minor=amount,
+                            created_at=timestamp, created_by=actor_id)
     db.add(settlement)
     await db.flush()
     for payment, amount in rows:

@@ -14,6 +14,7 @@ from app.modules.bookings.services.booking import (
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
 from app.modules.companies.services.company import company_access
+from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import request_page
@@ -45,7 +46,7 @@ async def customer_requests(db: Database, identity: CurrentUser, before: UUID | 
     return [{**request_view(record).model_dump(), **vehicles.get(record.quote.id, {})} for record in records]
 
 
-@router.post("/inspection-requests", status_code=201, response_model=RequestView)
+@router.post("/inspection-requests", status_code=201, response_model=RequestView, dependencies=[Depends(require_module("customer_booking"))])
 async def submit_request(data: CreateRequest, response: Response, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     result, created = await create_request(db, user.id, data.quote_id)

@@ -28,6 +28,7 @@ from app.modules.requests.schemas.inspection_request import CancelRequest
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.services.catalog_photos import photo_url
 
+from app.modules.platform.settings import ensure_module, require_module
 router = APIRouter(tags=["checkout"], dependencies=[Depends(auth_ip_budget)])
 POLICY = "/admin/checkout-policies/{market_id}/{service_id}/{vehicle_id}/{modality}"
 
@@ -64,14 +65,14 @@ async def write_technician_capabilities(
     return await policy.update_technician(db, evaluator_id, data.capabilities, actor.id)
 
 
-@router.post("/checkout-options")
+@router.post("/checkout-options", dependencies=[Depends(require_module("customer_booking"))])
 async def find_checkout_options(data: SearchInput, db: Database, identity: CurrentUser):
     _, rules, _, matches = await search.search(db, identity.user.id, data)
     return [search.match_view(match, search.price_match(rules, data, match, automatic=False, extras=set()))
             for match in matches]
 
 
-@router.post("/checkout-base-estimate")
+@router.post("/checkout-base-estimate", dependencies=[Depends(require_module("customer_booking"))])
 async def base_estimate(data: GuidedSearchInput, db: Database, identity: CurrentUser):
     await require_customer(db, identity.user.id)
     market = await db.get(Market, data.market_id)
@@ -88,18 +89,18 @@ async def base_estimate(data: GuidedSearchInput, db: Database, identity: Current
     return {"base_minor": base, "currency": market.currency}
 
 
-@router.post("/checkout-search", response_model=GuidedSearchView)
+@router.post("/checkout-search", response_model=GuidedSearchView, dependencies=[Depends(require_module("customer_booking"))])
 async def find_checkout_alternatives(data: GuidedSearchInput, db: Database, identity: CurrentUser):
     return await alternatives.guided_search(db, identity.user.id, data)
 
 
-@router.post("/checkout-quotes", status_code=201, response_model=CheckoutQuoteView)
+@router.post("/checkout-quotes", status_code=201, response_model=CheckoutQuoteView, dependencies=[Depends(require_module("customer_booking"))])
 async def preview_checkout(data: CheckoutInput, db: Database, identity: CurrentUser):
     quote, version = await search.preview(db, identity.user.id, data)
     return fulfillment.quote_view(quote, version)
 
 
-@router.post("/checkout-quotes/{checkout_id}/confirm", status_code=201, response_model=CheckoutView)
+@router.post("/checkout-quotes/{checkout_id}/confirm", status_code=201, response_model=CheckoutView, dependencies=[Depends(require_module("customer_booking"))])
 async def confirm_checkout(checkout_id: UUID, data: Confirmation, response: Response, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
     await require_customer(db, actor.id)
@@ -208,6 +209,8 @@ async def customer_activity_checkout(checkout_id: UUID, db: Database, identity: 
 @router.get("/evaluator/scheduled-checkout-offers", response_model=list[ScheduledCheckoutOfferView])
 async def evaluator_scheduled_checkouts(db: Database, identity: CurrentUser, assigned: bool = False,
                                         after: UUID | None = None, limit: PageLimit = 20):
+    if not assigned:
+        await ensure_module(db, "evaluator_agenda")
     return await appointments.evaluator_appointments(db, identity.user.id, assigned, after, limit)
 
 
