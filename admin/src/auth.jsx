@@ -28,11 +28,14 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
     acceptTokens(tokens);
     try {
       const person = validateAdmin(await api('/auth/me'));
-      if (person.mfa.method !== 'totp') {
+      const access = await api('/admin/service-types?limit=1').then(() => true, (issue) => {
+        if (issue.code === 'PLATFORM_TOTP_REQUIRED' && person.mfa.method !== 'totp') return false;
+        throw issue;
+      });
+      if (!access) {
         setStep('setup');
         return;
       }
-      await api('/admin/service-types?limit=1');
       setPassword('');
       onConnected(person);
     } catch (issue) {

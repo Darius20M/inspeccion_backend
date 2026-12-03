@@ -2,6 +2,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +32,8 @@ class Settings(BaseSettings):
     otp_secret: SecretStr | None = Field(default=None, min_length=48)
     mail_encryption_key: SecretStr | None = None
     totp_encryption_key: SecretStr | None = None
+    private_admin_user_id: UUID | None = None
+    private_admin_gateway_key: SecretStr | None = Field(default=None, min_length=48)
     access_token_minutes: int = Field(default=15, ge=1, le=60)
     session_days: int = Field(default=7, ge=1, le=30)
     auth_allowed_origins: list[str] = Field(default_factory=list)

@@ -1,6 +1,6 @@
 # Revvy · Administración
 
-Panel web de la misma API que usa Revvy. Las operaciones administrativas requieren una cuenta de plataforma con correo verificado y autenticador TOTP. El formulario permite configurar el autenticador si la cuenta administrativa aún no lo tiene.
+Panel web de la misma API que usa Revvy. Por defecto, las operaciones administrativas requieren una cuenta de plataforma con correo verificado y autenticador TOTP. El formulario permite configurar el autenticador si la cuenta administrativa aún no lo tiene.
 
 Si la plataforma todavía no tiene un administrador, crea la primera cuenta con `docker compose exec api python -m app.commands.bootstrap_admin --email <correo-nuevo> --name <nombre>` desde la carpeta del backend en el servidor. El comando pide la contraseña sin guardarla en el historial. La cuenta verifica su correo y activa el autenticador desde el panel.
 
@@ -15,6 +15,8 @@ El proxy toma la clave de aplicación de `REVVY_APP_KEY` o del `.env` local de `
 Aplica `alembic upgrade head` y despliega la API del mismo commit. El Compose de este directorio conecta el panel a la red de la API y escucha en `127.0.0.1:18112` del servidor. Pasa la clave de aplicación al proceso de Compose como `REVVY_APP_KEY`. Nunca se incluye en el JavaScript del navegador.
 
 Puedes abrir el panel con `ssh -NT -L 127.0.0.1:18112:127.0.0.1:18112 <servidor>` y acceder a `http://localhost:18112`. El puerto escucha únicamente en la interfaz local del servidor.
+
+Si la API configura `PRIVATE_ADMIN_USER_ID` para una cuenta ya verificada, esa cuenta debe usar el panel por el túnel SSH para toda operación administrativa. La API y el proxy del panel comparten `PRIVATE_ADMIN_GATEWAY_KEY` mediante `/etc/revvy/admin-access.env` con permisos privados. El proxy recibe esa clave desde el archivo del servidor y la añade a sus solicitudes internas. La API sigue comprobando el rol y una sesión web. Para usar Vite con este acceso, configura `REVVY_API_TARGET` y `REVVY_UPSTREAM_ORIGIN` como `http://127.0.0.1:18112` en el entorno local.
 
 ## Operación
 

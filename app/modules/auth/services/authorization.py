@@ -1,5 +1,6 @@
 from hmac import compare_digest
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -86,9 +87,23 @@ async def authenticate_bearer(
 CurrentUser = Annotated[Principal, Depends(authenticate_bearer)]
 
 
-async def require_platform_admin(db: Database, identity: CurrentUser) -> Principal:
+def is_private_admin(user_id: UUID) -> bool:
+    return get_settings().private_admin_user_id == user_id
+
+
+def is_private_admin_gateway(request: Request) -> bool:
+    key = get_settings().private_admin_gateway_key
+    supplied = request.headers.get("x-revvy-admin-gateway", "")
+    return key is not None and compare_digest(supplied.encode(), key.get_secret_value().encode())
+
+
+async def require_platform_admin(db: Database, identity: CurrentUser, request: Request) -> Principal:
     if not await is_platform_admin(db, identity.user.id):
         raise HTTPException(403, detail={"code": "PLATFORM_ADMIN_REQUIRED"})
+    if identity.session.client == "web" and is_private_admin(identity.user.id):
+        if not is_private_admin_gateway(request):
+            raise HTTPException(403, detail={"code": "PRIVATE_ADMIN_GATEWAY_REQUIRED"})
+        return identity
     if identity.session.client != "web" or not identity.session.mfa_verified or identity.user.mfa_method != "totp":
         raise HTTPException(403, detail={"code": "PLATFORM_TOTP_REQUIRED"})
     return identity

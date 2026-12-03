@@ -9,6 +9,7 @@ const port = Number(process.env.PORT || 18112);
 const target = new URL(process.env.REVVY_API_TARGET || 'http://127.0.0.1:18110');
 const upstreamOrigin = process.env.REVVY_UPSTREAM_ORIGIN || 'http://127.0.0.1:8110';
 const appKey = process.env.REVVY_APP_KEY;
+const privateGatewayKey = process.env.PRIVATE_ADMIN_GATEWAY_KEY;
 if (!appKey) throw new Error('Falta REVVY_APP_KEY.');
 if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Destino de API inválido.');
 
@@ -31,6 +32,7 @@ function issue(res, status, code) {
 function proxy(req, res, path) {
   const allowed = ['accept', 'authorization', 'content-type', 'content-length', 'cookie', 'x-csrf-token'];
   const forwarded = { 'app-key': appKey, origin: upstreamOrigin };
+  if (privateGatewayKey) forwarded['x-revvy-admin-gateway'] = privateGatewayKey;
   for (const key of allowed) if (req.headers[key]) forwarded[key] = req.headers[key];
   const connect = target.protocol === 'https:' ? requestTls : request;
   const outgoing = connect(new URL(path, target.origin), { method: req.method, headers: forwarded, timeout: 15000 }, upstream => {

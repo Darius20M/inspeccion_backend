@@ -2,6 +2,9 @@ services:
   revvy-admin:
     build: .
     restart: unless-stopped
+    env_file:
+      - path: /etc/revvy/admin-access.env
+        required: false
     environment:
       BIND: 0.0.0.0
       PORT: 18112

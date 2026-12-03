@@ -17,7 +17,9 @@ from app.modules.auth.services.authentication import (
     authenticate, change_password, confirm_current_session, create_session, delete_cookies,
     evaluator_application, login_challenge, refresh_session, register, request_ip,
 )
-from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget, profile
+from app.modules.auth.services.authorization import (
+    CurrentUser, auth_ip_budget, is_private_admin, is_private_admin_gateway, profile,
+)
 from app.modules.users.models.user import UserRole
 
 auth = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(auth_ip_budget)])
@@ -66,8 +68,12 @@ async def login(data: Login, request: Request, response: Response, db: Database)
     if data.client == "mobile" and request.headers.get("origin"):
         raise HTTPException(403, detail={"code": "INVALID_CLIENT"})
     user = await authenticate(db, str(data.email).casefold(), data.password)
-    if data.client == "mobile" and await is_platform_admin(db, user.id):
-        raise HTTPException(403, detail={"code": "PLATFORM_WEB_REQUIRED"})
+    if await is_platform_admin(db, user.id):
+        if is_private_admin(user.id):
+            if data.client == "web" and not is_private_admin_gateway(request):
+                raise HTTPException(403, detail={"code": "PRIVATE_ADMIN_GATEWAY_REQUIRED"})
+        elif data.client == "mobile":
+            raise HTTPException(403, detail={"code": "PLATFORM_WEB_REQUIRED"})
     if user.mfa_method:
         return await login_challenge(db, user, data.client, request_ip(request))
     return await create_session(db, user, data.client, request, response, mfa_verified=False)

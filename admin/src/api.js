@@ -14,6 +14,7 @@ const codes = {
   EMAIL_NOT_VERIFIED: 'Verifica el correo de esta cuenta antes de entrar.',
   PLATFORM_ADMIN_REQUIRED: 'Tu cuenta necesita el rol de administrador de plataforma.',
   PLATFORM_TOTP_REQUIRED: 'Activa el autenticador para entrar al panel.',
+  PRIVATE_ADMIN_GATEWAY_REQUIRED: 'Abre el panel mediante el túnel SSH para entrar con esta cuenta.',
   ADMIN_ACCESS_REQUIREMENTS: 'La cuenta debe estar activa, con correo verificado y autenticador configurado.',
   SELF_STATUS_CHANGE_FORBIDDEN: 'Tu propio acceso se administra desde otra cuenta.',
   APP_KEY_MISSING: 'Falta configurar la clave pública de Revvy en el servidor local.',
