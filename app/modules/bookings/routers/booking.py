@@ -63,12 +63,12 @@ async def assigned_bookings(
 
 
 @router.get("/bookings/{booking_id}", response_model=BookingDetailView, response_model_exclude_unset=True)
-async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser):
+async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser, include_evaluator_details: bool = False):
     actor = identity.user.id
-    assigned = and_(assigned_evaluator_access(actor), ~awaiting_customer_confirmation(InspectionRequest.id))
-    statement = request_records().add_columns(assigned.label("assigned")).where(
-        Booking.id == booking_id, booking_access(actor, include_cancelled=True),
-    )
+    statement = request_records().where(Booking.id == booking_id, booking_access(actor, include_cancelled=True))
+    if include_evaluator_details:
+        assigned = and_(assigned_evaluator_access(actor), ~awaiting_customer_confirmation(InspectionRequest.id))
+        statement = statement.add_columns(assigned.label("assigned"))
     row = (await db.execute(statement)).one_or_none()
     if row is None:
         raise booking_not_found()
@@ -77,7 +77,7 @@ async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser):
     if record.quote.customer_id == actor:
         vehicles = await activity_vehicles(db, [record.quote.id])
         result.update(vehicles.get(record.quote.id, {}))
-    elif row.assigned:
+    elif include_evaluator_details and row.assigned:
         result["evaluator_details"] = await evaluator_booking_details(db, record)
     return result
 

@@ -98,7 +98,9 @@ def test_inspection_details_only_include_customer_contact_for_the_assigned_evalu
                               arrived_at=arrived, received_at=arrived))
 
     run(details_fixture)
-    endpoint = f"/bookings/{booking['id']}"
+    booking_url = f"/bookings/{booking['id']}"
+    assert expect(call(client, booking_url, auth=actor["team"], method="GET")) == booking
+    endpoint = booking_url + "?include_evaluator_details=true"
     detail = expect(call(client, endpoint, auth=actor["team"], method="GET"))["evaluator_details"]
     assert detail["customer"] == {"full_name": "customer", "email": "customer@example.com",
                                   "phone": "+1 809 555 0144", "city": "Santo Domingo"}
