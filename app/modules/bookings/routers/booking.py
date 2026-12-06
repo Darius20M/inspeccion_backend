@@ -7,8 +7,8 @@ from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.bookings.models.booking import Booking
-from app.modules.bookings.schemas.booking import BookingView, CustomerBookingView
-from app.modules.bookings.services.booking import booking_view
+from app.modules.bookings.schemas.booking import BookingDetailView, BookingView, CustomerBookingView
+from app.modules.bookings.services.booking import booking_view, evaluator_booking_details
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
@@ -18,6 +18,7 @@ from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import (
     RequestRecord,
+    assigned_evaluator_access,
     booking_access,
     request_page,
     request_records,
@@ -61,17 +62,23 @@ async def assigned_bookings(
     return [booking_view(record) for record in records]
 
 
-@router.get("/bookings/{booking_id}", response_model=CustomerBookingView, response_model_exclude_unset=True)
+@router.get("/bookings/{booking_id}", response_model=BookingDetailView, response_model_exclude_unset=True)
 async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser):
-    statement = request_records().where(Booking.id == booking_id, booking_access(identity.user.id, include_cancelled=True))
+    actor = identity.user.id
+    assigned = and_(assigned_evaluator_access(actor), ~awaiting_customer_confirmation(InspectionRequest.id))
+    statement = request_records().add_columns(assigned.label("assigned")).where(
+        Booking.id == booking_id, booking_access(actor, include_cancelled=True),
+    )
     row = (await db.execute(statement)).one_or_none()
     if row is None:
         raise booking_not_found()
-    record = RequestRecord(*row)
+    record = RequestRecord(*row[:5])
     result = booking_view(record).model_dump()
-    if record.quote.customer_id == identity.user.id:
+    if record.quote.customer_id == actor:
         vehicles = await activity_vehicles(db, [record.quote.id])
         result.update(vehicles.get(record.quote.id, {}))
+    elif row.assigned:
+        result["evaluator_details"] = await evaluator_booking_details(db, record)
     return result
 
 

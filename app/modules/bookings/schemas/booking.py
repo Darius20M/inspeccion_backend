@@ -2,6 +2,8 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from pydantic import BaseModel
+
 from app.modules.requests.schemas.inspection_request import (
     EvaluatorView,
     FulfillmentView,
@@ -21,3 +23,26 @@ class CustomerBookingView(BookingView):
     checkout_id: UUID | None = None
     vehicle_description: str | None = None
     vehicle_photo_url: str | None = None
+
+
+class AssignedCustomerContact(BaseModel):
+    full_name: str
+    email: str
+    phone: str | None
+    city: str | None
+
+
+class EvaluatorBookingDetails(BaseModel):
+    customer: AssignedCustomerContact
+    meeting_address: str | None
+    vehicle_description: str | None
+    vehicle_class: str
+    service_name: str
+    timezone: str
+    requested_at: datetime
+    departed_at: datetime | None
+    arrived_at: datetime | None
+
+
+class BookingDetailView(CustomerBookingView):
+    evaluator_details: EvaluatorBookingDetails | None = None

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from PIL import Image
@@ -11,12 +11,14 @@ from sqlalchemy import select
 
 from app.core.security import now
 from app.integrations.storage import client as storage
+from app.modules.bookings.models.journey import BookingJourney
 from app.modules.inspections.models.report import InspectionReport
 from app.modules.inspections.services import inspection as inspection_service
 from app.modules.inspections.services import report as report_service
 from app.modules.inspections.services.report import render_pending_report
 from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import clean_evidence
+from app.modules.users.models.user import CustomerProfile
 from tests.integration import test_company_bookings as bookings_test
 from tests.integration import test_independent_dispatch as dispatch_test
 from tests.integration.test_authentication import call
@@ -81,6 +83,31 @@ def sample_photo():
         metadata[0x010E] = "sensitive metadata for testing"
         image.save(stream, format="JPEG", exif=metadata)
         return stream.getvalue()
+
+
+def test_inspection_details_only_include_customer_contact_for_the_assigned_evaluator(company_offer):
+    client, run, ids, actor, company_id, local, _, _ = company_offer
+    _, request = quote_and_submit(client, local, actor["customer"])
+    booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{request['id']}/assign",
+                          {"evaluator_id": str(ids["team"])}, auth=actor["owner"]), 201)
+
+    async def details_fixture(db):
+        db.add(CustomerProfile(user_id=ids["customer"], phone="+1 809 555 0144", city="Santo Domingo"))
+        arrived = now() - timedelta(minutes=5)
+        db.add(BookingJourney(booking_id=UUID(booking["id"]), departed_at=now() - timedelta(minutes=20),
+                              arrived_at=arrived, received_at=arrived))
+
+    run(details_fixture)
+    endpoint = f"/bookings/{booking['id']}"
+    detail = expect(call(client, endpoint, auth=actor["team"], method="GET"))["evaluator_details"]
+    assert detail["customer"] == {"full_name": "customer", "email": "customer@example.com",
+                                  "phone": "+1 809 555 0144", "city": "Santo Domingo"}
+    assert detail["requested_at"] and detail["departed_at"] and detail["arrived_at"]
+    assert detail["service_name"] and detail["vehicle_class"] and detail["timezone"]
+    assert detail["meeting_address"] is None
+    for person in ("customer", "owner"):
+        assert "evaluator_details" not in expect(call(client, endpoint, auth=actor[person], method="GET"))
+    assert call(client, endpoint, auth=actor["busy"], method="GET").status_code == 404
 
 
 def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_offer, fake_storage, monkeypatch):

@@ -15,7 +15,8 @@ from app.modules.availability.services.availability import (
     free_independent_evaluator,
 )
 from app.modules.bookings.models.booking import Booking
-from app.modules.bookings.schemas.booking import BookingView
+from app.modules.bookings.models.journey import BookingJourney
+from app.modules.bookings.schemas.booking import AssignedCustomerContact, BookingView, EvaluatorBookingDetails
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.calendar.repositories.calendar_block import (
     center_has_capacity,
@@ -23,6 +24,7 @@ from app.modules.calendar.repositories.calendar_block import (
 )
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.centers.models.center import Center, CenterService
+from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.models.inspection import Inspection
@@ -39,7 +41,7 @@ from app.modules.requests.services.inspection_request import (
     evaluator_view,
     fulfillment_view,
 )
-from app.modules.users.models.user import User
+from app.modules.users.models.user import CustomerProfile, User
 
 
 def booking_view(record: RequestRecord) -> BookingView:
@@ -49,6 +51,35 @@ def booking_view(record: RequestRecord) -> BookingView:
         status=record.request.status, confirmed_at=booking.confirmed_at.astimezone(UTC),
         evaluator=evaluator_view(booking, block),
         scheduled_publication=record.request.scheduled_publication,
+    )
+
+
+async def evaluator_booking_details(db: AsyncSession, record: RequestRecord) -> EvaluatorBookingDetails:
+    quote = record.quote
+    statement = (
+        select(
+            User.full_name, User.email, CustomerProfile.phone, CustomerProfile.city,
+            CheckoutQuote.details["meeting_address"].as_string().label("meeting_address"),
+            CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
+            VehicleClass.name.label("vehicle_class"), ServiceType.name.label("service_name"), Market.timezone,
+            BookingJourney.departed_at, BookingJourney.arrived_at,
+        )
+        .select_from(User)
+        .outerjoin(CustomerProfile, CustomerProfile.user_id == User.id)
+        .outerjoin(Checkout, Checkout.request_id == record.request.id)
+        .outerjoin(CheckoutQuote, CheckoutQuote.id == Checkout.id)
+        .outerjoin(BookingJourney, BookingJourney.booking_id == record.booking.id)
+        .join(VehicleClass, VehicleClass.id == record.rate.vehicle_class_id)
+        .join(ServiceType, ServiceType.id == record.rate.service_type_id)
+        .join(Market, Market.id == quote.market_id)
+        .where(User.id == quote.customer_id)
+    )
+    row = (await db.execute(statement)).one()
+    return EvaluatorBookingDetails(
+        customer=AssignedCustomerContact(full_name=row.full_name, email=row.email, phone=row.phone, city=row.city),
+        meeting_address=row.meeting_address, vehicle_description=row.vehicle_description,
+        vehicle_class=row.vehicle_class, service_name=row.service_name, timezone=row.timezone,
+        requested_at=record.request.created_at, departed_at=row.departed_at, arrived_at=row.arrived_at,
     )
 
 
