@@ -35,6 +35,7 @@ from app.modules.storage.services.evidence import photo_key, unavailable_storage
 
 CHECK_LABELS = {"pass": "Conforme", "fail": "Requiere atención", "not_applicable": "No aplica"}
 MAX_REPORT_ATTEMPTS = 6
+MAX_REPORT_DOWNLOAD_BYTES = 24 * 1024 * 1024
 
 
 def report_key(report: InspectionReport) -> str:
@@ -56,19 +57,38 @@ def report_view(report: InspectionReport) -> ReportView:
     )
 
 
-async def read_report(db: AsyncSession, access: InspectionAccess) -> ReportView:
+async def inspection_report_row(db: AsyncSession, access: InspectionAccess, *, lock: bool = False) -> InspectionReport:
     inspection = require_inspection(access)
-    report = await get_latest_report(db, inspection.id)
+    report = await get_latest_report(db, inspection.id, lock=lock)
     if report is None:
         raise HTTPException(404, detail={"code": "INSPECTION_REPORT_NOT_FOUND"})
-    return report_view(report)
+    return report
+
+
+async def read_report(db: AsyncSession, access: InspectionAccess) -> ReportView:
+    return report_view(await inspection_report_row(db, access))
+
+
+async def read_report_file(db: AsyncSession, access: InspectionAccess) -> bytes:
+    report = await inspection_report_row(db, access)
+    if report.status != "ready":
+        raise HTTPException(409, detail={"code": "INSPECTION_REPORT_PENDING" if report.status == "pending"
+                                        else "INSPECTION_REPORT_FAILED"})
+    if not report.size_bytes or report.size_bytes > MAX_REPORT_DOWNLOAD_BYTES:
+        raise unavailable_storage()
+    key, size, checksum = report_key(report), report.size_bytes, report.sha256
+    await db.commit()  # Release the connection before awaiting private storage.
+    try:
+        contents = await run_in_threadpool(storage.read_object, key, size)
+    except (storage.StorageUnavailable, storage.ObjectMissing, storage.InvalidObjectSize):
+        raise unavailable_storage() from None
+    if sha256(contents).hexdigest() != checksum:
+        raise unavailable_storage()
+    return contents
 
 
 async def retry_report(db: AsyncSession, access: InspectionAccess, actor_id: UUID) -> ReportView:
-    inspection = require_inspection(access)
-    report = await get_latest_report(db, inspection.id, lock=True)
-    if report is None:
-        raise HTTPException(404, detail={"code": "INSPECTION_REPORT_NOT_FOUND"})
+    report = await inspection_report_row(db, access, lock=True)
     if report.status == "failed":
         report.status = "pending"
         report.attempts = 0

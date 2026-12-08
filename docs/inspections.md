@@ -10,6 +10,8 @@ El flujo parte de una reserva confirmada, tanto de empresa como de un evaluador 
 4. Al entregar, el backend valida las respuestas obligatorias y las fotos requeridas. Si todavía hay una carga pendiente, el evaluador debe confirmarla o retirarla. La entrega congela el resultado, marca el bloque como completado y crea el trabajo del PDF en la misma transacción.
 5. El cliente y el gestor de la empresa autorizada pueden consultar el checklist entregado y sus fotos. El PDF pasa de `pending` a `ready` cuando el worker termina. Ante un fallo temporal, el worker reintenta. Una vez agotados los reintentos, el evaluador asignado puede volver a encolarlo.
 
+Al confirmar la entrega, el WebSocket del cliente actualiza `published_reports` con las entregas más recientes de su cuenta. El mismo dato está disponible en `GET /customer/active-state` al reconectar. La app usa el identificador de la cita para abrir el informe autenticado incluso mientras el PDF se prepara.
+
 Un campo de plantilla `check` acepta `pass`, `fail` o `not_applicable`. Un campo `text` acepta texto y `integer` acepta un número entero no negativo hasta 100 000 000. Cada respuesta puede llevar `note`. Para quitar una respuesta del borrador, envía `null` para su clave. El campo `notes` contiene observaciones generales. La API conserva el borrador en el servidor. La app puede encolar ediciones y cargas locales cuando implemente la sincronización sin conexión.
 
 ## Evidencias privadas en R2
@@ -39,6 +41,7 @@ Prefijo `/api/v1`. Todas las rutas requieren `app-key` y Bearer vigente. Los usu
 | `DELETE /inspections/{id}/evidence/{evidence_id}` | Retirar una evidencia del borrador. |
 | `POST /inspections/{id}/submit` | Entregar con `revision` y encolar un único informe. |
 | `GET /inspections/{id}/report` | Consultar estado y obtener enlace temporal cuando el PDF esté listo. |
+| `GET /inspections/{id}/report/file` | Descargar el PDF listo con la sesión autorizada. La respuesta se entrega sin caché y conserva la verificación de integridad del archivo publicado. |
 | `POST /inspections/{id}/report/retry` | Volver a encolar un informe que agotó sus reintentos. |
 
 ## Configuración y pruebas

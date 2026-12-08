@@ -38,3 +38,14 @@ async def active_reservations(db: AsyncSession, user_id: UUID):
         .order_by(Inspection.started_at.desc().nulls_last(), Quote.starts_at, Booking.id)
     )
     return (await db.execute(statement)).mappings().all()
+
+
+async def recently_published_reports(db: AsyncSession, user_id: UUID):
+    statement = (
+        customer_reservation_status(user_id)
+        .with_only_columns(Booking.id.label("booking_id"), Inspection.service_name, Inspection.submitted_at)
+        .where(Inspection.status == "submitted")
+        .order_by(Inspection.submitted_at.desc(), Inspection.id.desc())
+        .limit(20)
+    )
+    return (await db.execute(statement)).mappings().all()

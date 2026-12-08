@@ -11,6 +11,7 @@ from app.modules.eligibility.schemas.coverage import Coordinates
 class CenterInput(Coordinates):
     name: Title
     address: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+    entrance_instructions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)] | None = None
     capacity: Annotated[int, Field(ge=1, le=100, strict=True)]
     hours: WeeklyHours
     service_type_ids: Annotated[list[UUID], Field(min_length=1, max_length=40)]

@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
@@ -9,6 +10,7 @@ from PIL import Image
 from pypdf import PdfReader
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.security import now
 from app.integrations.storage import client as storage
 from app.modules.bookings.models.journey import BookingJourney
@@ -182,7 +184,25 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
                 auth=actor["team"]).json()["code"] == "INSPECTION_UPLOADS_PENDING"
     assert call(client, extra_path, method="DELETE", auth=actor["team"]).status_code == 204
 
-    submitted = expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"]))
+    active_state = "/customer/active-state"
+    initial = expect(call(client, active_state, method="GET", auth=actor["customer"]))
+    assert initial["published_reports"] == []
+    assert initial["reservations"][0]["booking_id"] == booking["id"]
+    ticket = expect(call(client, "/customer/realtime-ticket", auth=actor["customer"]))["ticket"]
+    monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "25")
+    get_settings.cache_clear()
+    with ThreadPoolExecutor(max_workers=1) as pool, client.websocket_connect("/api/v1/customer/realtime") as socket:
+        socket.send_json({"type": "authenticate", "ticket": ticket})
+        assert pool.submit(socket.receive_json).result(timeout=7) == initial
+        submitted = expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"]))
+        delivered = pool.submit(socket.receive_json).result(timeout=7)
+    assert delivered["reservations"] == []
+    assert delivered["published_reports"] == [{
+        "booking_id": booking["id"], "service_name": "Inspección precompra",
+        "submitted_at": datetime.fromisoformat(submitted["submitted_at"]).isoformat(),
+    }]
+    assert expect(call(client, active_state, method="GET", auth=actor["outsider"]))["published_reports"] == []
+    assert expect(call(client, f"/bookings/{booking['id']}/inspection", method="GET", auth=actor["customer"])) == submitted
     assert submitted["status"] == "submitted" and submitted["report_status"] == "pending"
     assert expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"])) == submitted
     assert call(client, endpoint, {"revision": 3, "notes": "alteración"},
@@ -191,6 +211,8 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert call(client, evidence + "/download", method="GET", auth=actor["outsider"]).status_code == 404
     assert expect(call(client, evidence + "/download", method="GET", auth=actor["customer"]))["download_url"]
     assert call(client, endpoint + "/report", method="GET", auth=actor["busy"]).status_code == 404
+    file_endpoint = endpoint + "/report/file"
+    assert call(client, file_endpoint, method="GET", auth=actor["customer"]).json()["code"] == "INSPECTION_REPORT_PENDING"
 
     write = storage.write_object
 
@@ -221,6 +243,17 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert ready["status"] == "ready"
     binary = fake_storage[urlsplit(ready["download_url"]).path.lstrip("/")]
     assert ready["size_bytes"] == len(binary) and ready["sha256"] == sha256(binary).hexdigest()
+    download = call(client, file_endpoint, method="GET", auth=actor["customer"])
+    assert download.status_code == 200 and download.content == binary
+    assert download.headers["content-type"] == "application/pdf"
+    assert download.headers["cache-control"] == "private, no-store"
+    assert call(client, file_endpoint, method="GET", auth=actor["outsider"]).status_code == 404
+    assert call(client, file_endpoint, method="GET", auth=actor["busy"]).status_code == 404
+    report_object = urlsplit(ready["download_url"]).path.lstrip("/")
+    fake_storage[report_object] = binary[:-1] + bytes([binary[-1] ^ 1])
+    corrupted = call(client, file_endpoint, method="GET", auth=actor["customer"])
+    assert corrupted.status_code == 503 and corrupted.json()["code"] == "INSPECTION_STORAGE_UNAVAILABLE"
+    fake_storage[report_object] = binary
     pdf = PdfReader(BytesIO(binary))
     text = "".join(page.extract_text() for page in pdf.pages)
     assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text

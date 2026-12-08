@@ -53,6 +53,7 @@ class JourneyView(BaseModel):
     can_route: bool = False
     can_start_inspection: bool = False
     center: QuoteCenter | None = None
+    entrance_instructions: str | None = None
     inspection_id: UUID | None
     timeline: list[JourneyStep]
     route: JourneyRouteView | None = None

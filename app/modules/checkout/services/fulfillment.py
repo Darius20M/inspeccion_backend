@@ -70,7 +70,8 @@ async def owned_quote(db: AsyncSession, checkout_id: UUID, customer_id: UUID, *,
     return quote
 
 
-async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote | None = None) -> dict:
+async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote | None = None, *,
+                        include_initial_route: bool = False) -> dict:
     if quote is None:
         quote = await db.get(CheckoutQuote, checkout.id)
     policy = await db.get(CheckoutPolicy, quote.policy_id)
@@ -80,7 +81,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
     route = None
     view = quote_view(quote, policy.version).model_dump()
     modality = quote.details["modality"]
-    if booking and (modality == "center" or checkout.status == "awaiting_customer"):
+    if booking and (modality == "center" or checkout.status == "awaiting_customer" or include_initial_route):
         offer = await db.scalar(accepted_offer(checkout.id))
         if modality == "center" and offer:
             booking_quote = await db.get(Quote, offer.booking_quote_id)
@@ -92,6 +93,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
         if checkout.status == "awaiting_customer" and offer:
             block = await db.get(CalendarBlock, booking.calendar_block_id)
             pending_evaluator = {"id": block.evaluator_id, "full_name": booking.evaluator_name}
+        if offer and (checkout.status == "awaiting_customer" or (include_initial_route and checkout.status == "assigned")):
             route = offer.details.get("route")
     return {
         **view, "modality": modality,
@@ -426,7 +428,7 @@ async def inbox(db: AsyncSession, actor_id: UUID, limit: int, company_id: UUID |
 
 async def respond(
     db: AsyncSession, actor_id: UUID, offer_id: UUID, accept: bool, evaluator_id: UUID | None = None,
-    route: dict | None = None,
+    route: dict | None = None, *, require_customer_confirmation: bool = False,
 ) -> dict:
     query = offer_records(actor_id).where(CheckoutOffer.id == offer_id, CheckoutOffer.notified_at.is_not(None))
     key = await db.scalar(query.with_only_columns(Checkout.id).with_for_update(of=Checkout))
@@ -469,10 +471,11 @@ async def respond(
         other.status = "queued"
     await db.flush()
     booking_id = await db.scalar(select(Booking.id).where(Booking.request_id == checkout.request_id))
-    if route is not None:
+    if route is not None or require_customer_confirmation:
         checkout.status = "awaiting_customer"
         checkout.next_action_at = None
-        offer.details = {**offer.details, "route": route}
+        if route is not None:
+            offer.details = {**offer.details, "route": route}
         return {"status": "awaiting_customer", "booking_id": booking_id}
     return {"status": checkout.status, "booking_id": booking_id}
 

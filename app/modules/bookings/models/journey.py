@@ -20,7 +20,8 @@ class BookingJourney(Base):
     __table_args__ = (
         CheckConstraint("(latitude IS NULL) = (longitude IS NULL)", name="ck_journey_coordinate_pair"),
         CheckConstraint(
-            "latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180 AND received_at IS NOT NULL",
+            "latitude IS NULL OR (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180 "
+            "AND received_at IS NOT NULL)",
             name="ck_journey_coordinate_bounds",
         ),
     )

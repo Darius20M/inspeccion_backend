@@ -137,6 +137,8 @@ Alembic usa la misma conexión que la API. Las migraciones se guardan en `alembi
 
 Las pruebas viven en `tests/integration/` y se ejecutan con `TEST_DATABASE_URL` apuntando a un PostgreSQL de pruebas. La suite crea y elimina esquemas desechables. Además hay pruebas del transporte SMTP contra un servidor local con TLS. [Ejecutar las pruebas de autenticación](docs/auth.md#pruebas).
 
+La revisión `0022_center_entrance` añade `entrance_instructions` como campo opcional en la gestión de centros. El cliente de una reserva confirmada recibe las indicaciones al consultar su trayecto. El seguimiento a domicilio conserva la hora de la última señal durante el trayecto cuando caducan las coordenadas, y la elimina de la respuesta si se detiene la ubicación compartida.
+
 `tests/integration/test_booking_journey.py` cubre asignación, desplazamiento, llegada, entrega y acceso a la ubicación. Para usar geometría vial real en esa prueba, configura `LIVE_TEST_OSRM_URL` con una instancia OSRM. Las coordenadas del recorrido se inyectan desde el test. La app móvil usa el GPS del dispositivo.
 
 ### Catálogo de vehículos

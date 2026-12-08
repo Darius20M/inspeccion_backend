@@ -94,10 +94,14 @@ def test_company_quotes_center_capacity_distance_versions_and_ownership(marketpl
     assert call(client, prefix + "/coverage", method="GET", auth=actor["outsider"]).status_code == 404
 
     fields = center_fields(service)
-    center = expect(call(client, prefix + "/centers", fields, auth=actor["owner"]), 201)
+    instructions = "Entrada por el parqueo lateral"
+    center = expect(call(client, prefix + "/centers", {**fields, "entrance_instructions": f"  {instructions}  "},
+                         auth=actor["owner"]), 201)
+    assert center["entrance_instructions"] == instructions
     assert call(client, f"{prefix}/centers/{center['id']}", fields, method="PUT",
                 auth=actor["outsider"]).status_code == 404
-    assert expect(call(client, prefix + "/centers", method="GET"))[0]["id"] == center["id"]
+    [public_center] = expect(call(client, prefix + "/centers", method="GET"))
+    assert public_center["id"] == center["id"] and public_center["entrance_instructions"] is None
     expect(call(client, "/me/availability", {"company_id": str(ids["company"]), "hours": HOURS},
                 auth=actor["team"], method="PUT"))
 
@@ -126,8 +130,9 @@ def test_company_quotes_center_capacity_distance_versions_and_ownership(marketpl
     assert "destination" not in original and "customer_id" not in original
     quote_path = f"/quotes/{original['id']}"
     assert call(client, quote_path, method="GET", auth=actor["outsider"]).status_code == 404
-    expect(call(client, f"{prefix}/centers/{center['id']}", {**fields, "address": "Otra dirección"},
-                method="PUT", auth=actor["owner"]))
+    saved_center = expect(call(client, f"{prefix}/centers/{center['id']}", {**fields, "address": "Otra dirección"},
+                               method="PUT", auth=actor["owner"]))
+    assert saved_center["entrance_instructions"] == instructions
     assert expect(call(client, quote_path, method="GET", auth=actor["customer"])) == original
 
     async def occupy(db):

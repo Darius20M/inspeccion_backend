@@ -274,7 +274,16 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
         item = await checkout_view(db, record, presence, exact=True)
     origin = Position(latitude=presence.latitude, longitude=presence.longitude)
     await db.commit()  # Never hold row locks or a pool connection while calling the routing provider.
-    route = None if item.selection and item.selection.modality == "center" else await shortest_driving_route(origin, item.position)
+    is_home = not item.selection or item.selection.modality == "home"
+    route = None
+    if is_home:
+        try:
+            route = await shortest_driving_route(origin, item.position)
+        except HTTPException as error:
+            if not isinstance(error.detail, dict) or error.detail.get("code") not in {
+                "DRIVING_ROUTE_NOT_FOUND", "MAPS_NOT_CONFIGURED", "MAPS_UNAVAILABLE",
+            }:
+                raise
     await db.get(User, user_id, with_for_update=True, populate_existing=True)
     await authorize_session(db, user_id, session_id)
     if (await db.get(AuthSession, session_id)).access_hash != expected_access_hash:
@@ -289,7 +298,8 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
     if route is not None and great_circle_meters((origin.latitude, origin.longitude), (presence.latitude, presence.longitude)) > 100:
         raise HTTPException(409, detail={"code": "ROUTE_ORIGIN_CHANGED"})
     # Existing checkout locks, payment authorization and calendar exclusion constraints remain authoritative.
-    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json") if route else None)
+    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json") if route else None,
+                                         require_customer_confirmation=is_home)
     result = Assignment(request=item, booking_id=response["booking_id"], status=response["status"], route=route, accepted_at=now())
     presence.active = False
     presence.assignment = result.model_dump(mode="json")

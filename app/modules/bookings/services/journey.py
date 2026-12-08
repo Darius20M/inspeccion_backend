@@ -12,6 +12,7 @@ from app.integrations.maps.client import Point
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.models.journey import BookingJourney
 from app.modules.bookings.schemas.journey import JourneyFix, JourneyRouteView, JourneyStep, JourneyView
+from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.inspections.models.inspection import Inspection
@@ -45,6 +46,7 @@ class Journey:
     route: JourneyRouteView | None = None
     scheduled_timezone: str | None = None
     immediate: bool = False
+    entrance_instructions: str | None = None
 
     @property
     def home(self) -> bool:
@@ -140,12 +142,15 @@ class Journey:
             evaluator_name=self.record.booking.evaluator_name,
             destination=coordinates(destination) if destination else None,
             position=coordinates(position) if position else None,
-            position_at=self.state.received_at.astimezone(UTC) if position else None,
+            position_at=(self.state.received_at.astimezone(UTC)
+                         if status == "en_route" and self.home and self.sharing_open(at) and self.state
+                         and self.state.received_at else None),
             starts_at=self.record.quote.starts_at.astimezone(UTC),
             can_share=self.may_publish and self.sharing_open(at) and destination is not None,
             can_route=self.center_route_open(at) and destination is not None,
             can_start_inspection=self.can_start_inspection(at),
             center=self.record.quote.center_snapshot if not self.home else None,
+            entrance_instructions=self.entrance_instructions if self.customer and destination and not self.home else None,
             inspection_id=self.inspection.id if self.inspection else None,
             timeline=steps,
             route=self.route,
@@ -155,9 +160,9 @@ class Journey:
 async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lock: bool = False) -> Journey:
     customer = Quote.customer_id == actor_id
     evaluator = assigned_evaluator_access(actor_id)
-    query = request_records().add_columns(Inspection, BookingJourney, customer, evaluator).outerjoin(
+    query = request_records().add_columns(Inspection, BookingJourney, customer, evaluator, Center.entrance_instructions).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
-    ).outerjoin(BookingJourney, BookingJourney.booking_id == Booking.id).where(
+    ).outerjoin(BookingJourney, BookingJourney.booking_id == Booking.id).outerjoin(Center, Center.id == Quote.center_id).where(
         Booking.id == booking_id, or_(customer, evaluator),
     )
     if lock:
@@ -168,7 +173,7 @@ async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lo
     row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
-    journey = Journey(RequestRecord(*row[:5]), *row[5:])
+    journey = Journey(RequestRecord(*row[:5]), *row[5:9], entrance_instructions=row[9])
     checkout = await db.scalar(select(Checkout).where(Checkout.request_id == journey.record.request.id))
     checkout_quote = await db.get(CheckoutQuote, checkout.id) if checkout else None
     journey.immediate = bool(checkout_quote and checkout_quote.timing == "now" and not journey.record.request.scheduled_publication)
@@ -221,6 +226,8 @@ def stop_sharing(journey: Journey) -> None:
         raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
     if journey.state:
         journey.state.latitude = journey.state.longitude = None
+        if journey.home:
+            journey.state.received_at = None
 
 
 async def purge_stale_positions(db: AsyncSession) -> None:

@@ -144,7 +144,7 @@ def test_request_address_resolves_the_customer_selected_point(live_market, monke
     assert auth.call(client, "/evaluator" + path, auth=token, method="GET").status_code == 404
 
 
-def test_route_failure_leaves_request_unassigned_and_retriable(live_market, monkeypatch):
+def test_unexpected_route_error_leaves_request_unassigned_and_retriable(live_market, monkeypatch):
     client, _, actors, slot, reviewers = live_market
     token = next(iter(reviewers.values()))
     request(client, token, "/search/start", POINT)
@@ -152,10 +152,10 @@ def test_route_failure_leaves_request_unassigned_and_retriable(live_market, monk
     state = request(client, token, "/search", method="GET")
     [item] = state["requests"]
     async def unavailable(*_):
-        raise HTTPException(503, detail={"code": "MAPS_UNAVAILABLE"})
+        raise HTTPException(503, detail={"code": "UNEXPECTED_ROUTING_ERROR"})
     monkeypatch.setattr(service, "shortest_driving_route", unavailable)
     response = auth.call(client, f'/evaluator/requests/{item["id"]}/accept', {"search_id": state["search_id"]}, auth=token)
-    assert response.status_code == 503
+    assert response.status_code == 503 and response.json()["code"] == "UNEXPECTED_ROUTING_ERROR"
     current = request(client, token, "/search", method="GET")
     assert current["active"] and current["assignment"] is None
     assert item["id"] in {r["id"] for r in current["requests"]}

@@ -11,6 +11,7 @@ from app.modules.availability.models.availability import Availability
 from app.modules.bookings.routers import journey as routes
 from app.modules.bookings.services import journey
 from app.modules.bookings.services import presence
+from app.modules.centers.models.center import Center
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
 from app.roles.evaluator import service as evaluator_search
@@ -80,6 +81,11 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
         assert expect(call(client, "/me/scheduled-checkouts", method="GET", auth=customer))[0]["status"] == "awaiting_customer"
         assert expect(call(client, f"/checkouts/{quote['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
     assert expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["booking_id"] == booking_id
+    entrance = "Usa la entrada señalizada del estacionamiento"
+    if modality == "center":
+        async def set_entrance(db):
+            await db.execute(update(Center).values(entrance_instructions=entrance))
+        run(set_entrance)
 
     starts = datetime.fromisoformat(quote["starts_at"])
     current = starts - timedelta(minutes=15)
@@ -98,6 +104,18 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     en_route = expect(call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher))
     assert en_route["status"] == "en_route"
     assert en_route["position"] == (ORIGIN if modality == "home" else None)
+    if modality == "home":
+        assert en_route["position_at"] is not None
+        current += timedelta(seconds=46)
+        stale = expect(call(client, endpoint, method="GET", auth=customer))
+        assert stale["position"] is None and stale["position_at"] == en_route["position_at"]
+        run(journey.purge_stale_positions)
+        assert expect(call(client, endpoint, method="GET", auth=customer))["position_at"] == en_route["position_at"]
+        assert call(client, endpoint + "/location", method="DELETE", auth=publisher).status_code == 204
+        stopped = expect(call(client, endpoint, method="GET", auth=customer))
+        assert stopped["position"] is None and stopped["position_at"] is None
+        en_route = expect(call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher))
+        assert en_route["position"] == ORIGIN
 
     real_provider = os.getenv("LIVE_TEST_OSRM_URL")
     if real_provider:
@@ -127,9 +145,18 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     current += timedelta(seconds=7)
     arrived = expect(call(client, endpoint + "/location", fix(state["destination"]), method="PUT", auth=publisher))
     assert arrived["status"] == "arrived"
+    assert arrived["entrance_instructions"] == (entrance if modality == "center" else None)
+    assert expect(call(client, endpoint, method="GET", auth=evaluator))["entrance_instructions"] is None
     if modality == "home":
         assert arrived["position"] is None and not arrived["can_share"]
         assert call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher).status_code == 409
+        messages = f"/bookings/{booking_id}/messages"
+        first = expect(call(client, messages, {"body": "Ya salgo"}, auth=customer), 201)
+        assert expect(call(client, messages, method="GET", auth=evaluator)) == [first]
+        current += timedelta(seconds=1)
+        second = expect(call(client, messages, {"body": "Te espero en la entrada"}, auth=evaluator), 201)
+        assert expect(call(client, messages, method="GET", auth=customer)) == [first, second]
+        assert call(client, messages, method="GET", auth=outsider).status_code == 404
     current += timedelta(seconds=50)
     assert expect(call(client, endpoint, method="GET", auth=customer))["position"] is None
     run(journey.purge_stale_positions)
@@ -154,6 +181,8 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     assert payment["captured_minor"] == payment["amount_minor"]
     final = expect(call(client, endpoint, method="GET", auth=customer))
     assert final["status"] == "completed" and final["destination"] is None and final["position"] is None
+    if modality == "home":
+        assert call(client, messages, {"body": "Gracias"}, auth=evaluator).json()["code"] == "BOOKING_CHAT_CLOSED"
 
 
 def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live_home_market, monkeypatch):

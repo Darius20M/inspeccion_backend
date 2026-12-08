@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 
 from app.api.dependencies import Database
+from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import (
     CurrentUser,
@@ -35,7 +36,7 @@ from app.modules.inspections.services.inspection import (
     template_view,
     view_inspection,
 )
-from app.modules.inspections.services.report import read_report, retry_report
+from app.modules.inspections.services.report import read_report, read_report_file, retry_report
 
 router = APIRouter(tags=["inspections"], dependencies=[Depends(auth_ip_budget)])
 
@@ -116,6 +117,19 @@ async def finish_inspection(inspection_id: UUID, data: SubmitInspection, db: Dat
 async def inspection_report(inspection_id: UUID, db: Database, identity: CurrentUser):
     access = await inspection_access(db, identity.user.id, Inspection.id == inspection_id)
     return await read_report(db, access)
+
+
+@router.get("/inspections/{inspection_id}/report/file", responses={200: {"content": {"application/pdf": {}}}},
+            response_class=Response)
+async def inspection_report_file(inspection_id: UUID, db: Database, identity: CurrentUser):
+    access = await inspection_access(db, identity.user.id, Inspection.id == inspection_id)
+    await limit(db, "inspection_report_file", str(identity.user.id), 12, 60)
+    contents = await read_report_file(db, access)
+    return Response(contents, media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f'attachment; filename="chequeao-{inspection_id}.pdf"',
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/inspections/{inspection_id}/report/retry", response_model=ReportView)

@@ -14,6 +14,7 @@ class Center(Base):
     provider_id: Mapped[UUID] = mapped_column(ForeignKey("providers.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
     address: Mapped[str] = mapped_column(String(240))
+    entrance_instructions: Mapped[str | None] = mapped_column(String(240))
     latitude: Mapped[float]
     longitude: Mapped[float]
     capacity: Mapped[int]

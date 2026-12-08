@@ -10,9 +10,10 @@ from app.modules.centers.models.center import Center, CenterService
 from app.modules.centers.schemas.center import CenterInput, CenterView
 
 
-def center_view(row: Center, ids: list[UUID]) -> CenterView:
+def center_view(row: Center, ids: list[UUID], *, public: bool = False) -> CenterView:
     return CenterView(
         id=row.id, provider_id=row.provider_id, name=row.name, address=row.address,
+        entrance_instructions=None if public else row.entrance_instructions,
         latitude=row.latitude, longitude=row.longitude, capacity=row.capacity, hours=row.hours,
         service_type_ids=ids, active=row.active,
     )
@@ -27,7 +28,7 @@ async def center_views(db: AsyncSession, rows: list[Center], *, public: bool = F
         query = query.join(ServiceType).where(ServiceType.active.is_(True))
     for center_id, service_id in await db.execute(query.order_by(CenterService.service_type_id)):
         ids[center_id].append(service_id)
-    return [center_view(row, ids[row.id]) for row in rows if ids[row.id] or not public]
+    return [center_view(row, ids[row.id], public=public) for row in rows if ids[row.id] or not public]
 
 
 async def save_center(
@@ -46,6 +47,8 @@ async def save_center(
         db.add(row)
         await db.flush()
     else:
+        if "entrance_instructions" not in data.model_fields_set:
+            values.pop("entrance_instructions")
         for name, value in values.items():
             setattr(row, name, value)
         await db.execute(delete(CenterService).where(CenterService.center_id == row.id))

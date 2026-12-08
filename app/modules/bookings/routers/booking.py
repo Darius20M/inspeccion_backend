@@ -79,6 +79,9 @@ async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser, in
         result.update(vehicles.get(record.quote.id, {}))
     elif include_evaluator_details and row.assigned:
         result["evaluator_details"] = await evaluator_booking_details(db, record)
+        vehicles = await activity_vehicles(db, [record.quote.id])
+        if photo := vehicles.get(record.quote.id, {}).get("vehicle_photo_url"):
+            result["vehicle_photo_url"] = photo
     return result
 
 

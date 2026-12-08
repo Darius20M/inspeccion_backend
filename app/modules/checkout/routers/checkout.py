@@ -145,7 +145,7 @@ async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: Curre
     quote = await fulfillment.owned_quote(db, checkout_id, actor.id, lock=True)
     checkout, request = await fulfillment.locked_checkout(db, checkout_id)
     if checkout.status == "assigned":
-        return await fulfillment.checkout_view(db, checkout, quote)
+        return await fulfillment.checkout_view(db, checkout, quote, include_initial_route=True)
     if checkout.status != "awaiting_customer" or request is None:
         raise HTTPException(409, detail={"code": "EVALUATOR_NOT_WAITING_FOR_CUSTOMER"})
     if quote.details.get("center_customer_confirmation") and checkout.deadline <= now():
@@ -154,7 +154,7 @@ async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: Curre
     checkout.next_action_at = None
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     await db.flush()
-    return await fulfillment.checkout_view(db, checkout, quote)
+    return await fulfillment.checkout_view(db, checkout, quote, include_initial_route=True)
 
 
 @router.get("/me/payment-methods")

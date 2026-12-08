@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.core.config import get_settings
@@ -56,12 +57,16 @@ def open_home_checkout(client, slot, customer, payment="sim_approved", *, meetin
     return expect(confirm(client, quote["id"], customer, payment, meeting_address=meeting_address), 201)
 
 
-def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(live_home_market, monkeypatch):
+@pytest.mark.parametrize("routing_available", [True, False])
+def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(live_home_market, monkeypatch,
+                                                                                  routing_available):
     from app.roles.evaluator import service as realtime
     from app.roles.evaluator.schemas import DrivingRoute
     client, _, actors, slot, reviewers = live_home_market
 
     async def route(origin, destination):
+        if not routing_available:
+            raise HTTPException(503, detail={"code": "MAPS_UNAVAILABLE"})
         return DrivingRoute(provider="mapbox", distance_meters=3500, duration_seconds=600,
                             coordinates=[(origin.longitude, origin.latitude), (destination.longitude, destination.latitude)])
 
@@ -102,13 +107,16 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert call(client, consent_path, auth=actors["outsider"]).status_code == 404
     assigned = expect(call(client, consent_path, auth=customer))
     assert assigned["status"] == "assigned" and assigned["booking_id"] == accepted["booking_id"]
+    assert assigned["route"] == accepted["route"]
+    assert bool(assigned["route"]) == routing_available
     assert expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"] == {
         **accepted, "status": "assigned",
     }
     blocked = call(client, "/evaluator/search/start", LOCATION, auth=other_session)
     assert blocked.status_code == 409 and blocked.json()["code"] == "EVALUATOR_HAS_ACTIVE_BOOKING"
     assert expect(call(client, consent_path, auth=customer)) == assigned
-    assert expect(call(client, booking_path + "/journey", auth=customer, method="GET"))["route"]["distance_meters"] == 3500
+    journey_route = expect(call(client, booking_path + "/journey", auth=customer, method="GET"))["route"]
+    assert (journey_route["distance_meters"] if journey_route else None) == (3500 if routing_available else None)
     active_path = "/customer/active-state"
     assert call(client, active_path, method="GET").status_code == 401
     assert call(client, "/customer/realtime-ticket", auth=token).status_code == 403
@@ -129,7 +137,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
         assert pool.submit(socket.receive_json).result(timeout=7) == initial
         assert expect(call(client, booking_path + "/cancel-live", {}, auth=customer))["status"] == "cancelled"
         assert pool.submit(socket.receive_json).result(timeout=7) == {
-            "type": "customer_snapshot", "flow": None, "reservations": [],
+            "type": "customer_snapshot", "flow": None, "reservations": [], "published_reports": [],
         }
 
     with client.websocket_connect("/api/v1/customer/realtime") as replay:
@@ -657,6 +665,12 @@ def test_open_center_dispatch_waits_for_acceptance_at_the_winning_rate(company_o
     assert detail["center"] and detail["vehicle_photo_url"] == photo_path and detail["amount_minor"] == total
     owner_booking = expect(call(client, f"/bookings/{chosen['booking_id']}", auth=customer, method="GET"))
     assert owner_booking == booking_card
+    evaluator = actors["team"] if winner == "company" else independent
+    booking_path = f"/bookings/{chosen['booking_id']}"
+    assert "vehicle_photo_url" not in expect(call(client, booking_path, auth=evaluator, method="GET"))
+    evaluator_details = expect(call(client, booking_path + "?include_evaluator_details=true", auth=evaluator, method="GET"))
+    assert evaluator_details["vehicle_photo_url"] == photo_path
+    assert evaluator_details["evaluator_details"]["vehicle_description"] == booking_card["vehicle_description"]
     assert expect(call(client, "/bookings", auth=actors["outsider"], method="GET")) == []
     if winner == "company":
         [request_card] = expect(call(client, "/inspection-requests", auth=customer, method="GET"))
