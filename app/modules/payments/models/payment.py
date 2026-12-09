@@ -7,6 +7,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 
+class CustomerTestCard(Base):
+    __tablename__ = "customer_test_cards"
+
+    customer_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    card_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+
 class Payment(Base):
     __tablename__ = "checkout_payments"
 

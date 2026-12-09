@@ -223,6 +223,31 @@ def confirm(client, checkout_id, actor, method="sim_approved", *, meeting_addres
     return call(client, f"/checkout-quotes/{checkout_id}/confirm", data, auth=actor)
 
 
+def test_customer_test_cards_are_isolated_idempotent_and_usable_at_checkout(dispatch_market):
+    client, _, actors, slot, _ = dispatch_market
+    customer, outsider = actors["customer"], actors["outsider"]
+    path = "/me/payment-methods/test-cards"
+    catalog = expect(call(client, path, auth=customer, method="GET"))
+    [visa] = [card for card in catalog if card["brand"] == "visa"]
+    card_id = visa["id"]
+    assert call(client, path, {"id": card_id, "number": visa["number"]}, auth=customer).status_code == 422
+    assert call(client, path, {"id": card_id}, auth=actors["independent"]).status_code == 403
+    publish(client, actors, slot, "home")
+    data = {**slot, "modality": "home", "channel": "automatic", "timing": "scheduled", "location": LOCATION}
+    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    assert confirm(client, quote["id"], customer, card_id).status_code == 404
+    for _ in range(2):
+        saved = expect(call(client, path, {"id": card_id}, auth=customer))
+        assert saved == {key: value for key, value in visa.items() if key != "number"}
+    methods = "/me/payment-methods"
+    own = expect(call(client, methods, auth=customer, method="GET"))
+    other = expect(call(client, methods, auth=outsider, method="GET"))
+    assert [method for method in own if method["id"] == card_id] == [saved]
+    assert all(method["id"] != card_id for method in other)
+    result = expect(confirm(client, quote["id"], customer, card_id), 201)
+    assert result["payment"]["mode"] == "simulated"
+
+
 def inbox(client, actors):
     results = {}
     for name, token in actors.items():

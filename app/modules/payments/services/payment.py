@@ -12,6 +12,7 @@ from app.modules.checkout.repositories.customer_confirmation import accepted_off
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment, Settlement
 from app.modules.payments.services.balance import allocated_amount, provider_available
+from app.modules.payments.services.test_cards import resolve_simulator_method
 from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
 
@@ -38,7 +39,7 @@ def append_entry(
 
 
 async def authorize(db: AsyncSession, checkout: Checkout, method: str, quote: CheckoutQuote) -> Payment:
-    simulation.authorize(method)
+    simulation.authorize(await resolve_simulator_method(db, quote.customer_id, method))
     payment = Payment(
         checkout_id=checkout.id, status="authorized", amount_minor=quote.price["total_minor"],
         currency=quote.price["currency"], captured_minor=0, authorized_at=now(),

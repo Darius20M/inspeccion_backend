@@ -22,6 +22,7 @@ from app.modules.checkout.schemas.checkout import (
 )
 from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, provider_slots, search
 from app.modules.checkout.services.proposal import preview_proposal
+from app.modules.payments.services.test_cards import list_methods
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
 from app.modules.requests.schemas.inspection_request import CancelRequest
@@ -166,13 +167,7 @@ async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: Curre
 @router.get("/me/payment-methods")
 async def payment_methods(db: Database, identity: CurrentUser):
     await require_customer(db, identity.user.id)
-    settings = get_settings()
-    if settings.app_env != "prod" and settings.payment_simulation_enabled:
-        return [
-            {"id": "sim_approved", "label": "Visa", "brand": "visa", "last4": "4242", "live": False},
-            {"id": "sim_mastercard", "label": "Mastercard", "brand": "mastercard", "last4": "4444", "live": False},
-        ]
-    return []
+    return await list_methods(db, identity.user.id)
 
 
 @router.get("/me/pending-checkouts", response_model=list[PendingCheckoutView])

@@ -102,6 +102,8 @@ En Windows, inicia Uvicorn con `SelectorEventLoop` para que psycopg pueda abrir 
 
 Verifica que `http://127.0.0.1:8009/health/ready` responda con HTTP 200 antes de abrir Expo.
 
+En entornos con el simulador activo, el cliente puede consultar y añadir tarjetas de práctica en `/api/v1/me/payment-methods/test-cards`. El alta solo recibe el identificador del ejemplo y guarda su asociación con la cuenta. La revisión `0026_customer_test_cards` crea esa asociación. Las tarjetas de práctica quedan disponibles para las reservas simuladas del mismo cliente.
+
 ## Configuración por entorno
 
 | Entorno | Archivos que lee la API | Plantilla |

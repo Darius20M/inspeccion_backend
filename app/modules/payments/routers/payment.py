@@ -14,12 +14,27 @@ from app.modules.checkout.models.checkout import CheckoutQuote
 from app.modules.checkout.schemas.checkout import SimulationReconciliation
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment
+from app.modules.payments.schemas.payment import AddTestCard
 from app.modules.payments.services.balance import provider_available
 from app.modules.payments.services.payment import payment_for_admin, payment_view, refund, settle
+from app.modules.payments.services.test_cards import save_test_card, test_card_catalog
+from app.modules.pricing.services.quote import require_customer
 from app.modules.providers.services.provider import manage_provider
 
 router = APIRouter(tags=["simulated payments"], dependencies=[Depends(auth_ip_budget)])
 Currency = Annotated[str, Path(pattern=r"^[A-Z]{3}$")]
+
+
+@router.get("/me/payment-methods/test-cards")
+async def available_test_cards(db: Database, identity: CurrentUser):
+    await require_customer(db, identity.user.id)
+    return test_card_catalog()
+
+
+@router.post("/me/payment-methods/test-cards")
+async def add_test_card(data: AddTestCard, db: Database, identity: CurrentUser):
+    await require_customer(db, identity.user.id)
+    return await save_test_card(db, identity.user.id, data.id)
 
 
 @router.get("/admin/simulated-payments/{checkout_id}")
