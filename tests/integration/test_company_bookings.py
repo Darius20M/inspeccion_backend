@@ -195,6 +195,7 @@ def test_book_home_from_quote_preserving_price_and_permissions(company_offer):
 
     cancellation = expect(call(client, booking_url + "/cancel", {"reason": "Cambio de planes"}, auth=actor["customer"]))
     assert cancellation["status"] == "cancelled" and cancellation["cancellation"]["by"] == "customer"
+    assert call(client, booking_url + "/inspection-rating", {"stars": 5}, auth=actor["customer"], method="PUT").status_code == 409
     assert expect(call(client, booking_url + "/cancel", {"reason": "Otro motivo"},
                        auth=actor["customer"])) == cancellation
     assert call(client, booking_url, method="GET", auth=actor["team"]).status_code == 404

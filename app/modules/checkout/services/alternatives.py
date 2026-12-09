@@ -68,10 +68,16 @@ async def future_probes(
     first = start.replace(minute=(start.minute // 30) * 30, second=0, microsecond=0) + SLOT_STEP
     end = min(start + LOOKAHEAD, now() + timedelta(days=get_settings().quote_horizon_days))
     times = [first + step * SLOT_STEP for step in range(max(0, (end - first) // SLOT_STEP + 1))]
+    return await calendar_probes(db, data, slot, rules, times)
+
+
+async def calendar_probes(
+    db: AsyncSession, data: GuidedSearchInput, slot: ServiceSlot, rules: Rules, times: list[datetime],
+    *, provider_id: UUID | None = None, center_id: UUID | None = None,
+) -> list[tuple[datetime, UUID, UUID | None]]:
     if not times:
         return []
-
-    rows = await search.candidate_rows(db, data, slot, company_only=data.company_only)
+    rows = await search.candidate_rows(db, data, slot, provider_id, center_id, company_only=data.company_only)
     automatic = data.channel == "automatic"
     providers = [row for row in rows if (automatic and slot.modality == "home") or within_band(row[3].base_minor, rules)]
     if not providers:
@@ -94,9 +100,11 @@ async def future_probes(
         query = select(Center).join(CenterService).where(
             Center.provider_id.in_(schedules), Center.active.is_(True), CenterService.service_type_id == slot.service_type_id,
         )
+        if center_id is not None:
+            query = query.where(Center.id == center_id)
         for center in await db.scalars(query):
             distance = great_circle_meters((center.latitude, center.longitude), near)
-            if distance <= rules.radii_km[-1] * 1000:
+            if center_id is not None or distance <= rules.radii_km[-1] * 1000:
                 centers[center.provider_id].append((distance, center.id, center))
                 center_ids.add(center.id)
         for entries in centers.values():
@@ -108,7 +116,7 @@ async def future_probes(
         CalendarBlock.evaluator_id, CalendarBlock.center_id, CalendarBlock.starts_at, CalendarBlock.ends_at,
     ).where(
         or_(CalendarBlock.evaluator_id.in_(evaluator_ids), CalendarBlock.center_id.in_(center_ids)),
-        *overlapping_blocks(first, end + timedelta(hours=8)),
+        *overlapping_blocks(times[0], times[-1] + timedelta(hours=8)),
     ))
     for evaluator_id, center_id, left, right in blocks:
         evaluator_blocks[evaluator_id].append((left, right))
@@ -127,13 +135,16 @@ async def future_probes(
                 continue
             if slot.modality == "home":
                 probes.append((starts_at, provider.id, None))
-                break
+                if provider_id is None:
+                    break
+                continue
             center = next((center for _, _, center in centers[provider.id] if
                            fits_weekly_hours(center.hours, starts_at, ends_at, market.timezone)
                            and fits_center_capacity(center_blocks[center.id], center.capacity, starts_at, ends_at)), None)
             if center is not None:
                 probes.append((starts_at, provider.id, center.id))
-                break
+                if provider_id is None:
+                    break
     return sorted(probes)
 
 

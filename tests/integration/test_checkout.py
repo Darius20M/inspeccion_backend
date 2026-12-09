@@ -14,6 +14,7 @@ from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.checkout.services.fulfillment import run_round
 from app.modules.eligibility.models.coverage import HomeCoverage
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
 from app.modules.payments.services import payment
@@ -406,6 +407,8 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
 
     slot = {**local, "market_id": run(market_id)}
     customer, admin, owner = (actors[role] for role in ("customer", "admin", "owner"))
+    [listed] = expect(call(client, f"/providers?market_id={slot['market_id']}&kind=company", method="GET", auth=customer))
+    assert listed["id"] == slot["provider_id"]
     publish(client, actors, slot, "center")
     assert call(client, rates + "/center", {"base_minor": 300_000}, auth=owner, method="PUT").status_code == 422
     options = {key: value for key, value in slot.items() if key not in {"center_id", "provider_id"}}
@@ -430,6 +433,13 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     assert filtered["stage"] == "wider_radius"
     [choice] = filtered["options"]
     assert choice["company_id"] == company_id and choice["center_id"] == slot["center_id"]
+    slots_path = f"/providers/{listed['id']}/checkout-slots"
+    starts = datetime.fromisoformat(slot["starts_at"])
+    slot_query = {key: criteria[key] for key in ("market_id", "service_type_id", "vehicle_class_id", "modality", "location")}
+    slot_query.update(center_id=slot["center_id"], day=starts.date().isoformat())
+    company_slots = expect(call(client, slots_path, slot_query, auth=customer))
+    assert starts in map(datetime.fromisoformat, company_slots["starts_at"])
+    assert expect(call(client, slots_path, {**slot_query, "center_id": str(uuid4())}, auth=customer))["starts_at"] == []
     quote = expect(call(client, "/checkout-quotes", choice["quote_input"], auth=customer), 201)
     assert confirm(client, quote["id"], customer, "sim_declined").status_code == 402
     checkout = expect(confirm(client, quote["id"], customer), 201)
@@ -446,6 +456,8 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
                        method="GET"))["status"] == "awaiting_customer"
     assert call(client, f"/bookings/{booking['id']}/inspection/start", auth=actors["team"]).status_code == 404
     assert expect(call(client, f"/checkouts/{checkout['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
+    updated_slots = expect(call(client, slots_path, slot_query, auth=customer))
+    assert starts not in map(datetime.fromisoformat, updated_slots["starts_at"])
     updated = expect(call(client, request_path, method="GET", auth=customer))
     assert updated["status"] == "confirmed" and updated["evaluator"]["id"] == str(ids["team"])
     assert expect(call(client, "/inspection-requests", method="GET", auth=customer)) == [updated]
@@ -464,6 +476,9 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     captured = expect(call(client, payment_path, auth=admin, method="GET"))
     assert captured["status"] == "captured" and captured["captured_minor"] == 222_000
     assert [row["kind"] for row in captured["entries"]] == ["authorization", "capture"]
+    expect(call(client, f"/bookings/{booking['id']}/inspection-rating", {"stars": 5}, auth=customer, method="PUT"), 201)
+    public = expect(call(client, f"/providers/{listed['id']}/profile", method="GET", auth=customer))
+    assert public["rating"] == 5 and public["rating_count"] == 1
     reconciliation = {"reference": captured["reference"], "currency": "DOP", "captured_minor": 222_000}
     assert call(client, payment_path + "/reconcile", {**reconciliation, "captured_minor": 5},
                 auth=admin).status_code == 409
@@ -483,6 +498,98 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
         "authorization", "capture", "settlement", "payout_reversal", "refund",
     }
     assert sum(row["processor_minor"] for row in refunded["entries"]) == 0
+
+
+@pytest.mark.parametrize("modality", ["home", "center"])
+def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_market, modality):
+    client, run, actors, slot, reviewers = dispatch_market
+    customer = actors["customer"]
+    publish(client, actors, slot, modality)
+    directory = f"/providers?market_id={slot['market_id']}&kind=independent"
+
+    async def set_details(db):
+        provider = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-0"))
+        profile = await db.get(EvaluatorProfile, provider.evaluator_id)
+        profile.personal_details = {"city": "Santo Domingo", "bio": "Inspecciones de precompra",
+                                    "full_name": "Nombre privado", "phone": "5555555555", "address": "Dirección privada"}
+        hidden = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-6"))
+        hidden.active = False
+        return str(hidden.id)
+
+    hidden_id = run(set_details)
+    [first] = expect(call(client, directory + "&limit=1", method="GET", auth=customer))
+    others = expect(call(client, directory + f"&after={first['id']}", method="GET", auth=customer))
+    assert len(others) == 5 and first not in others
+    assert expect(call(client, directory + "&q=%25", method="GET", auth=customer)) == []
+    assert call(client, f"/providers/{hidden_id}/profile", method="GET", auth=customer).status_code == 404
+
+    [provider] = expect(call(client, directory + "&q=REVIEWER-0", method="GET", auth=customer))
+    path = f"/providers/{provider['id']}"
+    profile = expect(call(client, path + "/profile", method="GET", auth=customer))
+    assert profile["city"] == "Santo Domingo" and profile["rating_count"] == 0
+    assert all(key not in profile for key in ("full_name", "phone", "address", "evaluator_id"))
+    rates = expect(call(client, path + "/rates", method="GET", auth=customer))
+    assert {rate["modality"] for rate in rates} == {"home", "center"}
+    [center] = expect(call(client, path + "/centers", method="GET", auth=customer))
+
+    criteria = {**slot, "modality": modality, "timing": "scheduled", "channel": "direct",
+                "location": LOCATION, "provider_id": provider["id"], "center_id": center["id"] if modality == "center" else None}
+    starts = datetime.fromisoformat(slot["starts_at"])
+    slot_query = {key: criteria[key] for key in ("market_id", "service_type_id", "vehicle_class_id", "modality", "location", "center_id")}
+    slot_query["day"] = starts.date().isoformat()
+    slots_path = path + "/checkout-slots"
+    available = expect(call(client, slots_path, slot_query, auth=customer))
+    assert set(available) == {"day", "first_day", "last_day", "starts_at"}
+    assert starts in map(datetime.fromisoformat, available["starts_at"])
+    assert (starts - timedelta(minutes=30)) in map(datetime.fromisoformat, available["starts_at"])
+    assert expect(call(client, slots_path, {**slot_query, "day": "2000-01-01"}, auth=customer))["starts_at"] == []
+    assert call(client, slots_path, slot_query, auth=reviewers["reviewer-0"]).status_code == 403
+    assert call(client, f"/providers/{hidden_id}/checkout-slots", slot_query, auth=customer).status_code == 404
+    quote = expect(call(client, "/checkout-quotes", criteria, auth=customer), 201)
+
+    async def block_slot(db):
+        evaluator = await db.scalar(select(Provider.evaluator_id).where(Provider.id == UUID(provider["id"])))
+        block = CalendarBlock(evaluator_id=evaluator, starts_at=starts, ends_at=starts + timedelta(hours=1),
+                              status="confirmed", source="manual")
+        db.add(block)
+        await db.flush()
+        return block.id
+
+    block_id = run(block_slot)
+    remaining = expect(call(client, slots_path, slot_query, auth=customer))["starts_at"]
+    assert starts not in map(datetime.fromisoformat, remaining)
+    assert (starts + timedelta(hours=1)) in map(datetime.fromisoformat, remaining)
+    conflict = confirm(client, quote["id"], customer)
+    assert conflict.status_code == 409 and conflict.json()["code"] == "CHECKOUT_OFFER_UNAVAILABLE"
+    assert call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer).status_code == 404
+
+    async def release_slot(db):
+        block = await db.get_one(CalendarBlock, block_id)
+        block.status = "cancelled"
+
+    run(release_slot)
+    checkout = expect(confirm(client, quote["id"], customer, meeting_address="Dirección de prueba"), 201)
+    assert checkout["timing"] == "scheduled" and checkout["status"] == "searching"
+    expected_address = "Dirección de prueba" if modality == "home" else None
+    assert checkout["meeting_address"] == expected_address
+    detail = expect(call(client, f"/me/activity-checkouts/{checkout['id']}", method="GET", auth=customer))
+    assert detail["meeting_address"] == expected_address
+    assert detail["provider_name"] == provider["display_name"]
+
+    async def quote_snapshot(db):
+        return (await db.get(CheckoutQuote, UUID(quote["id"]))).details
+
+    assert "meeting_address" not in run(quote_snapshot)
+    [appointment] = expect(call(client, "/me/scheduled-checkouts", method="GET", auth=customer))
+    assert appointment["id"] == checkout["id"] and appointment["status"] == "pending"
+    inbox = "/evaluator/scheduled-checkout-offers"
+    assert expect(call(client, inbox, method="GET", auth=reviewers["reviewer-1"])) == []
+    [offer] = expect(call(client, inbox, method="GET", auth=reviewers["reviewer-0"]))
+    expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=reviewers["reviewer-0"]))
+    updated = expect(call(client, f"/checkouts/{checkout['id']}", method="GET", auth=customer))
+    if updated["status"] == "awaiting_customer":
+        updated = expect(call(client, f"/checkouts/{checkout['id']}/accept-evaluator", auth=customer))
+    assert updated["status"] == "assigned" and updated["booking_id"]
 
 
 def test_direct_now_and_proposal_conversion(dispatch_market):

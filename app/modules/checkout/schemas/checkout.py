@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -126,6 +126,29 @@ class GuidedSearchInput(SearchInput):
         if self.company_only and self.channel != "direct":
             raise ValueError("Company-only searches use direct selection")
         return self
+
+
+class ProviderSlotsInput(Input):
+    market_id: UUID
+    service_type_id: UUID
+    vehicle_class_id: UUID
+    modality: Modality
+    day: date
+    location: Coordinates
+    center_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_center(self):
+        if (self.center_id is not None) != (self.modality == "center"):
+            raise ValueError("Center service requires a selected center")
+        return self
+
+
+class ProviderSlotsView(BaseModel):
+    day: date
+    first_day: date
+    last_day: date
+    starts_at: list[AwareDatetime]
 
 
 class CustomerPrice(BaseModel):

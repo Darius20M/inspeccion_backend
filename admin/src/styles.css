@@ -819,6 +819,35 @@ p {
 .table-wrap {
   overflow: auto;
 }
+.support-context {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 12px 18px;
+  margin: 0 0 16px;
+}
+.support-context dt { color: var(--muted); font-size: .82rem; }
+.support-context dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.support-message {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.support-message p { margin-top: 5px; white-space: pre-wrap; }
+.support-reply, .support-reply label { display: grid; gap: 8px; }
+.support-reply textarea {
+  min-width: 0;
+  resize: vertical;
+  font: inherit;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+}
+.support-reply textarea:focus-visible { outline: 2px solid var(--accent); }
+.support-reply .button { justify-self: start; }
 table {
   width: 100%;
   border-collapse: collapse;

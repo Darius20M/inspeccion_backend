@@ -12,6 +12,20 @@ El flujo parte de una reserva confirmada, tanto de empresa como de un evaluador 
 
 Al confirmar la entrega, el WebSocket del cliente actualiza `published_reports` con las entregas más recientes de su cuenta. El mismo dato está disponible en `GET /customer/active-state` al reconectar. La app usa el identificador de la cita para abrir el informe autenticado incluso mientras el PDF se prepara.
 
+## Calificación del servicio
+
+La migración `0023_inspection_ratings` guarda una calificación por cita. El cliente titular puede enviarla cuando el evaluador entrega la inspección. El PDF puede seguir pendiente. El servidor toma el evaluador del bloque de la cita, valida entre una y cinco estrellas y admite un comentario opcional de hasta 500 caracteres.
+
+- `GET /bookings/{booking_id}/inspection-rating` devuelve la opinión guardada o `null` para una cita elegible.
+- `PUT /bookings/{booking_id}/inspection-rating` guarda `stars` y `comment`. Un reintento con los mismos valores devuelve la calificación existente. Otro envío con valores distintos devuelve `409 INSPECTION_RATING_ALREADY_SUBMITTED`.
+- `GET /me/evaluator/inspection-ratings` devuelve al evaluador su promedio, el total y hasta cinco comentarios recientes sin identificar al cliente.
+
+En `GET /bookings`, `service_rating.stars` es `null` cuando la cita admite una calificación pendiente y contiene las estrellas cuando ya se ha enviado.
+
+## Consultas de soporte
+
+La migración `0024_booking_support` habilita las consultas asociadas a una cita. El cliente titular puede crearlas y consultarlas en `/bookings/{booking_id}/support-cases`. La app envía un UUID por consulta para que repetir el mismo envío recupere el caso existente. El panel privado **Soporte** usa `GET /admin/booking-support-cases` y `PUT /admin/booking-support-cases/{case_id}/response` para responder. La respuesta se registra en auditoría y aparece en la app del cliente.
+
 Un campo de plantilla `check` acepta `pass`, `fail` o `not_applicable`. Un campo `text` acepta texto y `integer` acepta un número entero no negativo hasta 100 000 000. Cada respuesta puede llevar `note`. Para quitar una respuesta del borrador, envía `null` para su clave. El campo `notes` contiene observaciones generales. La API conserva el borrador en el servidor. La app puede encolar ediciones y cargas locales cuando implemente la sincronización sin conexión.
 
 ## Evidencias privadas en R2

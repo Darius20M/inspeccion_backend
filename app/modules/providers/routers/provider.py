@@ -10,7 +10,10 @@ from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.companies.services.company import company_access
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
-from app.modules.providers.schemas.provider import IndependentProviderInput, IndependentProviderView, ProviderInput, ProviderView
+from app.modules.providers.schemas.provider import (
+    IndependentProviderInput, IndependentProviderView, ProviderInput, ProviderKind, ProviderView, PublicProviderProfile,
+)
+from app.modules.providers.services.public_profile import public_profile
 from app.modules.providers.services.provider import (
     get_public_provider,
     independent_provider_view,
@@ -27,8 +30,14 @@ router = APIRouter(tags=["providers"], dependencies=[Depends(auth_ip_budget)])
 async def list_providers(
     db: Database, market_id: UUID, after: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    q: Annotated[str, Query(max_length=100)] = "",
+    kind: ProviderKind | None = None,
 ):
     query = published_providers().where(Provider.market_id == market_id)
+    if term := q.strip():
+        query = query.where(Provider.display_name.icontains(term, autoescape=True))
+    if kind is not None:
+        query = query.where(Provider.company_id.is_not(None) if kind == "company" else Provider.evaluator_id.is_not(None))
     if after:
         query = query.where(Provider.id > after)
     rows = (await db.scalars(query.order_by(Provider.id).limit(limit))).all()
@@ -38,6 +47,11 @@ async def list_providers(
 @router.get("/providers/{provider_id}", response_model=ProviderView)
 async def read_provider(provider_id: UUID, db: Database):
     return provider_view(await get_public_provider(db, provider_id))
+
+
+@router.get("/providers/{provider_id}/profile", response_model=PublicProviderProfile)
+async def read_public_profile(provider_id: UUID, db: Database):
+    return await public_profile(db, await get_public_provider(db, provider_id))
 
 
 @router.put("/me/provider", response_model=IndependentProviderView)

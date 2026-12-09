@@ -18,9 +18,9 @@ from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.schemas.checkout import (
     Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     ActivityCheckoutDetailView, ActivityCheckoutView, PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
-    ScheduledCheckoutOfferView, ScheduledCheckoutView,
+    ProviderSlotsInput, ProviderSlotsView, ScheduledCheckoutOfferView, ScheduledCheckoutView,
 )
-from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, search
+from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, provider_slots, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
@@ -92,6 +92,12 @@ async def base_estimate(data: GuidedSearchInput, db: Database, identity: Current
 @router.post("/checkout-search", response_model=GuidedSearchView, dependencies=[Depends(require_module("customer_booking"))])
 async def find_checkout_alternatives(data: GuidedSearchInput, db: Database, identity: CurrentUser):
     return await alternatives.guided_search(db, identity.user.id, data)
+
+
+@router.post("/providers/{provider_id}/checkout-slots", response_model=ProviderSlotsView,
+             dependencies=[Depends(require_module("customer_booking"))])
+async def list_provider_slots(provider_id: UUID, data: ProviderSlotsInput, db: Database, identity: CurrentUser):
+    return await provider_slots.available_slots(db, identity.user.id, provider_id, data)
 
 
 @router.post("/checkout-quotes", status_code=201, response_model=CheckoutQuoteView, dependencies=[Depends(require_module("customer_booking"))])

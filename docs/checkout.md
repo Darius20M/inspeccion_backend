@@ -58,6 +58,14 @@ Para habilitar **En centro**, publica una política `center` por mercado, servic
 
 ## Cotizar y confirmar
 
+### Directorio para reserva directa
+
+- `GET /providers?market_id=…&kind=independent&q=…` lista proveedores publicados por mercado. `q` busca coincidencias parciales por nombre sin distinguir mayúsculas. `kind` acepta `independent` o `company`. Usa `after` y `limit` para paginar.
+- `GET /providers/{id}/profile` muestra el perfil público y la calificación agregada del proveedor. `GET /providers/{id}/rates` y `GET /providers/{id}/centers` permiten consultar sus tarifas y centros publicados.
+- La pestaña **Explorar** usa el checkout directo con `timing=scheduled` y conserva el `provider_id` elegido. Para reservar en centro envía el `center_id` de la sucursal seleccionada. La cotización valida el horario, la categoría del vehículo y la cobertura antes de confirmar.
+- `POST /providers/{id}/checkout-slots` consulta una fecha `day` (`YYYY-MM-DD`) en la zona horaria del mercado. Recibe el servicio, la categoría, la modalidad, la ubicación y, para centro, la sucursal. Devuelve intervalos de inicio cada 30 minutos según el horario, la duración, los bloqueos y el cupo. La API vuelve a validar el horario al cotizar y antes de autorizar el pago de una reserva directa programada.
+- En reservas a domicilio, `meeting_address` se guarda al confirmar en la reserva. Aplica las migraciones con `alembic upgrade head` antes de iniciar esta versión de la API.
+
 | Acción | Ruta |
 | --- | --- |
 | Buscar y sugerir alternativas | `POST /checkout-search` |

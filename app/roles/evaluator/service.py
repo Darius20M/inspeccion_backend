@@ -148,7 +148,7 @@ async def checkout_record(db: AsyncSession, user_id: UUID, request_id: UUID):
 
 
 async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: UUID) -> str | None:
-    async def available_quote() -> CheckoutQuote | Quote:
+    async def available_quote() -> tuple[CheckoutQuote | Quote, str | None]:
         await authorize_session(db, user_id, session_id)
         presence = await db.get(SearchPresence, user_id, populate_existing=True)
         provider_id = await published_search_provider(db, user_id) if is_active(presence, session_id) else None
@@ -159,17 +159,17 @@ async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, req
                 CheckoutOffer.notified_at.is_not(None), CheckoutQuote.timing == "now",
             ))).one_or_none()
             if record:
-                _, _, quote, booking_quote, _ = record
+                _, checkout, quote, booking_quote, _ = record
                 if booking_quote.center_id:
-                    return booking_quote
+                    return booking_quote, None
                 if quote.details["modality"] == "home":
-                    return quote
+                    return quote, checkout.meeting_address or quote.details.get("meeting_address")
         raise HTTPException(404, detail={"code": "REQUEST_UNAVAILABLE"})
 
-    quote = await available_quote()
+    quote, saved_address = await available_quote()
     if isinstance(quote, Quote):
         return quote.center_snapshot.get("address") if quote.center_snapshot else None
-    if saved_address := quote.details.get("meeting_address"):
+    if saved_address:
         return saved_address
     point = quote.details["location"]
     await db.commit()

@@ -24,3 +24,4 @@ Si la API configura `PRIVATE_ADMIN_USER_ID` para una cuenta ya verificada, esa c
 - **Criterios** configura el mínimo en DOP y la antigüedad de conciliación para retiros del evaluador y liquidaciones simuladas. Los valores iniciales son cero.
 - **Módulos** controla la búsqueda en vivo y las oportunidades nuevas del evaluador, la creación de reservas y la gestión de equipos. Los módulos están habilitados inicialmente. Las reservas y asignaciones que ya existen conservan su acceso.
 - **Checklists** publica versiones por tipo de servicio. **Auditoría** lista los eventos registrados por la API.
+- **Soporte** permite revisar consultas por estado y responder con el contexto de la cita. El cliente consulta la respuesta desde el detalle de esa misma evaluación.

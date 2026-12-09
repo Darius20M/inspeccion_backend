@@ -17,7 +17,8 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
-from app.modules.checkout.schemas.checkout import CheckoutQuoteView
+from app.modules.checkout.schemas.checkout import CheckoutQuoteView, Rules, SearchInput
+from app.modules.checkout.services import search
 from app.modules.companies.models.company import Company
 from app.modules.dispatch.services.invitation import close_dispatch, require_collecting
 from app.modules.proposals.services.proposal import proposal_record, require_active
@@ -98,7 +99,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
     return {
         **view, "modality": modality,
         "location": quote.details.get("location"), "vehicle_description": quote.details.get("vehicle_description"),
-        "meeting_address": quote.details.get("meeting_address"),
+        "meeting_address": checkout.meeting_address or quote.details.get("meeting_address"),
         "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking.id if booking else None,
         "assignment_deadline": checkout.deadline.astimezone(UTC), "payment": payments.payment_view(payment),
         "pending_evaluator": pending_evaluator, "route": route,
@@ -348,12 +349,23 @@ async def confirm(
     timestamp = now()
     if quote.expires_at <= timestamp:
         raise HTTPException(409, detail={"code": "CHECKOUT_QUOTE_EXPIRED"})
-    if meeting_address and quote.details["modality"] == "home":
-        quote.details = {**quote.details, "meeting_address": meeting_address}
     automatic = quote.channel == "automatic"
     direct_offer = None
     if not automatic:
         [direct_offer] = await offer_rows(db, checkout_id)
+        if quote.timing == "scheduled" and "proposal_id" not in quote.details:
+            criteria = SearchInput(
+                **{key: quote.details[key] for key in ("market_id", "service_type_id", "vehicle_class_id", "modality", "location")},
+                timing="scheduled", starts_at=quote.starts_at,
+            )
+            rules = Rules.model_validate(quote.details["rules"])
+            booking_quote = await db.get_one(Quote, direct_offer.booking_quote_id)
+            matches = await search.load_candidates(
+                db, criteria, search.service_slot(criteria, rules), rules, automatic=False,
+                provider_id=direct_offer.provider_id, center_id=booking_quote.center_id,
+            )
+            if not matches or matches[0].basis.ends_at != booking_quote.ends_at:
+                raise unavailable()
         if (quote.timing == "scheduled" and "proposal_id" not in quote.details) or quote.details.get("center_customer_confirmation"):
             provider = await db.get(Provider, direct_offer.provider_id)
             automatic = provider.evaluator_id is not None
@@ -361,6 +373,7 @@ async def confirm(
     if automatic and quote.timing == "now":
         deadline = min(deadline, timestamp + timedelta(minutes=quote.details["rules"]["search_minutes"]))
     checkout = Checkout(id=checkout_id, status="searching" if automatic else "awaiting_assignment",
+                        meeting_address=meeting_address if quote.details["modality"] == "home" else None,
                         deadline=deadline, created_at=timestamp)
     db.add(checkout)
     await db.flush()

@@ -101,10 +101,13 @@ async def customer_appointment_detail(db: AsyncSession, actor_id: UUID, checkout
     if request and request.cancelled_at:
         cancellation = CancellationView(at=request.cancelled_at.astimezone(UTC), by=request.cancelled_by_kind,
                                         reason=request.cancellation_reason)
-    quote = row[1]
+    checkout, quote = row[:2]
+    direct_provider = next(iter(quote.details.get("location_options", [])), {}) if quote.channel == "direct" else {}
     return ActivityCheckoutDetailView(
-        **summary.model_dump(), location=quote.details.get("location"), meeting_address=quote.details.get("meeting_address"),
-        provider_name=request.provider_name if request else None, cancellation=cancellation,
+        **summary.model_dump(), location=quote.details.get("location"),
+        meeting_address=checkout.meeting_address or quote.details.get("meeting_address"),
+        provider_name=request.provider_name if request and request.provider_name else direct_provider.get("provider_name"),
+        cancellation=cancellation,
         inspection_id=inspection_id if summary.status == "completed" else None,
     )
 

@@ -261,6 +261,61 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert expect(call(client, endpoint, method="GET", auth=actor["owner"]))["report_status"] == "ready"
 
 
+def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monkeypatch):
+    client, _, ids, actor, company_id, local, _, _ = company_offer
+    customer, evaluator = actor["customer"], actor["team"]
+    _, request = quote_and_submit(client, local, customer)
+    booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{request['id']}/assign",
+                          {"evaluator_id": str(ids["team"])}, auth=actor["owner"]), 201)
+    booking_path = f"/bookings/{booking['id']}"
+    rating_path = booking_path + "/inspection-rating"
+    summary_path = "/me/evaluator/inspection-ratings"
+    empty_summary = {"average": None, "count": 0, "recent_comments": []}
+    assert expect(call(client, summary_path, auth=evaluator, method="GET")) == empty_summary
+    assert call(client, summary_path, auth=customer, method="GET").status_code == 403
+    assert call(client, rating_path, {"stars": 4}, auth=customer, method="PUT").json()["code"] == "INSPECTION_RATING_UNAVAILABLE"
+
+    template = f"/admin/service-types/{local['service_type_id']}/inspection-templates"
+    expect(call(client, template, {**CHECKLIST, "required_photos": 0}, auth=actor["admin"]))
+    monkeypatch.setattr(inspection_service, "now", lambda: datetime.fromisoformat(local["starts_at"]) + timedelta(seconds=1))
+    draft = expect(call(client, booking_path + "/inspection/start", auth=evaluator), 201)
+    assert call(client, rating_path, auth=customer, method="GET").status_code == 409
+    inspection_path = f"/inspections/{draft['id']}"
+    draft = expect(call(client, inspection_path, {"revision": draft["revision"], "answers": {
+        "brakes": {"value": "pass"}, "mileage": {"value": 42_100},
+    }}, method="PATCH", auth=evaluator))
+    delivered = expect(call(client, inspection_path + "/submit", {"revision": draft["revision"]}, auth=evaluator))
+    assert delivered["report_status"] == "pending"
+    assert call(client, rating_path, {"stars": 4}, auth=actor["outsider"], method="PUT").status_code == 404
+    assert call(client, rating_path, auth=evaluator, method="GET").status_code == 403
+    assert call(client, rating_path, method="GET").status_code == 401
+    assert call(client, rating_path, auth=customer, method="GET").json() is None
+    [history_item] = expect(call(client, "/bookings", auth=customer, method="GET"))
+    assert history_item["service_rating"] == {"stars": None}
+
+    for invalid in ({"stars": 0}, {"stars": 6}, {"stars": True}, {"stars": "5"},
+                    {"stars": 4, "comment": "A" * 501}, {"stars": 4, "comment": "\x00"}):
+        assert call(client, rating_path, invalid, auth=customer, method="PUT").status_code == 422
+
+    def rate(stars):
+        return call(client, rating_path, {"stars": stars, "comment": "  Llegó a tiempo.  "}, auth=customer, method="PUT")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(rate, [4, 5]))
+    assert sorted(response.status_code for response in results) == [201, 409]
+    saved = next(response.json() for response in results if response.status_code == 201)
+    rejected = next(response.json() for response in results if response.status_code == 409)
+    assert rejected["code"] == "INSPECTION_RATING_ALREADY_SUBMITTED"
+    assert saved["comment"] == "Llegó a tiempo." and expect(rate(saved["stars"])) == saved
+    assert expect(call(client, rating_path, auth=customer, method="GET")) == saved
+    [history_item] = expect(call(client, "/bookings", auth=customer, method="GET"))
+    assert history_item["service_rating"] == {"stars": saved["stars"]}
+    assert expect(call(client, summary_path, auth=evaluator, method="GET")) == {
+        "average": saved["stars"], "count": 1, "recent_comments": [saved],
+    }
+    assert expect(call(client, summary_path, auth=actor["busy"], method="GET")) == empty_summary
+
+
 def test_independent_booking_can_be_inspected_by_its_assigned_provider(dispatch_market, fake_storage, monkeypatch):
     client, _, actors, slot, reviewers = dispatch_market
     customer = actors["customer"]
@@ -282,3 +337,13 @@ def test_independent_booking_can_be_inspected_by_its_assigned_provider(dispatch_
     active = expect(call(client, booking_path + "/start", auth=reviewers[assigned]), 201)
     assert active["booking_id"] == booking["id"]
     assert call(client, booking_path, method="GET", auth=customer).status_code == 404
+    endpoint = f"/inspections/{active['id']}"
+    updated = expect(call(client, endpoint, {"revision": active["revision"], "answers": {
+        "brakes": {"value": "pass"}, "mileage": {"value": 42_100},
+    }}, method="PATCH", auth=reviewers[assigned]))
+    assert expect(call(client, endpoint + "/submit", {"revision": updated["revision"]}, auth=reviewers[assigned]))["status"] == "submitted"
+    rating = expect(call(client, f"/bookings/{booking['id']}/inspection-rating", {"stars": 5}, auth=customer, method="PUT"), 201)
+    assert rating["stars"] == 5 and rating["comment"] is None
+    assert expect(call(client, "/me/evaluator/inspection-ratings", auth=reviewers[assigned], method="GET")) == {
+        "average": 5, "count": 1, "recent_comments": [],
+    }

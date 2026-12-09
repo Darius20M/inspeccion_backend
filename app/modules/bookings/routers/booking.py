@@ -14,6 +14,7 @@ from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
+from app.modules.inspections.services.rating import booking_rating_statuses
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import (
@@ -43,7 +44,15 @@ async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | 
                  ~awaiting_customer_confirmation(InspectionRequest.id))
     records = await request_page(db, scope, before, limit, booking_cursor=True, starts_at_desc=starts_at_desc)
     vehicles = await activity_vehicles(db, (record.quote.id for record in records))
-    return [{**booking_view(record).model_dump(), **vehicles.get(record.quote.id, {})} for record in records]
+    ratings = await booking_rating_statuses(db, [record.booking.id for record in records
+                                                 if record.request.status == "confirmed" and record.block.evaluator_id != identity.user.id])
+    result = []
+    for record in records:
+        item = {**booking_view(record).model_dump(), **vehicles.get(record.quote.id, {})}
+        if record.booking.id in ratings:
+            item["service_rating"] = {"stars": ratings[record.booking.id]}
+        result.append(item)
+    return result
 
 
 @router.get("/me/assigned-bookings", response_model=list[BookingView])

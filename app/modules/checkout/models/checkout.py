@@ -63,6 +63,7 @@ class Checkout(Base):
     id: Mapped[UUID] = mapped_column(ForeignKey("checkout_quotes.id"), primary_key=True)
     request_id: Mapped[UUID | None] = mapped_column(ForeignKey("inspection_requests.id"), unique=True)
     status: Mapped[str] = mapped_column(String(20))
+    meeting_address: Mapped[str | None] = mapped_column(String(240))
     next_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

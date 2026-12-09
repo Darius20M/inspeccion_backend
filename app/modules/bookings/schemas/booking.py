@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.modules.inspections.schemas.rating import CustomerRatingStatus
 from app.modules.requests.schemas.inspection_request import (
     EvaluatorView,
     FulfillmentView,
@@ -23,6 +24,7 @@ class CustomerBookingView(BookingView):
     checkout_id: UUID | None = None
     vehicle_description: str | None = None
     vehicle_photo_url: str | None = None
+    service_rating: CustomerRatingStatus | None = None
 
 
 class AssignedCustomerContact(BaseModel):

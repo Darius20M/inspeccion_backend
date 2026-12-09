@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, Building2, ClipboardCheck, LayoutDashboard, LogOut, Menu, Moon, Settings2, ShieldCheck, SlidersHorizontal, Sun, Users, X } from 'lucide-react';
+import { Activity, Building2, ClipboardCheck, LayoutDashboard, LogOut, Menu, MessageSquare, Moon, Settings2, ShieldCheck, SlidersHorizontal, Sun, Users, X } from 'lucide-react';
 import { api, forgetSession, restore } from './api';
 import { SignIn, validateAdmin } from './auth';
 import { Avatar, Brand, Button } from './ui';
+import { BookingSupport } from './support';
 import { Audit, Criteria, Directory, Modules, Overview, Templates } from './views';
 import './styles.css';
 
@@ -14,6 +15,7 @@ const items = [
   { key:'criteria', label:'Criterios', title:'Criterios operativos', text:'Consulta y ajusta las reglas que aplica la API.', icon:SlidersHorizontal },
   { key:'modules', label:'Módulos', title:'Módulos de la app', text:'Controla qué operaciones están habilitadas por rol.', icon:Settings2 },
   { key:'templates', label:'Checklists', title:'Checklists', text:'Crea y publica formularios para los informes de evaluación.', icon:ClipboardCheck },
+  { key:'support', label:'Soporte', title:'Soporte al cliente', text:'Responde consultas vinculadas a evaluaciones.', icon:MessageSquare },
   { key:'audit', label:'Auditoría', title:'Auditoría', text:'Revisa el historial de cambios y actividad operativa.', icon:ShieldCheck },
 ];
 const currentPage = () => items.find(item => '#' + item.key === window.location.hash)?.key ?? 'overview';
@@ -56,7 +58,7 @@ function App() {
   const selected = items.find(item => item.key === page) ?? items[0];
   const sections = {
     overview: <Overview />, users: <Directory profile={profile} />, companies: <Directory company profile={profile} />,
-    criteria: <Criteria />, modules: <Modules />, templates: <Templates />, audit: <Audit />,
+    criteria: <Criteria />, modules: <Modules />, templates: <Templates />, support: <BookingSupport />, audit: <Audit />,
   };
   return <div className="shell">
     {nav && <button className="sidebar-backdrop" aria-label="Cerrar navegación" onClick={() => setNav(false)} />}

@@ -12,7 +12,7 @@ API para un marketplace de inspecciones vehiculares. El cliente puede solicitar 
 
 **Evaluadores independientes.** El cliente puede solicitar una inspección programada, comparar hasta cinco propuestas vigentes y elegir una para confirmar. [Guía de solicitudes independientes](docs/independent-dispatch.md).
 
-**Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. El cliente puede descargar el PDF tras la entrega. [Guía de inspecciones](docs/inspections.md).
+**Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. Tras la entrega, el cliente puede descargar el PDF y enviar una calificación. [Guía de inspecciones](docs/inspections.md).
 
 **Contratación y pagos simulados.** Las reglas administrativas generan cotizaciones con precio fijo, rondas de asignación, retenciones, cobro al entregar la inspección, conciliación, reembolso y liquidación simulada. La búsqueda puede sugerir locales, radios más amplios u horarios posteriores para que el cliente elija antes de cotizar. [Guía de contratación y pagos](docs/checkout.md).
 
@@ -93,6 +93,14 @@ python -m pip install --prefer-binary -e '.[test]'
 test -f .env || cp .env.example .env
 uvicorn app.main:app --reload
 ```
+
+En Windows, inicia Uvicorn con `SelectorEventLoop` para que psycopg pueda abrir conexiones asíncronas. El siguiente comando usa el puerto 8009 para convivir con otro servicio local.
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --loop asyncio:SelectorEventLoop --host 127.0.0.1 --port 8009
+```
+
+Verifica que `http://127.0.0.1:8009/health/ready` responda con HTTP 200 antes de abrir Expo.
 
 ## Configuración por entorno
 

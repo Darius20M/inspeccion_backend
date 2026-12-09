@@ -2,7 +2,7 @@ from datetime import UTC
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,7 +59,7 @@ async def evaluator_booking_details(db: AsyncSession, record: RequestRecord) -> 
     statement = (
         select(
             User.full_name, User.email, CustomerProfile.phone, CustomerProfile.city,
-            CheckoutQuote.details["meeting_address"].as_string().label("meeting_address"),
+            func.coalesce(Checkout.meeting_address, CheckoutQuote.details["meeting_address"].as_string()).label("meeting_address"),
             CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
             VehicleClass.name.label("vehicle_class"), ServiceType.name.label("service_name"), Market.timezone,
             BookingJourney.departed_at, BookingJourney.arrived_at,
