@@ -202,7 +202,9 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
         "submitted_at": datetime.fromisoformat(submitted["submitted_at"]).isoformat(),
     }]
     assert expect(call(client, active_state, method="GET", auth=actor["outsider"]))["published_reports"] == []
-    assert expect(call(client, f"/bookings/{booking['id']}/inspection", method="GET", auth=actor["customer"])) == submitted
+    customer_report = expect(call(client, f"/bookings/{booking['id']}/inspection", method="GET", auth=actor["customer"]))
+    assert customer_report == submitted
+    assert customer_report["answers"]["brakes"] == {"value": "pass", "note": "Observación <literal>"}
     assert submitted["status"] == "submitted" and submitted["report_status"] == "pending"
     assert expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"])) == submitted
     assert call(client, endpoint, {"revision": 3, "notes": "alteración"},

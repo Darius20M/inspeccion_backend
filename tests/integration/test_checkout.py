@@ -51,9 +51,9 @@ def live_home_market(dispatch_market):
     return dispatch_market
 
 
-def open_home_checkout(client, slot, customer, payment="sim_approved", *, meeting_address=None):
+def open_home_checkout(client, slot, customer, payment="sim_approved", *, meeting_address=None, location=None):
     data = {**slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now",
-            "location": LOCATION, "vehicle_description": "Toyota RAV4 2021"}
+            "location": location or LOCATION, "vehicle_description": "Toyota RAV4 2021"}
     quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
     return expect(confirm(client, quote["id"], customer, payment, meeting_address=meeting_address), 201)
 
@@ -62,10 +62,13 @@ def open_home_checkout(client, slot, customer, payment="sim_approved", *, meetin
 def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_booking(live_home_market, monkeypatch,
                                                                                   routing_available):
     from app.roles.evaluator import service as realtime
+    from app.roles.evaluator.models import SearchPresence
     from app.roles.evaluator.schemas import DrivingRoute
-    client, _, actors, slot, reviewers = live_home_market
+    client, run, actors, slot, reviewers = live_home_market
+    exact = {"latitude": 18.492645, "longitude": -69.931728}
 
     async def route(origin, destination):
+        assert destination.model_dump() == exact
         if not routing_available:
             raise HTTPException(503, detail={"code": "MAPS_UNAVAILABLE"})
         return DrivingRoute(provider="mapbox", distance_meters=3500, duration_seconds=600,
@@ -83,7 +86,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     other_state = expect(call(client, "/evaluator/search", auth=other_session, method="GET"))
     assert not other_state["active"] and other_state["search_id"] is None and other_state["position"] is None
     address = "Av. Winston Churchill 115"
-    checkout = open_home_checkout(client, slot, customer, "sim_mastercard", meeting_address=address)
+    checkout = open_home_checkout(client, slot, customer, "sim_mastercard", meeting_address=address, location=exact)
     assert checkout["payment"]["status"] == "authorized" and checkout["payment"]["mode"] == "simulated"
     offers = inbox(client, reviewers)
     state = expect(call(client, "/evaluator/search", method="GET", auth=token))
@@ -92,7 +95,9 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     evaluator_offer = f'/evaluator/requests/{item["id"]}/accept'
     search_command = {"search_id": state["search_id"]}
     accepted = expect(call(client, evaluator_offer, search_command, auth=token))
-    assert accepted["booking_id"] and not accepted["request"]["approximate"]
+    assert accepted["booking_id"] and accepted["request"]["approximate"]
+    assert accepted["request"]["position"] == item["position"] != exact
+    assert accepted["route"] is None
     assert accepted["status"] == "awaiting_customer"
     assert expect(call(client, evaluator_offer, search_command, auth=token)) == accepted
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] == accepted
@@ -108,11 +113,18 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert call(client, consent_path, auth=actors["outsider"]).status_code == 404
     assigned = expect(call(client, consent_path, auth=customer))
     assert assigned["status"] == "assigned" and assigned["booking_id"] == accepted["booking_id"]
-    assert assigned["route"] == accepted["route"]
     assert bool(assigned["route"]) == routing_available
-    assert expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"] == {
-        **accepted, "status": "assigned",
-    }
+
+    async def save_old_snapshot(db):
+        presence = await db.scalar(select(SearchPresence).where(SearchPresence.search_id == UUID(state["search_id"])))
+        # A release may read an assignment JSON cached by an older process.
+        presence.assignment = {**presence.assignment, "request": accepted["request"]}
+
+    run(save_old_snapshot)
+    confirmed = expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"]
+    assert confirmed["status"] == "assigned" and confirmed["route"] == assigned["route"]
+    assert confirmed["request"]["position"] == exact and not confirmed["request"]["approximate"]
+    assert expect(call(client, booking_path + "/journey", auth=token, method="GET"))["destination"] == exact
     blocked = call(client, "/evaluator/search/start", LOCATION, auth=other_session)
     assert blocked.status_code == 409 and blocked.json()["code"] == "EVALUATOR_HAS_ACTIVE_BOOKING"
     assert expect(call(client, consent_path, auth=customer)) == assigned
@@ -150,7 +162,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     detail = expect(call(client, detail_path, auth=customer, method="GET"))
     assert detail["status"] == "cancelled" and detail["booking_id"] == accepted["booking_id"]
     assert detail["vehicle_description"] == "Toyota RAV4 2021" and detail["meeting_address"] == address
-    assert detail["location"] == LOCATION
+    assert detail["location"] == exact
     assert detail["modality"] == "home" and detail["evaluator_name"]
     assert detail["amount_minor"] == cancelled["price"]["total_minor"]
     assert detail["cancellation"]["by"] == "customer" and detail["inspection_id"] is None

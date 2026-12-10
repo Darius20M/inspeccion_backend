@@ -61,17 +61,46 @@ async def current_assignment(db: AsyncSession, presence: SearchPresence) -> Assi
     if not presence.assignment or presence.assignment["request"]["source"] == "test":
         return None
     result = Assignment.model_validate(presence.assignment)
+    booking_quote = None
     if result.booking_id:
-        booking = await db.get(Booking, result.booking_id)
-        request = await db.get(InspectionRequest, booking.request_id) if booking else None
-        submitted = await db.scalar(select(Inspection.id).where(Inspection.booking_id == result.booking_id, Inspection.status == "submitted"))
-        if not booking or not request or request.status != "confirmed" or submitted:
+        booking_quote = await db.scalar(
+            select(Quote).join(InspectionRequest, InspectionRequest.quote_id == Quote.id)
+            .join(Booking, Booking.request_id == InspectionRequest.id)
+            .join(CalendarBlock, CalendarBlock.id == Booking.calendar_block_id)
+            .outerjoin(Inspection, Inspection.booking_id == Booking.id)
+            .where(Booking.id == result.booking_id, InspectionRequest.status == "confirmed",
+                   CalendarBlock.evaluator_id == presence.user_id,
+                   or_(Inspection.id.is_(None), Inspection.status != "submitted"))
+        )
+        if booking_quote is None:
             return None
     offer = await db.get(CheckoutOffer, result.request.id) if result.request.source == "checkout" else None
     checkout = await db.get(Checkout, offer.checkout_id) if offer else None
     if checkout and checkout.status == "awaiting_customer":
-        return result.model_copy(update={"status": "awaiting_customer"})
+        return pending_assignment(result.model_copy(update={"status": "awaiting_customer"}), presence)
+    if booking_quote and booking_quote.center_id is None:
+        position = Position(latitude=booking_quote.destination_latitude, longitude=booking_quote.destination_longitude)
+        request = result.request.model_copy(update={
+            "position": position, "approximate": False, "location_label": "Punto de encuentro del cliente",
+        })
+        result = result.model_copy(update={"request": request})
     return result.model_copy(update={"status": "assigned"})
+
+
+def pending_assignment(assignment: Assignment, presence: SearchPresence) -> Assignment:
+    if assignment.status != "awaiting_customer" or (
+        assignment.request.selection and assignment.request.selection.modality == "center"
+    ):
+        return assignment
+    position = Position(latitude=round(assignment.request.position.latitude, 2),
+                        longitude=round(assignment.request.position.longitude, 2))
+    public_request = assignment.request.model_copy(update={
+        "position": position,
+        "approximate": True, "location_label": "Zona aproximada del cliente",
+        "distance_meters": round(great_circle_meters((presence.latitude, presence.longitude),
+                                                    (position.latitude, position.longitude))),
+    })
+    return assignment.model_copy(update={"request": public_request, "route": None})
 
 
 async def evaluator_has_active_booking(db: AsyncSession, user_id: UUID) -> bool:
@@ -181,7 +210,9 @@ async def request_address(db: AsyncSession, user_id: UUID, session_id: UUID, req
 
 async def checkout_view(db: AsyncSession, record, presence: SearchPresence, *, exact: bool = False) -> SearchRequest:
     offer, _, quote, booking_quote, provider, service_name, vehicle_class, timezone = record
-    point = booking_quote.center_snapshot if booking_quote.center_id else quote.details["location"]
+    point = booking_quote.center_snapshot if booking_quote.center_id else {
+        "latitude": booking_quote.destination_latitude, "longitude": booking_quote.destination_longitude,
+    }
     if booking_quote.center_id:
         # Older center snapshots may omit coordinates; those offers are not map-search candidates.
         if "latitude" not in point or "longitude" not in point:
@@ -305,7 +336,7 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
     presence.assignment = result.model_dump(mode="json")
     audit(db, "realtime_request_accepted", user_id, request_id)
     await notify(db)
-    return result
+    return pending_assignment(result, presence)
 
 
 async def decline(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: UUID, search_id: UUID) -> None:
