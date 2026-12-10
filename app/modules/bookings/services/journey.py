@@ -17,6 +17,7 @@ from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, Checko
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.markets.models.market import Market
+from app.modules.notifications.services.push import enqueue_push
 from app.modules.pricing.models.rate import Quote
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -195,6 +196,14 @@ async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lo
     return journey
 
 
+async def record_arrival(db: AsyncSession, journey: Journey, row: BookingJourney, at: datetime) -> None:
+    if row.arrived_at is not None:
+        return
+    row.arrived_at = at
+    if journey.home:
+        await enqueue_push(db, {journey.record.quote.customer_id}, "arrival", journey.record.booking.id)
+
+
 async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> JourneyView:
     at = now()
     if not journey.may_publish:
@@ -215,7 +224,7 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
     row.departed_at = row.departed_at or at
     row.received_at = at
     if great_circle_meters(point, destination) + fix.accuracy_meters <= ARRIVAL_METERS:
-        row.arrived_at = row.arrived_at or at
+        await record_arrival(db, journey, row, at)
     if journey.home:
         row.latitude, row.longitude = (None, None) if row.arrived_at else point
     return journey.view(at)

@@ -47,7 +47,7 @@ Enviar cada 20 segundos mientras la app esté en primer plano:
 {"type":"ping","search_id":"<uuid>","position":{"latitude":18.478,"longitude":-69.933}}
 ```
 
-La disponibilidad vence tras `REALTIME_LEASE_SECONDS` (75 segundos por defecto) sin actividad. El modo de búsqueda no depende de la pestaña visible. Las tarjetas dentro de la app no son notificaciones push del sistema: recibir con la app cerrada requeriría una integración de push separada.
+La disponibilidad vence tras `REALTIME_LEASE_SECONDS` (75 segundos por defecto) sin actividad. El modo de búsqueda no depende de la pestaña visible. Si el evaluador recibe una oferta elegible y tiene avisos activados, el worker push también puede entregarla al teléfono con la app en segundo plano. El plazo de búsqueda y el vencimiento de la oferta siguen aplicando.
 
 El canal usa PostgreSQL `LISTEN/NOTIFY` para despertar a los sockets cuando cambian ofertas, checkouts o búsquedas desactivadas. Los triggers cubren cambios hechos por workers u otros procesos. Las notificaciones solo contienen una señal, sin información del cliente. Se reconcilia además cada `REALTIME_SNAPSHOT_SECONDS` (10 segundos) para vencimientos, revocaciones o cortes del listener. Cada snapshot abre una transacción corta y libera su conexión entre eventos.
 

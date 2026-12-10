@@ -1,6 +1,8 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import AwareDatetime, BaseModel
 from sqlalchemy import and_, exists, or_, select
 
 from app.api.dependencies import Database
@@ -9,6 +11,7 @@ from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.schemas.booking import BookingDetailView, BookingView, CustomerBookingView
 from app.modules.bookings.services.booking import booking_view, evaluator_booking_details
+from app.modules.bookings.services.reschedule import move_booking, reschedule_slots
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
@@ -108,3 +111,19 @@ async def customer_cancel_booking(
     record = await read_request(db, request_id, Quote.customer_id == user.id, lock=True)
     await cancel_request(db, record, user.id, "customer", data.reason if data else None)
     return booking_view(record)
+
+
+class RescheduleBooking(BaseModel):
+    starts_at: AwareDatetime
+    expected_starts_at: AwareDatetime
+
+
+@router.get("/bookings/{booking_id}/reschedule")
+async def booking_reschedule_slots(booking_id: UUID, db: Database, identity: CurrentUser, day: date | None = None):
+    return await reschedule_slots(db, booking_id, identity.user.id, day)
+
+
+@router.post("/bookings/{booking_id}/reschedule", response_model=BookingView)
+async def reschedule_booking(booking_id: UUID, data: RescheduleBooking, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    return await move_booking(db, booking_id, actor.id, data.starts_at, data.expected_starts_at)

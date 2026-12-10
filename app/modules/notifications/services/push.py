@@ -1,0 +1,75 @@
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.security import now
+from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.notifications.models.push import PushDelivery, PushDevice
+from app.modules.providers.models.provider import Provider
+from app.modules.users.models.user import User
+
+COPY = {
+    "offer": ("Nueva solicitud de evaluación", "Abre Chequeao para revisar la oferta."),
+    "scheduled_offer": ("Nueva solicitud programada", "Consulta el horario en tu agenda."),
+    "company_offer": ("Nueva solicitud para tu empresa", "Consulta la oferta en la bandeja de la empresa."),
+    "company_assignment": ("Nueva cita para tu empresa", "Abre la bandeja para asignar un evaluador."),
+    "company_update": ("Cambió el horario de una cita", "Consulta la actualización en la bandeja de la empresa."),
+    "confirm_offer": ("Un evaluador aceptó tu solicitud", "Abre Chequeao para confirmar la propuesta."),
+    "booking": ("Cita confirmada", "Consulta los detalles de tu evaluación."),
+    "assigned": ("Tienes una cita asignada", "Consulta los detalles de tu evaluación."),
+    "arrival": ("Tu evaluador llegó", "Abre el seguimiento de tu evaluación."),
+    "customer_message": ("Nuevo mensaje de tu evaluación", "Abre el seguimiento para leer el mensaje."),
+    "evaluator_message": ("Nuevo mensaje de tu evaluación", "Abre la cita para leer el mensaje."),
+    "report": ("Tu informe está disponible", "Abre Chequeao para consultar el resultado."),
+    "rescheduled": ("Cambió el horario de una cita", "Consulta el nuevo horario en tu agenda."),
+    "booking_updated": ("Tu cita cambió de horario", "Consulta el nuevo horario de tu evaluación."),
+}
+
+
+async def enqueue_push(
+    db: AsyncSession, users: set[UUID], kind: str, target_id: UUID, *, event_id: UUID | None = None,
+    expires_at: datetime | None = None,
+) -> None:
+    if not users or not get_settings().expo_push_enabled:
+        return
+    timestamp = now()
+    expiry = expires_at or timestamp + timedelta(hours=24)
+    if expiry <= timestamp:
+        return
+    event_key = f"{kind}:{event_id or target_id}"
+    devices = await db.execute(select(PushDevice.token, PushDevice.user_id).where(PushDevice.user_id.in_(users))
+                               .order_by(PushDevice.token).with_for_update(read=True, key_share=True))
+    rows = [
+        {"token": token, "user_id": user, "event_key": event_key, "kind": kind, "target_id": target_id,
+         "expires_at": expiry, "next_attempt": timestamp, "attempts": 0}
+        for token, user in devices
+    ]
+    if rows:
+        await db.execute(insert(PushDelivery).values(rows).on_conflict_do_nothing())
+
+
+async def company_push_users(db: AsyncSession, company_id: UUID) -> set[UUID]:
+    managers = await db.scalars(select(CompanyMembership.user_id).join(
+        User, User.id == CompanyMembership.user_id,
+    ).where(CompanyMembership.company_id == company_id, CompanyMembership.active.is_(True),
+            CompanyMembership.role.in_(("OWNER", "ADMIN")), User.active.is_(True)))
+    return set(managers)
+
+
+async def checkout_offer_push(db: AsyncSession, offer, scheduled: bool, *, assign: bool = False) -> None:
+    if not get_settings().expo_push_enabled:
+        return
+    provider = await db.get(Provider, offer.provider_id)
+    if provider is None or not provider.active:
+        return
+    if provider.company_id:
+        kind = "company_assignment" if assign else "company_offer"
+        await enqueue_push(db, await company_push_users(db, provider.company_id), kind, provider.company_id,
+                           event_id=offer.id, expires_at=offer.expires_at)
+    elif provider.evaluator_id:
+        await enqueue_push(db, {provider.evaluator_id}, "scheduled_offer" if scheduled else "offer", offer.checkout_id,
+                           event_id=offer.id, expires_at=offer.expires_at)

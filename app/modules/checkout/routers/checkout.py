@@ -10,6 +10,8 @@ from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
 from app.modules.bookings.services.presence import nearby_centers, nearby_presence
+from app.modules.bookings.models.booking import Booking
+from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
@@ -23,6 +25,7 @@ from app.modules.checkout.schemas.checkout import (
 from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, provider_slots, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.payments.services.test_cards import list_methods
+from app.modules.notifications.services.push import enqueue_push
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
 from app.modules.requests.schemas.inspection_request import CancelRequest
@@ -159,6 +162,12 @@ async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: Curre
         raise HTTPException(409, detail={"code": "CENTER_CONFIRMATION_EXPIRED"})
     checkout.status = "assigned"
     checkout.next_action_at = None
+    assigned = (await db.execute(select(Booking.id, CalendarBlock.evaluator_id).join(
+        CalendarBlock, CalendarBlock.id == Booking.calendar_block_id,
+    ).where(Booking.request_id == request.id))).one_or_none()
+    if assigned:
+        await enqueue_push(db, {actor.id}, "booking", assigned.id)
+        await enqueue_push(db, {assigned.evaluator_id}, "assigned", assigned.id)
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     await db.flush()
     return await fulfillment.checkout_view(db, checkout, quote, include_initial_route=True)

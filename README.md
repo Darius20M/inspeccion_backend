@@ -134,6 +134,16 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 
 ## Rutas de arranque
 
+### Avisos, cambio de cita y registro
+
+Aplica `alembic upgrade head`. Para enviar avisos por Expo activa `EXPO_PUSH_ENABLED`, configura `EXPO_PUSH_ACCESS_TOKEN` si el proyecto exige autenticación y ejecuta `python -m app.workers.push_tasks` junto a la API y el worker de despacho. Con Compose puedes ejecutar `docker compose --profile push up -d push-worker`. El worker consulta los recibos y retira los tokens que Expo marca como `DeviceNotRegistered`. Los avisos nacen de ofertas y citas autorizadas y no incluyen dirección, importe ni texto del chat. [Servicio Push de Expo](https://docs.expo.dev/push-notifications/sending-notifications/)
+
+El cliente titular puede consultar y cambiar una cita programada confirmada en `GET` y `POST /bookings/{booking_id}/reschedule`. El `POST` recibe `starts_at` y `expected_starts_at` con zona horaria. El cambio conserva la cita, el evaluador y la autorización vigente. Deben quedar al menos cuatro horas antes del horario anterior y del nuevo, además de respetar la ventana de cancelación de la cita original. Se registra el antes y el después y se vuelve a comprobar la agenda y la capacidad del centro dentro de la transacción.
+
+Un administrador de plataforma publica los documentos aprobados mediante `POST /admin/legal-publications`, con `version`, `terms_url` y `privacy_url` en HTTPS. La versión más reciente aparece en `GET /auth/legal`. Cuando hay una publicación, el alta exige aceptar esa versión y guarda la fecha y la versión. Usa una URL fija por cada versión de cada documento.
+
+Para Google o Apple, configura `SOCIAL_CALLBACK_ORIGIN` con el origen público HTTPS de la API. Registra el retorno exacto `/api/v1/auth/social/google/callback` en el cliente OAuth de Google o `/api/v1/auth/social/apple/callback` en el Services ID de Apple. Completa los respectivos IDs y secretos del archivo de ejemplo. El formulario de Apple devuelve los datos por POST. El retorno móvil es `chequeao://social-callback`. Para la vista web del cliente, configura `SOCIAL_WEB_RETURN_URL` con su raíz HTTPS y sirve la API mediante el mismo proxy de sesión móvil descrito en el frontend. El servidor vincula una cuenta existente al comprobar su contraseña y, cuando tiene MFA activo, su segundo factor. [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [Autorización de Apple](https://developer.apple.com/documentation/signinwithapplerestapi/request-an-authorization-to-the-sign-in-with-apple-server.)
+
 | Ruta | Uso |
 | --- | --- |
 | [`/docs`](http://127.0.0.1:8000/docs) | Swagger UI |
@@ -163,4 +173,4 @@ La semilla proviene de los [datos de FuelEconomy.gov](https://www.fueleconomy.go
 2. Reservas programadas, asignación empresarial, evidencias e informe.
 3. Solicitudes independientes, propuestas y selección con bloqueo temporal.
 4. Contratación automática y directa, y pagos simulados.
-5. Integración del procesador real, notificaciones push y operación del piloto.
+5. Integración del procesador real y operación del piloto.

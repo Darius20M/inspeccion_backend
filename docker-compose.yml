@@ -23,6 +23,15 @@ services:
     healthcheck:
       disable: true
 
+  push-worker:
+    build: .
+    env_file: .env
+    profiles: ["push"]
+    command: ["python", "-m", "app.workers.push_tasks"]
+    restart: on-failure
+    healthcheck:
+      disable: true
+
   db:
     image: postgis/postgis:16-3.5
     profiles: ["local-db"]

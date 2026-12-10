@@ -26,6 +26,7 @@ from app.modules.requests.services.independent import owned_independent
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.notifications.services.push import checkout_offer_push, enqueue_push
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
 from app.modules.platform.settings import ensure_module
@@ -157,6 +158,7 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
                 offer.status = "offered"
                 offer.notified_at = offer.notified_at or timestamp
                 offer.expires_at = checkout.deadline
+                await checkout_offer_push(db, offer, True)
             checkout.next_action_at = checkout.deadline
             return
     active = await offer_rows(db, checkout.id, CheckoutOffer.status == "offered")
@@ -205,6 +207,7 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         offer.status = "offered"
         offer.notified_at = timestamp
         offer.expires_at = round_expires
+        await checkout_offer_push(db, offer, False)
     if immediate and wave:
         await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     deadlines = [offer.expires_at for offer in live + wave]
@@ -215,6 +218,7 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
 
 async def materialize(
     db: AsyncSession, checkout: Checkout, offer: CheckoutOffer, actor_id: UUID, evaluator_id: UUID | None,
+    *, wait_for_customer: bool = False,
 ) -> None:
     checkout_quote = await db.get(CheckoutQuote, checkout.id)
     provider = await db.scalar(published_providers().where(Provider.id == offer.provider_id))
@@ -261,10 +265,12 @@ async def materialize(
             raise HTTPException(409, detail={"code": "EVALUATOR_UNAVAILABLE"})
         checkout.status = "awaiting_assignment"
         checkout.next_action_at = checkout.deadline
+        await checkout_offer_push(db, offer, checkout_quote.timing == "scheduled", assign=True)
     else:
         assigned_id = evaluator_id if provider.company_id else provider.evaluator_id
         await confirm_booking(
             db, record, assigned_id, actor_id,
+            notify=not wait_for_customer,
             allow_outside_schedule=("outside_schedule" in offer.details.get("criteria_warnings", [])
                                     or "schedule_not_configured" in offer.details.get("criteria_warnings", [])),
         )
@@ -476,7 +482,8 @@ async def respond(
     if await customer_has_conflicting_checkout(db, quote):
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
     await payments.require_authorization(db, checkout.id)
-    await materialize(db, checkout, offer, actor_id, evaluator_id)
+    await materialize(db, checkout, offer, actor_id, evaluator_id,
+                      wait_for_customer=route is not None or require_customer_confirmation)
     if offer.expires_at <= now() or checkout.deadline <= now():
         raise unavailable()
     for other in await offer_rows(db, checkout.id, CheckoutOffer.status == "offered", CheckoutOffer.id != offer.id):
@@ -489,6 +496,7 @@ async def respond(
         checkout.next_action_at = None
         if route is not None:
             offer.details = {**offer.details, "route": route}
+        await enqueue_push(db, {quote.customer_id}, "confirm_offer", checkout.id, expires_at=checkout.deadline)
         return {"status": "awaiting_customer", "booking_id": booking_id}
     return {"status": checkout.status, "booking_id": booking_id}
 

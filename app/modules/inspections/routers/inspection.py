@@ -37,6 +37,7 @@ from app.modules.inspections.services.inspection import (
     view_inspection,
 )
 from app.modules.inspections.services.report import read_report, read_report_file, retry_report
+from app.modules.notifications.services.push import enqueue_push
 
 router = APIRouter(tags=["inspections"], dependencies=[Depends(auth_ip_budget)])
 
@@ -109,6 +110,7 @@ async def finish_inspection(inspection_id: UUID, data: SubmitInspection, db: Dat
     actor = await confirm_current_session(db, identity)
     access = await inspection_access(db, actor.id, Inspection.id == inspection_id, write=True)
     inspection = await submit_inspection(db, access, data.revision, actor.id)
+    await enqueue_push(db, {access.record.quote.customer_id}, "report", access.record.booking.id)
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     return await view_inspection(db, inspection)
 

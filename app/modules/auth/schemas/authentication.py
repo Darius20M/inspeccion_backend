@@ -12,6 +12,7 @@ OTP = Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 Opaque = Annotated[str, StringConstraints(min_length=32, max_length=160)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Client = Literal["web", "mobile"]
+LegalVersion = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$")]
 Method = Literal["email", "totp"]
 
 
@@ -45,6 +46,7 @@ class Register(EmailInput, PasswordPair):
     full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     account_type: Literal["customer", "evaluator", "company"]
     company: CompanyRegistration | None = None
+    legal_version: LegalVersion | None = None
 
     @model_validator(mode="after")
     def check_registration(self):

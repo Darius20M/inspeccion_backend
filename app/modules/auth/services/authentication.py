@@ -19,6 +19,7 @@ from app.modules.auth.repositories.authentication import (
 )
 from app.modules.auth.schemas.authentication import Register
 from app.modules.auth.services.otp import new_challenge, security_notice, send_account_code, send_code
+from app.modules.auth.services.legal import record_consent, registration_consent
 from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyMembership
@@ -61,6 +62,7 @@ async def register(db: AsyncSession, data: Register, ip: str) -> None:
     validate_delivery_settings()
     email = str(data.email).casefold()
     password = await hash_password(data.password1)
+    consent = await registration_consent(db, data.legal_version)
     stmt = insert(User).values(full_name=data.full_name, email=email, password_hash=password)
     user_id = await db.scalar(stmt.on_conflict_do_nothing(index_elements=[User.email]).returning(User.id))
     if user_id is None:
@@ -76,6 +78,7 @@ async def register(db: AsyncSession, data: Register, ip: str) -> None:
         if data.account_type == "evaluator":
             await evaluator_application(db, user)
     audit(db, "account_registered", user.id)
+    record_consent(db, user.id, consent)
     await send_account_code(db, user, "verify_email", ip)
 
 

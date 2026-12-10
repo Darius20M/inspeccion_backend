@@ -63,6 +63,16 @@ class Settings(BaseSettings):
     realtime_listen_enabled: bool = True
     realtime_snapshot_seconds: int = Field(default=10, ge=1, le=30)
     realtime_lease_seconds: int = Field(default=75, ge=30, le=180)
+    expo_push_enabled: bool = False
+    expo_push_access_token: SecretStr | None = None
+    social_callback_origin: HttpUrl | None = None
+    social_web_return_url: HttpUrl | None = None
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    apple_client_id: str | None = None
+    apple_team_id: str | None = None
+    apple_key_id: str | None = None
+    apple_private_key: SecretStr | None = None
     object_storage_endpoint: str | None = None
     object_storage_access_key: SecretStr | None = None
     object_storage_secret_key: SecretStr | None = None

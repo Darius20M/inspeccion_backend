@@ -123,4 +123,4 @@ La confirmación aprobada crea una sola retención simulada por cotización. La 
 - `GET /providers/{provider_id}/simulated-balance/{currency}` muestra el saldo pendiente al gestor autorizado.
 - `POST /admin/providers/{provider_id}/simulated-settlements/{currency}` agrupa las capturas conciliadas pendientes de ese proveedor y moneda. Si el proveedor es una empresa, el saldo pertenece a la empresa.
 
-La API entrega las ofertas en su bandeja. El envío push y la conexión a un procesador real quedan para la integración siguiente. El procesador real deberá definir vencimiento de autorizaciones, confirmación por webhooks y costos efectivos de liquidación.
+La API entrega ofertas en la bandeja y encola un aviso push si hay dispositivos registrados y el canal está habilitado. El procesador real deberá definir vencimiento de autorizaciones, confirmación por webhooks y costos efectivos de liquidación.

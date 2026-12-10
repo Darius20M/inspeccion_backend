@@ -20,6 +20,7 @@ from app.modules.auth.services.authentication import Principal, confirm_current_
 from app.modules.auth.services.otp import (
     consume, failed_proof, matches_email_code, named_challenge, new_challenge, security_notice, send_code,
 )
+from app.modules.auth.services.social import complete_social_link
 from app.modules.users.models.user import User
 
 
@@ -73,6 +74,7 @@ async def verify_login_mfa(
         raise HTTPException(403, detail={"code": "INVALID_CLIENT"})
     await proof_limits(db, user)
     await prove_current(db, user, challenge, proof)
+    await complete_social_link(db, user, challenge.token_hash)
     consume(challenge)
     return await create_session(db, user, challenge.client, request, response, mfa_verified=True)
 

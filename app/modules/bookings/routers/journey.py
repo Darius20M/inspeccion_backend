@@ -15,7 +15,7 @@ from app.modules.bookings.schemas.journey import (
     BookingCancellation, ChatMessageCreate, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView,
     JourneyTrackingState, JourneyTrackingToken, JourneyView,
 )
-from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, stop_sharing
+from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, stop_sharing
 from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
 from app.modules.bookings.services.presence import nearby_presence, publish_presence, remove_presence
 from app.modules.checkout.schemas.checkout import SearchInput
@@ -23,6 +23,7 @@ from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.payments.services import payment as payments
+from app.modules.notifications.services.push import enqueue_push
 from sqlalchemy import select, text
 
 router = APIRouter(tags=["booking journey"], dependencies=[Depends(require_app_key)])
@@ -107,7 +108,7 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
         db.add(row)
         journey.state = row
     row.departed_at = row.departed_at or timestamp
-    row.arrived_at = row.arrived_at or timestamp
+    await record_arrival(db, journey, row, timestamp)
     row.received_at = timestamp
     row.latitude = row.longitude = None
     return journey.view(timestamp)
@@ -157,6 +158,8 @@ async def send_booking_message(booking_id: UUID, data: ChatMessageCreate, db: Da
         raise HTTPException(422, detail={"code": "MESSAGE_REQUIRED"})
     db.add(row)
     await db.flush()
+    recipient = journey.record.block.evaluator_id if journey.customer else journey.record.quote.customer_id
+    await enqueue_push(db, {recipient}, "evaluator_message" if journey.customer else "customer_message", booking_id, event_id=row.id)
     return row
 
 
