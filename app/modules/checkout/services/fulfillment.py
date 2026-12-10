@@ -26,7 +26,7 @@ from app.modules.requests.services.independent import owned_independent
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
-from app.modules.notifications.services.push import checkout_offer_push, enqueue_push
+from app.modules.notifications.services.push import checkout_offer_push
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
 from app.modules.platform.settings import ensure_module
@@ -83,7 +83,8 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
     route = None
     view = quote_view(quote, policy.version).model_dump()
     modality = quote.details["modality"]
-    if booking and (modality == "center" or checkout.status == "awaiting_customer" or include_initial_route):
+    if booking and (modality == "center" or checkout.status == "awaiting_customer"
+                    or (include_initial_route and checkout.status == "assigned")):
         offer = await db.scalar(accepted_offer(checkout.id))
         if modality == "center" and offer:
             booking_quote = await db.get(Quote, offer.booking_quote_id)
@@ -218,7 +219,6 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
 
 async def materialize(
     db: AsyncSession, checkout: Checkout, offer: CheckoutOffer, actor_id: UUID, evaluator_id: UUID | None,
-    *, wait_for_customer: bool = False,
 ) -> None:
     checkout_quote = await db.get(CheckoutQuote, checkout.id)
     provider = await db.scalar(published_providers().where(Provider.id == offer.provider_id))
@@ -270,7 +270,6 @@ async def materialize(
         assigned_id = evaluator_id if provider.company_id else provider.evaluator_id
         await confirm_booking(
             db, record, assigned_id, actor_id,
-            notify=not wait_for_customer,
             allow_outside_schedule=("outside_schedule" in offer.details.get("criteria_warnings", [])
                                     or "schedule_not_configured" in offer.details.get("criteria_warnings", [])),
         )
@@ -372,7 +371,7 @@ async def confirm(
             )
             if not matches or matches[0].basis.ends_at != booking_quote.ends_at:
                 raise unavailable()
-        if (quote.timing == "scheduled" and "proposal_id" not in quote.details) or quote.details.get("center_customer_confirmation"):
+        if "proposal_id" not in quote.details and (quote.timing == "scheduled" or quote.details["modality"] == "center"):
             provider = await db.get(Provider, direct_offer.provider_id)
             automatic = provider.evaluator_id is not None
     deadline = quote.starts_at
@@ -413,7 +412,7 @@ def offer_records(actor_id: UUID):
         provider_access(actor_id), or_(CheckoutQuote.channel == "automatic",
                                       Provider.evaluator_id.is_not(None) & CheckoutQuote.details["proposal_id"].as_string().is_(None)
                                       & or_(CheckoutQuote.timing == "scheduled",
-                                            CheckoutQuote.details["center_customer_confirmation"].as_boolean().is_(True))),
+                                            CheckoutQuote.details["modality"].as_string() == "center")),
     )
 
 
@@ -447,7 +446,7 @@ async def inbox(db: AsyncSession, actor_id: UUID, limit: int, company_id: UUID |
 
 async def respond(
     db: AsyncSession, actor_id: UUID, offer_id: UUID, accept: bool, evaluator_id: UUID | None = None,
-    route: dict | None = None, *, require_customer_confirmation: bool = False,
+    route: dict | None = None,
 ) -> dict:
     query = offer_records(actor_id).where(CheckoutOffer.id == offer_id, CheckoutOffer.notified_at.is_not(None))
     key = await db.scalar(query.with_only_columns(Checkout.id).with_for_update(of=Checkout))
@@ -482,22 +481,16 @@ async def respond(
     if await customer_has_conflicting_checkout(db, quote):
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
     await payments.require_authorization(db, checkout.id)
-    await materialize(db, checkout, offer, actor_id, evaluator_id,
-                      wait_for_customer=route is not None or require_customer_confirmation)
+    await materialize(db, checkout, offer, actor_id, evaluator_id)
     if offer.expires_at <= now() or checkout.deadline <= now():
         raise unavailable()
     for other in await offer_rows(db, checkout.id, CheckoutOffer.status == "offered", CheckoutOffer.id != offer.id):
         # A candidate already invited in the winning wave may participate again if the winner backs out.
         other.status = "queued"
+    if route is not None:
+        offer.details = {**offer.details, "route": route}
     await db.flush()
     booking_id = await db.scalar(select(Booking.id).where(Booking.request_id == checkout.request_id))
-    if route is not None or require_customer_confirmation:
-        checkout.status = "awaiting_customer"
-        checkout.next_action_at = None
-        if route is not None:
-            offer.details = {**offer.details, "route": route}
-        await enqueue_push(db, {quote.customer_id}, "confirm_offer", checkout.id, expires_at=checkout.deadline)
-        return {"status": "awaiting_customer", "booking_id": booking_id}
     return {"status": checkout.status, "booking_id": booking_id}
 
 
@@ -513,9 +506,13 @@ async def locked_checkout(db: AsyncSession, checkout_id: UUID) -> tuple[Checkout
     return checkout, request
 
 
-async def cancel_owned(db: AsyncSession, checkout_id: UUID, actor_id: UUID, reason: str | None = None) -> dict:
+async def cancel_owned(
+    db: AsyncSession, checkout_id: UUID, actor_id: UUID, reason: str | None = None, *, pending_only: bool = False,
+) -> dict:
     quote = await owned_quote(db, checkout_id, actor_id)
     checkout, request = await locked_checkout(db, checkout_id)
+    if pending_only and checkout.status == "assigned":
+        return await checkout_view(db, checkout, quote, include_initial_route=True)
     if checkout.status in {"cancelled", "unfulfilled"}:
         return await checkout_view(db, checkout, quote)
     if request:

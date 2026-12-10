@@ -90,6 +90,7 @@ class ActiveInspectionView(BaseModel):
 
 class ActiveReservationView(BaseModel):
     request_id: UUID
+    booking_id: UUID
     vehicle_class: str
     display_at: datetime
     status: Literal["in_progress", "scheduled"]

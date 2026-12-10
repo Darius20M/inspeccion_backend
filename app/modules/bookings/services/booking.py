@@ -162,7 +162,6 @@ async def validate_location(
 async def confirm_booking(
     db: AsyncSession, record: RequestRecord, evaluator_id: UUID, actor_id: UUID,
     *, provider_name: str | None = None, allow_outside_schedule: bool = False,
-    notify: bool = True,
 ) -> tuple[BookingView, bool]:
     request, quote = record.request, record.quote
     if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
@@ -235,13 +234,8 @@ async def confirm_booking(
         request.provider_name = provider_name or provider.display_name
     request.status = "confirmed"
     await db.flush()
-    await payments.mark_assigned(db, request.id, provider.id)
-    if notify:
-        checkout = await payments.request_checkout(db, request.id)
-        if checkout and checkout.status == "awaiting_customer":
-            await enqueue_push(db, {quote.customer_id}, "confirm_offer", checkout.id, expires_at=checkout.deadline)
-        else:
-            await enqueue_push(db, {quote.customer_id}, "booking", booking.id)
-            await enqueue_push(db, {block.evaluator_id}, "assigned", booking.id)
+    await payments.mark_assigned(db, request.id, provider.id, quote.total_minor, quote.currency)
+    await enqueue_push(db, {quote.customer_id}, "booking", booking.id)
+    await enqueue_push(db, {block.evaluator_id}, "assigned", booking.id)
     audit(db, "booking_confirmed", actor_id, booking.id)
     return booking_view(RequestRecord(request, quote, record.rate, booking, block)), True

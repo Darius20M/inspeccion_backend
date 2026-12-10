@@ -315,10 +315,8 @@ async def preview(
     prices = [price_match(rules, data, match, automatic=automatic, extras=data.extras) for match in matches]
     price = max(prices, key=lambda item: item.total_minor)
     details = data.model_dump(mode="json")
-    if data.modality == "center" and proposal is None:
-        details["center_customer_confirmation"] = True
-        if automatic:
-            details["price_is_maximum"] = any(item.total_minor < price.total_minor for item in prices)
+    if data.modality == "center" and automatic:
+        details["price_is_maximum"] = any(item.total_minor < price.total_minor for item in prices)
     details["extras"] = sorted(data.extras)
     if automatic and data.modality == "home":
         areas = dict.fromkeys((round(origin[0], 2), round(origin[1], 2)) for m in matches if (origin := m.basis.origin))

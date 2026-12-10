@@ -17,6 +17,7 @@ from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
+from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment
 from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.providers.models.provider import Provider
@@ -91,34 +92,40 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     offers = inbox(client, reviewers)
     state = expect(call(client, "/evaluator/search", method="GET", auth=token))
     item = next(row for row in state["requests"] if row["id"] == offers[reviewer]["id"])
-    assert item["source"] == "checkout" and item["approximate"]
+    assert item["source"] == "checkout" and item["approximate"] and item["position"] != exact
     evaluator_offer = f'/evaluator/requests/{item["id"]}/accept'
     search_command = {"search_id": state["search_id"]}
-    accepted = expect(call(client, evaluator_offer, search_command, auth=token))
-    assert accepted["booking_id"] and accepted["request"]["approximate"]
-    assert accepted["request"]["position"] == item["position"] != exact
-    assert accepted["route"] is None
-    assert accepted["status"] == "awaiting_customer"
+    active_path = "/customer/active-state"
+    monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "25")
+    get_settings.cache_clear()
+    assignment_ticket = expect(call(client, "/customer/realtime-ticket", auth=customer))["ticket"]
+    with ThreadPoolExecutor(max_workers=1) as pool, client.websocket_connect("/api/v1/customer/realtime") as socket:
+        socket.send_json({"type": "authenticate", "ticket": assignment_ticket})
+        assert pool.submit(socket.receive_json).result(timeout=7)["flow"]["status"] == "searching"
+        accepted = expect(call(client, evaluator_offer, search_command, auth=token))
+        assigned_event = pool.submit(socket.receive_json).result(timeout=7)
+        assert assigned_event["flow"]["booking_id"] == accepted["booking_id"]
+        assert assigned_event["flow"]["status"] == "assigned"
+    assert accepted["booking_id"] and not accepted["request"]["approximate"]
+    assert accepted["request"]["position"] == exact
+    assert accepted["status"] == "assigned"
     assert expect(call(client, evaluator_offer, search_command, auth=token)) == accepted
     assert expect(call(client, "/evaluator/search", auth=token, method="GET"))["assignment"] == accepted
     assert expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"] == accepted
     original = expect(call(client, f'/checkout-offers/{item["id"]}/accept', auth=token))
     assert original["booking_id"] == accepted["booking_id"]
     booking_path = f'/bookings/{accepted["booking_id"]}'
-    assert call(client, booking_path + "/journey", auth=customer, method="GET").status_code == 409
-    assert expect(call(client, "/me/active-flow", auth=customer, method="GET")) == {
-        "checkout_id": checkout["id"], "booking_id": None,
-    }
+    checkout_path = f'/checkouts/{checkout["id"]}'
     consent_path = f'/checkouts/{checkout["id"]}/accept-evaluator'
     assert call(client, consent_path, auth=actors["outsider"]).status_code == 404
-    assigned = expect(call(client, consent_path, auth=customer))
+    assigned = expect(call(client, checkout_path, auth=customer, method="GET"))
     assert assigned["status"] == "assigned" and assigned["booking_id"] == accepted["booking_id"]
     assert bool(assigned["route"]) == routing_available
 
     async def save_old_snapshot(db):
         presence = await db.scalar(select(SearchPresence).where(SearchPresence.search_id == UUID(state["search_id"])))
         # A release may read an assignment JSON cached by an older process.
-        presence.assignment = {**presence.assignment, "request": accepted["request"]}
+        presence.assignment = {**presence.assignment, "request": item}
 
     run(save_old_snapshot)
     confirmed = expect(call(client, "/evaluator/search", auth=other_session, method="GET"))["assignment"]
@@ -130,7 +137,6 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert expect(call(client, consent_path, auth=customer)) == assigned
     journey_route = expect(call(client, booking_path + "/journey", auth=customer, method="GET"))["route"]
     assert (journey_route["distance_meters"] if journey_route else None) == (3500 if routing_available else None)
-    active_path = "/customer/active-state"
     assert call(client, active_path, method="GET").status_code == 401
     assert call(client, "/customer/realtime-ticket", auth=token).status_code == 403
     initial = expect(call(client, active_path, auth=customer, method="GET"))
@@ -143,8 +149,6 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
         wrong_scope.send_json({"type": "authenticate", "ticket": ticket})
         assert wrong_scope.receive_json() == {"type": "error", "code": "INVALID_SOCKET_TICKET"}
 
-    monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "25")
-    get_settings.cache_clear()
     with ThreadPoolExecutor(max_workers=1) as pool, client.websocket_connect("/api/v1/customer/realtime") as socket:
         socket.send_json({"type": "authenticate", "ticket": ticket})
         assert pool.submit(socket.receive_json).result(timeout=7) == initial
@@ -197,7 +201,7 @@ def test_flexible_evaluator_receives_live_offer_without_coverage_or_hours(live_h
     assert offer["distance_meters"] > 10_000 and not offer["criteria_warnings"]
     booking = expect(call(client, f"/evaluator/requests/{offer['id']}/accept",
                           {"search_id": state["search_id"]}, auth=evaluator))
-    assert booking["status"] == "awaiting_customer" and booking["route"]["distance_meters"] == 50_000
+    assert booking["status"] == "assigned" and booking["route"]["distance_meters"] == 50_000
 
 
 LOCATION = {"latitude": 18.49, "longitude": -69.93}
@@ -379,15 +383,12 @@ def test_scheduled_center_waits_for_provider_and_releases_if_unassigned(dispatch
     assert not offer["can_withdraw"]
     assert expect(call(client, f"/evaluator/scheduled-checkout-offers?after={offer['id']}",
                        auth=provider, method="GET")) == []
-    proposed = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=provider))
-    assert proposed["status"] == "awaiting_customer"
-
     monkeypatch.setattr(fulfillment, "now", lambda: datetime.fromisoformat(quote["starts_at"]) + timedelta(seconds=1))
     assert run(run_round)
     [ended] = expect(call(client, "/me/scheduled-checkouts", auth=customer, method="GET"))
     assert ended["status"] == "unfulfilled"
     assert expect(call(client, f"/checkouts/{quote['id']}", auth=customer, method="GET"))["payment"]["status"] == "released"
-    assert expect(call(client, f"/bookings/{proposed['booking_id']}", auth=customer, method="GET"))["status"] == "cancelled"
+    assert expect(call(client, "/bookings", auth=customer, method="GET")) == []
 
 
 def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):
@@ -490,9 +491,8 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{checkout['request_id']}/assign",
                           {"evaluator_id": str(ids["team"])}, auth=owner), 201)
     assert expect(call(client, f"/checkouts/{checkout['id']}", auth=customer,
-                       method="GET"))["status"] == "awaiting_customer"
-    assert call(client, f"/bookings/{booking['id']}/inspection/start", auth=actors["team"]).status_code == 404
-    assert expect(call(client, f"/checkouts/{checkout['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
+                       method="GET"))["status"] == "assigned"
+    assert call(client, f"/bookings/{booking['id']}/inspection/start", auth=actors["team"]).status_code == 409
     updated_slots = expect(call(client, slots_path, slot_query, auth=customer))
     assert starts not in map(datetime.fromisoformat, updated_slots["starts_at"])
     updated = expect(call(client, request_path, method="GET", auth=customer))
@@ -624,8 +624,6 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     [offer] = expect(call(client, inbox, method="GET", auth=reviewers["reviewer-0"]))
     expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=reviewers["reviewer-0"]))
     updated = expect(call(client, f"/checkouts/{checkout['id']}", method="GET", auth=customer))
-    if updated["status"] == "awaiting_customer":
-        updated = expect(call(client, f"/checkouts/{checkout['id']}/accept-evaluator", auth=customer))
     assert updated["status"] == "assigned" and updated["booking_id"]
 
 
@@ -661,9 +659,11 @@ def test_direct_now_and_proposal_conversion(dispatch_market):
     assert offer["selection"]["modality"] == "center" and not offer["approximate"]
     accepted = expect(call(client, f"/evaluator/requests/{offer['id']}/accept",
                            {"search_id": state["search_id"]}, auth=token))
-    assert accepted["status"] == "awaiting_customer" and accepted["route"] is None
-    assert expect(call(client, f"/checkouts/{quote['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
-    cancelled = expect(call(client, f"/checkouts/{quote['id']}/cancel", auth=customer))
+    assert accepted["status"] == "assigned" and accepted["route"] is None
+    cancel_path = f"/checkouts/{quote['id']}/cancel"
+    protected = expect(call(client, cancel_path, {"pending_only": True}, auth=customer))
+    assert protected["status"] == "assigned" and protected["payment"]["status"] == "authorized"
+    cancelled = expect(call(client, cancel_path, auth=customer))
     assert cancelled["payment"]["captured_minor"] == (quote["price"]["total_minor"] + 5) // 10
 
     request = expect(call(client, "/independent-requests", {**slot, "modality": "center"}, auth=customer,
@@ -719,7 +719,7 @@ def test_automatic_company_chooses_only_qualified_technician(company_offer):
 
 
 @pytest.mark.parametrize("winner", ["company", "independent"])
-def test_open_center_dispatch_waits_for_acceptance_at_the_winning_rate(company_offer, winner):
+def test_open_center_dispatch_assigns_at_the_authorized_winning_rate(company_offer, winner):
     client, run, ids, actors, company_id, local, _, _ = company_offer
     all_day = [{"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)]
     model_id = uuid4()
@@ -778,25 +778,34 @@ def test_open_center_dispatch_waits_for_acceptance_at_the_winning_rate(company_o
     [self_offer] = search["requests"]
     assert self_offer["selection"]["modality"] == "center"
     if winner == "company":
-        chosen = expect(call(client, f"/checkout-offers/{company_offer_row['id']}/accept",
-                             {"evaluator_id": str(ids["team"])}, auth=owner))
+        accept_path = f"/checkout-offers/{company_offer_row['id']}/accept"
+        acceptance, assignee = {"evaluator_id": str(ids["team"])}, owner
         expected_center, total = local["center_id"], 222_000
     else:
-        chosen = expect(call(client, f"/evaluator/requests/{self_offer['id']}/accept",
-                             {"search_id": search["search_id"]}, auth=independent))
-        assert chosen["route"] is None
+        accept_path = f"/evaluator/requests/{self_offer['id']}/accept"
+        acceptance, assignee = {"search_id": search["search_id"]}, independent
         expected_center, total = center["id"], 202_000
 
-    assert chosen["status"] == "awaiting_customer"
     path = f"/checkouts/{quote['id']}"
-    pending = expect(call(client, path, auth=customer, method="GET"))
-    [proposed_activity] = expect(call(client, activity_path, auth=customer, method="GET"))
-    assert proposed_activity["status"] == "awaiting_customer" and proposed_activity["booking_id"] is None
-    assert [option["center_id"] for option in pending["location_options"]] == [expected_center]
-    assert pending["price"]["total_minor"] == total and not pending["price_is_maximum"]
-    assert call(client, f"/bookings/{chosen['booking_id']}/journey", auth=customer, method="GET").status_code == 409
-    assigned = expect(call(client, path + "/accept-evaluator", auth=customer))
+    if winner == "independent":
+        async def change_authorization(db, amount):
+            await db.execute(update(Payment).where(Payment.checkout_id == UUID(quote["id"])).values(amount_minor=amount))
+        run(lambda db: change_authorization(db, total - 1))
+        assert expect(call(client, accept_path, acceptance, auth=assignee), 409)["code"] == "PAYMENT_AUTHORIZATION_REQUIRED"
+        searching = expect(call(client, path, auth=customer, method="GET"))
+        assert searching["status"] == "searching" and searching["booking_id"] is None
+        run(lambda db: change_authorization(db, opened["payment"]["amount_minor"]))
+
+    chosen = expect(call(client, accept_path, acceptance, auth=assignee))
+    assert chosen["status"] == "assigned"
+    assigned = expect(call(client, path, auth=customer, method="GET"))
     assert assigned["status"] == "assigned" and assigned["booking_id"] == chosen["booking_id"]
+    assert [option["center_id"] for option in assigned["location_options"]] == [expected_center]
+    assert assigned["price"]["total_minor"] == total and not assigned["price_is_maximum"]
+    assert assigned["route"] is None and assigned["payment"]["status"] == "authorized"
+    journey = expect(call(client, f"/bookings/{chosen['booking_id']}/journey", auth=customer, method="GET"))
+    assert journey["modality"] == "center" and journey["status"] == "assigned"
+    assert journey["total_minor"] == total and journey["currency"] == assigned["price"]["currency"]
     [booking_card] = expect(call(client, "/bookings", auth=customer, method="GET"))
     assert booking_card["vehicle_description"] == "Toyota Corolla 2022"
     assert booking_card["vehicle_photo_url"] == photo_path

@@ -75,11 +75,10 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
         evaluator = reviewers[options[0]["provider_name"]]
         [offer] = expect(call(client, "/evaluator/scheduled-checkout-offers", method="GET", auth=evaluator))
         proposed = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=evaluator))
-        assert proposed["status"] == "awaiting_customer"
+        assert proposed["status"] == "assigned"
         booking_id = proposed["booking_id"]
-        assert call(client, path_booking(booking_id), method="GET", auth=customer).status_code == 409
-        assert expect(call(client, "/me/scheduled-checkouts", method="GET", auth=customer))[0]["status"] == "awaiting_customer"
-        assert expect(call(client, f"/checkouts/{quote['id']}/accept-evaluator", auth=customer))["status"] == "assigned"
+        assert expect(call(client, path_booking(booking_id), method="GET", auth=customer))["status"] == "assigned"
+        assert expect(call(client, "/me/scheduled-checkouts", method="GET", auth=customer))[0]["status"] == "assigned"
     assert expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["booking_id"] == booking_id
     entrance = "Usa la entrada señalizada del estacionamiento"
     if modality == "center":
@@ -152,11 +151,28 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
         assert call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher).status_code == 409
         messages = f"/bookings/{booking_id}/messages"
         first = expect(call(client, messages, {"body": "Ya salgo"}, auth=customer), 201)
+        assert first["read_at"] is None
         assert expect(call(client, messages, method="GET", auth=evaluator)) == [first]
         current += timedelta(seconds=1)
         second = expect(call(client, messages, {"body": "Te espero en la entrada"}, auth=evaluator), 201)
         assert expect(call(client, messages, method="GET", auth=customer)) == [first, second]
         assert call(client, messages, method="GET", auth=outsider).status_code == 404
+        current += timedelta(seconds=1)
+        newer = expect(call(client, messages, {"body": "Voy en camino"}, auth=customer), 201)
+        read = messages + "/read"
+        first_cursor = {"through_message_id": first["id"]}
+        assert call(client, read, first_cursor, auth=outsider).status_code == 404
+        assert call(client, read, first_cursor, auth=customer).status_code == 204
+        assert expect(call(client, messages, method="GET", auth=customer)) == [first, second, newer]
+        assert call(client, read, first_cursor, auth=evaluator).status_code == 204
+        read_first = expect(call(client, messages, method="GET", auth=customer))[0]
+        assert datetime.fromisoformat(read_first["read_at"]) == current
+        current += timedelta(seconds=1)
+        assert call(client, read, first_cursor, auth=evaluator).status_code == 204
+        assert expect(call(client, messages, method="GET", auth=customer)) == [read_first, second, newer]
+        assert call(client, read, {"through_message_id": second["id"]}, auth=customer).status_code == 204
+        _, read_reply, unread_newer = expect(call(client, messages, method="GET", auth=evaluator))
+        assert datetime.fromisoformat(read_reply["read_at"]) == current and unread_newer["read_at"] is None
     current += timedelta(seconds=50)
     assert expect(call(client, endpoint, method="GET", auth=customer))["position"] is None
     run(journey.purge_stale_positions)
@@ -196,18 +212,16 @@ def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live
 
     monkeypatch.setattr(evaluator_search, "shortest_driving_route", route)
     expect(call(client, "/evaluator/search/start", checkout.LOCATION, auth=evaluator))
-    request = checkout.open_home_checkout(client, slot, customer)
+    checkout.open_home_checkout(client, slot, customer)
     search = expect(call(client, "/evaluator/search", method="GET", auth=evaluator))
     offer, = search["requests"]
     booking = expect(call(client, f"/evaluator/requests/{offer['id']}/accept", {"search_id": search["search_id"]}, auth=evaluator))
-    assert booking["status"] == "awaiting_customer"
+    assert booking["status"] == "assigned"
     booking_id = booking["booking_id"]
     start = f"/bookings/{booking_id}/inspection/start"
     endpoint = path_booking(booking_id)
     tracking = endpoint + "/location-session"
-    assert call(client, start, auth=evaluator).status_code == 404
-    assert call(client, tracking, auth=evaluator).status_code in (404, 409)
-    expect(call(client, f"/checkouts/{request['id']}/accept-evaluator", auth=customer))
+    assert call(client, start, auth=evaluator).status_code == 409
     assert call(client, tracking, auth=customer).status_code == 404
     assert call(client, tracking, fix(ORIGIN), method="PUT", auth=evaluator).status_code == 401
     scoped = expect(call(client, tracking, auth=evaluator))["token"]

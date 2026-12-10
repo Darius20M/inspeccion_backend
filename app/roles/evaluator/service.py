@@ -329,8 +329,7 @@ async def accept(db: AsyncSession, user_id: UUID, session_id: UUID, request_id: 
     if route is not None and great_circle_meters((origin.latitude, origin.longitude), (presence.latitude, presence.longitude)) > 100:
         raise HTTPException(409, detail={"code": "ROUTE_ORIGIN_CHANGED"})
     # Existing checkout locks, payment authorization and calendar exclusion constraints remain authoritative.
-    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json") if route else None,
-                                         require_customer_confirmation=is_home)
+    response = await fulfillment.respond(db, user_id, request_id, True, route=route.model_dump(mode="json") if route else None)
     result = Assignment(request=item, booking_id=response["booking_id"], status=response["status"], route=route, accepted_at=now())
     presence.active = False
     presence.assignment = result.model_dump(mode="json")

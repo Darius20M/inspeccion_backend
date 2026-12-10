@@ -1,11 +1,12 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from sqlalchemy import and_
+from sqlalchemy import and_, or_
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.schemas.booking import BookingView
 from app.modules.bookings.services.booking import (
     confirm_booking,
@@ -13,6 +14,7 @@ from app.modules.bookings.services.booking import (
 )
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
+from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.companies.services.company import company_access
 from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import Quote
@@ -57,8 +59,10 @@ async def submit_request(data: CreateRequest, response: Response, db: Database, 
 
 @router.get("/inspection-requests/{request_id}", response_model=CustomerRequestView, response_model_exclude_unset=True)
 async def customer_request(request_id: UUID, db: Database, identity: CurrentUser):
+    booked = and_(Booking.id.is_not(None), ~awaiting_customer_confirmation(InspectionRequest.id))
     record = await read_request(db, request_id, and_(Quote.customer_id == identity.user.id,
-                                                 InspectionRequest.company_id.is_not(None)))
+        or_(InspectionRequest.company_id.is_not(None), booked),
+    ))
     vehicles = await activity_vehicles(db, [record.quote.id])
     return {**request_view(record).model_dump(), **vehicles.get(record.quote.id, {})}
 

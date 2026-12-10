@@ -9,7 +9,7 @@ from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.payments.schemas.payment import TestCardCode
 from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MINOR
 from app.modules.pricing.schemas.rate import Modality, QuoteCenter
-from app.modules.requests.schemas.inspection_request import CancellationView
+from app.modules.requests.schemas.inspection_request import CancellationView, CancelRequest
 
 Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
@@ -181,6 +181,10 @@ class Confirmation(Input):
 
 class Acceptance(Input):
     evaluator_id: UUID | None = None
+
+
+class CheckoutCancellation(CancelRequest):
+    pending_only: bool = False
 
 
 class SimulationReconciliation(Input):

@@ -53,7 +53,7 @@ def test_wallet_withdrawal_is_private_atomic_and_deducts_the_fee_per_completed_i
     item, = state["requests"]
     accepted = expect(call(client, f'/evaluator/requests/{item["id"]}/accept',
                            {"search_id": state["search_id"]}, auth=token))
-    expect(call(client, f'/checkouts/{initial["id"]}/accept-evaluator', auth=actors["customer"]))
+    assert accepted["status"] == "assigned"
 
     async def seed(db, count):
         initial_checkout = await db.get(Checkout, UUID(initial["id"]))

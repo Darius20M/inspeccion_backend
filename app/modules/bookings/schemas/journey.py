@@ -49,6 +49,8 @@ class JourneyView(BaseModel):
     position: Coordinates | None
     position_at: datetime | None
     starts_at: datetime
+    total_minor: int | None = None
+    currency: str | None = None
     can_share: bool
     can_route: bool = False
     can_start_inspection: bool = False
@@ -63,6 +65,10 @@ class ChatMessageCreate(Input):
     body: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
+class ChatMessageRead(Input):
+    through_message_id: UUID
+
+
 class ChatMessageView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -70,6 +76,7 @@ class ChatMessageView(BaseModel):
     sender_id: UUID
     body: str
     created_at: datetime
+    read_at: datetime | None
 
 
 class BookingCancellation(Input):

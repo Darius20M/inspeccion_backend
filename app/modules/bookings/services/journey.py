@@ -147,6 +147,8 @@ class Journey:
                          if status == "en_route" and self.home and self.sharing_open(at) and self.state
                          and self.state.received_at else None),
             starts_at=self.record.quote.starts_at.astimezone(UTC),
+            total_minor=self.record.quote.total_minor if self.customer else None,
+            currency=self.record.quote.currency if self.customer else None,
             can_share=self.may_publish and self.sharing_open(at) and destination is not None,
             can_route=self.center_route_open(at) and destination is not None,
             can_start_inspection=self.can_start_inspection(at),

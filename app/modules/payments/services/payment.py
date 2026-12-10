@@ -78,15 +78,19 @@ async def require_request_authorization(db: AsyncSession, request_id: UUID) -> N
         await require_authorization(db, checkout.id)
 
 
-async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID) -> None:
+def validate_authorized_amount(payment: Payment, amount: int, currency: str) -> None:
+    if amount > payment.amount_minor or currency != payment.currency:
+        raise HTTPException(409, detail={"code": "PAYMENT_AUTHORIZATION_REQUIRED"})
+
+
+async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID, amount: int, currency: str) -> None:
     checkout = await request_checkout(db, request_id, lock=True)
     if checkout is not None:
         payment = await require_authorization(db, checkout.id)
+        validate_authorized_amount(payment, amount, currency)
         payment.provider_id = provider_id
-        quote = await db.get(CheckoutQuote, checkout.id)
-        requires_confirmation = quote.details.get("center_customer_confirmation", False)
-        checkout.status = "awaiting_customer" if requires_confirmation else "assigned"
-        checkout.next_action_at = checkout.deadline if requires_confirmation else None
+        checkout.status = "assigned"
+        checkout.next_action_at = None
 
 
 async def capture_request(db: AsyncSession, request_id: UUID) -> None:
@@ -98,8 +102,7 @@ async def capture_request(db: AsyncSession, request_id: UUID) -> None:
     offer = await db.scalar(accepted_offer(checkout.id))
     price = offer.details.get("price", quote.price) if offer else quote.price
     amount = price["total_minor"]
-    if amount > payment.amount_minor or price["currency"] != payment.currency:
-        raise HTTPException(409, detail={"code": "PAYMENT_AUTHORIZATION_REQUIRED"})
+    validate_authorized_amount(payment, amount, price["currency"])
     payment.status = "captured"
     payment.captured_minor = amount
     append_entry(

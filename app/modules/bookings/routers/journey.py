@@ -12,7 +12,7 @@ from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, bearer, require_app_key
 from app.modules.bookings.models.journey import BookingJourney, BookingMessage
 from app.modules.bookings.schemas.journey import (
-    BookingCancellation, ChatMessageCreate, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView,
+    BookingCancellation, ChatMessageCreate, ChatMessageRead, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView,
     JourneyTrackingState, JourneyTrackingToken, JourneyView,
 )
 from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, stop_sharing
@@ -24,7 +24,7 @@ from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.payments.services import payment as payments
 from app.modules.notifications.services.push import enqueue_push
-from sqlalchemy import select, text
+from sqlalchemy import select, text, tuple_, update
 
 router = APIRouter(tags=["booking journey"], dependencies=[Depends(require_app_key)])
 
@@ -144,6 +144,24 @@ async def booking_messages(booking_id: UUID, db: Database, identity: CurrentUser
     rows = await db.scalars(select(BookingMessage).where(BookingMessage.booking_id == booking_id)
                             .order_by(BookingMessage.created_at.desc(), BookingMessage.id.desc()).limit(100))
     return list(reversed(list(rows)))
+
+
+@router.post("/bookings/{booking_id}/messages/read", status_code=204)
+async def read_booking_messages(booking_id: UUID, data: ChatMessageRead, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    await limit(db, "booking_message_read", str(actor.id), 60, 60)
+    journey = await read_journey(db, booking_id, actor.id)
+    sender = journey.record.block.evaluator_id if journey.customer else journey.record.quote.customer_id
+    scope = (BookingMessage.booking_id == booking_id, BookingMessage.sender_id == sender)
+    marker = (await db.execute(select(BookingMessage.created_at, BookingMessage.id).where(
+        *scope, BookingMessage.id == data.through_message_id,
+    ))).one_or_none()
+    if marker is not None:
+        await db.execute(update(BookingMessage).where(
+            *scope, BookingMessage.read_at.is_(None),
+            tuple_(BookingMessage.created_at, BookingMessage.id) <= tuple_(marker.created_at, marker.id),
+        ).values(read_at=now()))
+    return Response(status_code=204)
 
 
 @router.post("/bookings/{booking_id}/messages", response_model=ChatMessageView, status_code=201)

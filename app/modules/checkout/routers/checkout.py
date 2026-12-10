@@ -18,7 +18,7 @@ from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.schemas.checkout import (
-    Acceptance, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
+    Acceptance, CheckoutCancellation, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     ActivityCheckoutDetailView, ActivityCheckoutView, PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
     ProviderSlotsInput, ProviderSlotsView, ScheduledCheckoutOfferView, ScheduledCheckoutView,
 )
@@ -127,7 +127,7 @@ async def get_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
     checkout = await db.scalar(select(Checkout).where(Checkout.id == checkout_id))
     if checkout is None:
         raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
-    return await fulfillment.checkout_view(db, checkout, quote)
+    return await fulfillment.checkout_view(db, checkout, quote, include_initial_route=True)
 
 
 @router.get("/checkouts/{checkout_id}/availability")
@@ -232,10 +232,11 @@ async def active_customer_flow(db: Database, identity: CurrentUser):
 
 @router.post("/checkouts/{checkout_id}/cancel", response_model=CheckoutView)
 async def cancel_checkout(
-    checkout_id: UUID, db: Database, identity: CurrentUser, data: CancelRequest | None = None,
+    checkout_id: UUID, db: Database, identity: CurrentUser, data: CheckoutCancellation | None = None,
 ):
     actor = await confirm_current_session(db, identity)
-    return await fulfillment.cancel_owned(db, checkout_id, actor.id, data.reason if data else None)
+    return await fulfillment.cancel_owned(db, checkout_id, actor.id, data.reason if data else None,
+                                          pending_only=data.pending_only if data else False)
 
 
 @router.get("/me/checkout-offers")

@@ -45,8 +45,7 @@ def test_move_scheduled_booking_preserves_payment_and_notifies(dispatch_market, 
     assert offers
     winner, offer = next(iter(offers.items()))
     booking = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=reviewers[winner]))
-    if booking["status"] == "awaiting_customer":
-        expect(call(client, f"/checkouts/{quote['id']}/accept-evaluator", auth=customer))
+    assert booking["status"] == "assigned"
     booking_id = booking["booking_id"]
     booking_path = "/bookings/" + booking_id
     endpoint = booking_path + "/reschedule"
@@ -127,8 +126,7 @@ def test_scheduled_mobile_lifecycle_routes_push_and_delivers_report(dispatch_mar
     run(drain)
     assert notifications(winner, "scheduled_offer") == [checkout_id]
     assigned = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=evaluator))
-    if assigned["status"] == "awaiting_customer":
-        assigned = expect(call(client, f"/checkouts/{checkout_id}/accept-evaluator", auth=customer))
+    assert assigned["status"] == "assigned"
     booking_id = assigned["booking_id"]
     path = f"/bookings/{booking_id}"
     run(drain)
@@ -175,12 +173,21 @@ def test_scheduled_mobile_lifecycle_routes_push_and_delivers_report(dispatch_mar
     expect(call(client, template, {"title": "Prueba móvil", "required_photos": 0,
          "fields": [{"key": "brakes", "label": "Frenos", "kind": "check"}]}, auth=actors["admin"]))
     draft = expect(call(client, path + "/inspection/start", auth=evaluator), 201)
+    [active] = expect(call(client, "/me/active-reservations", auth=customer, method="GET"))
+    assert active["status"] == "in_progress" and active["booking_id"] == booking_id
+    legacy_detail = f"/inspection-requests/{active['request_id']}"
+    detail = expect(call(client, legacy_detail, auth=customer, method="GET"))
+    assert detail["company_id"] is None and detail["booking_id"] == booking_id
+    assert call(client, legacy_detail, auth=actors["outsider"], method="GET").status_code == 404
+    assert expect(call(client, journey_path, auth=customer, method="GET"))["status"] == "in_progress"
     inspection_path = f"/inspections/{draft['id']}"
     saved = expect(call(client, inspection_path, {"revision": draft["revision"], "answers": {"brakes": {"value": "pass"}}},
                         auth=evaluator, method="PATCH"))
     payload = {"revision": saved["revision"]}
     assert expect(call(client, inspection_path + "/submit", payload, auth=evaluator))["status"] == "submitted"
     assert expect(call(client, inspection_path + "/submit", payload, auth=evaluator))["status"] == "submitted"
+    assert expect(call(client, "/me/active-reservations", auth=customer, method="GET")) == []
+    assert expect(call(client, journey_path, auth=customer, method="GET"))["status"] == "completed"
     run(drain)
     assert notifications("customer", "report") == [booking_id]
     assert run(report.render_pending_report)
