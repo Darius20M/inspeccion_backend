@@ -6,12 +6,23 @@ from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.platform.settings import require_module
-from app.roles.evaluator import service
+from app.roles.evaluator import notifications, service
 from app.roles.evaluator.realtime import serve
 from app.roles.evaluator.schemas import Assignment, RequestAddress, SearchCommand, Snapshot, StartSearch, UpdatePosition
 
 router = APIRouter(prefix="/evaluator", tags=["evaluator"])
 http = APIRouter(dependencies=[Depends(auth_ip_budget)])
+
+
+@http.get("/notifications", response_model=notifications.EvaluatorNotifications)
+async def evaluator_notifications(db: Database, identity: CurrentUser):
+    return await notifications.read_notifications(db, identity.user.id)
+
+
+@http.put("/notifications/read", status_code=204)
+async def evaluator_notifications_read(data: notifications.ReadNotifications, db: Database, identity: CurrentUser):
+    evaluator = await confirm_current_session(db, identity)
+    await notifications.mark_seen(db, evaluator.id, data)
 
 
 async def changed(db, request):

@@ -21,7 +21,7 @@ from app.modules.checkout.models import checkout  # noqa: F401
 from app.modules.companies.models import company  # noqa: F401
 from app.modules.dispatch.models import invitation  # noqa: F401
 from app.modules.eligibility.models import coverage  # noqa: F401
-from app.modules.evaluators.models import evaluator  # noqa: F401
+from app.modules.evaluators.models import evaluator, notification  # noqa: F401
 from app.modules.inspections.models import inspection, rating, report  # noqa: F401
 from app.modules.ledger.models import entry  # noqa: F401
 from app.modules.markets.models import market  # noqa: F401

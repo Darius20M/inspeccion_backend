@@ -14,7 +14,7 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.inspections.models.rating import InspectionRating
-from app.modules.inspections.schemas.rating import InspectionRatingInput, InspectionRatingView
+from app.modules.inspections.schemas.rating import EvaluatorRatingView, InspectionRatingInput, InspectionRatingView
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import request_records
@@ -82,5 +82,9 @@ async def evaluator_rating_summary(db: AsyncSession, evaluator_id: UUID) -> dict
              .order_by(comment.created_at.desc(), comment.booking_id.desc()))
     rows = (await db.execute(query)).all()
     count, average, _ = rows[0]
+    recent = (await db.scalars(select(InspectionRating).where(scope)
+                              .order_by(InspectionRating.created_at.desc(), InspectionRating.booking_id.desc()).limit(5))).all()
     return {"count": count, "average": float(average) if average is not None else None,
-            "recent_comments": [rating_view(rating) for _, _, rating in rows if rating is not None]}
+            "recent_comments": [rating_view(rating) for _, _, rating in rows if rating is not None],
+            "recent_ratings": [EvaluatorRatingView(booking_id=rating.booking_id, **rating_view(rating).model_dump())
+                               for rating in recent]}
