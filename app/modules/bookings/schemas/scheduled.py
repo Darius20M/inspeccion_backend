@@ -28,6 +28,7 @@ class ScheduledDecision(Input):
 
 class ScheduledView(BaseModel):
     id: UUID
+    updated_at: datetime | None = None
     vehicle_description: str
     market: str
     service: str

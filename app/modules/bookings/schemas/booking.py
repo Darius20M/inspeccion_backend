@@ -21,6 +21,7 @@ class BookingView(FulfillmentView):
 
 
 class CustomerBookingView(BookingView):
+    updated_at: datetime | None = None
     checkout_id: UUID | None = None
     vehicle_description: str | None = None
     vehicle_photo_url: str | None = None

@@ -205,9 +205,9 @@ async def customer_scheduled_checkouts(db: Database, identity: CurrentUser, befo
 
 @router.get("/me/activity-checkouts", response_model=list[ActivityCheckoutView])
 async def customer_activity_checkouts(db: Database, identity: CurrentUser, before: UUID | None = None,
-                                      limit: PageLimit = 20):
+                                      limit: PageLimit = 20, updated_at_desc: bool = False):
     await require_customer(db, identity.user.id)
-    return await appointments.customer_appointments(db, identity.user.id, before, limit, timing=None)
+    return await appointments.customer_appointments(db, identity.user.id, before, limit, timing=None, updated_at_desc=updated_at_desc)
 
 
 @router.get("/me/activity-checkouts/{checkout_id}", response_model=ActivityCheckoutDetailView)

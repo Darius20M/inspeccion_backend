@@ -42,16 +42,19 @@ def booking_not_found() -> HTTPException:
 
 @router.get("/bookings", response_model=list[CustomerBookingView], response_model_exclude_unset=True)
 async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30,
-                            starts_at_desc: bool = False):
+                            starts_at_desc: bool = False, updated_at_desc: bool = False):
     scope = and_(Booking.id.is_not(None), Quote.customer_id == identity.user.id,
                  ~awaiting_customer_confirmation(InspectionRequest.id))
-    records = await request_page(db, scope, before, limit, booking_cursor=True, starts_at_desc=starts_at_desc)
+    records = await request_page(db, scope, before, limit, booking_cursor=True, starts_at_desc=starts_at_desc,
+                                 updated_at_desc=updated_at_desc)
     vehicles = await activity_vehicles(db, (record.quote.id for record in records))
     ratings = await booking_rating_statuses(db, [record.booking.id for record in records
                                                  if record.request.status == "confirmed" and record.block.evaluator_id != identity.user.id])
     result = []
     for record in records:
         item = {**booking_view(record).model_dump(), **vehicles.get(record.quote.id, {})}
+        if record.updated_at is not None:
+            item["updated_at"] = record.updated_at
         if record.booking.id in ratings:
             item["service_rating"] = {"stars": ratings[record.booking.id]}
         result.append(item)

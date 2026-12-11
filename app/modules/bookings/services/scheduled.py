@@ -2,7 +2,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import case, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -28,7 +28,7 @@ from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.providers.services.provider import require_independent
 from app.modules.requests.models.inspection_request import InspectionRequest
-from app.modules.requests.repositories.inspection_request import RequestRecord
+from app.modules.requests.repositories.inspection_request import RequestRecord, reservation_activity_at
 from app.modules.requests.services.inspection_request import cancel_inspection, read_request
 from app.modules.users.models.user import User
 
@@ -44,10 +44,17 @@ def slot_for(row: ScheduledRequest) -> ServiceSlot:
                        starts_at=row.starts_at, destination=Coordinates(latitude=row.latitude, longitude=row.longitude))
 
 
+def scheduled_activity_at():
+    expired_at = case(((ScheduledRequest.booking_id.is_(None)) & (ScheduledRequest.cancelled_by.is_(None))
+                       & (ScheduledRequest.starts_at <= now()), ScheduledRequest.starts_at))
+    return func.greatest(ScheduledRequest.updated_at, reservation_activity_at(), expired_at)
+
+
 def view_query():
     customer, evaluator = aliased(User), aliased(User)
     return select(ScheduledRequest, Market, ServiceType.name, func.coalesce(Booking.evaluator_name, evaluator.full_name),
                   InspectionRequest.status, Inspection.status, customer.full_name, Quote.total_minor, Quote.currency,
+                  scheduled_activity_at().label("updated_at"),
                   ).join(Market, Market.id == ScheduledRequest.market_id).join(
         ServiceType, ServiceType.id == ScheduledRequest.service_type_id,
     ).join(customer, customer.id == ScheduledRequest.customer_id).outerjoin(
@@ -60,7 +67,7 @@ def view_query():
 
 
 def to_view(record, actor_id: UUID, *, open_to_evaluator: bool = False, estimate: int | None = None) -> ScheduledView:
-    row, market, service, evaluator_name, booking_status, inspection_status, customer_name, total, currency = record
+    row, market, service, evaluator_name, booking_status, inspection_status, customer_name, total, currency, updated_at = record
     participant = actor_id in {row.customer_id, row.evaluator_id}
     if row.cancelled_by or booking_status == "cancelled":
         status = "cancelled"
@@ -74,6 +81,7 @@ def to_view(record, actor_id: UUID, *, open_to_evaluator: bool = False, estimate
         status = "published" if row.starts_at > now() else "expired"
     return ScheduledView(
         id=row.id, vehicle_description=row.vehicle_description, market=market.name, service=service,
+        updated_at=updated_at if participant else None,
         timezone=market.timezone, starts_at=row.starts_at, editable_until=row.starts_at - EDIT_LEAD,
         status=status, booking_id=row.booking_id if participant else None,
         evaluator_name=evaluator_name if participant else None,
@@ -99,15 +107,18 @@ async def fetch_row(db: AsyncSession, request_id: UUID, *, lock: bool = False) -
 
 
 async def page(db: AsyncSession, scope, actor_id: UUID, after: UUID | None, limit: int,
-               *, preview_provider: Provider | None = None, starts_at_desc: bool = False) -> list[ScheduledView]:
+               *, preview_provider: Provider | None = None, starts_at_desc: bool = False,
+               updated_at_desc: bool = False) -> list[ScheduledView]:
     query = view_query().where(scope)
+    date = scheduled_activity_at() if updated_at_desc else ScheduledRequest.starts_at
+    descending = updated_at_desc or starts_at_desc
     if after is not None:
-        cursor = select(ScheduledRequest.starts_at, ScheduledRequest.id).where(
-            ScheduledRequest.id == after, scope,
+        cursor = query.with_only_columns(date, ScheduledRequest.id).where(
+            ScheduledRequest.id == after,
         ).correlate(None)
-        position = tuple_(ScheduledRequest.starts_at, ScheduledRequest.id)
-        query = query.where(position < cursor.scalar_subquery() if starts_at_desc else position > cursor.scalar_subquery())
-    ordering = (ScheduledRequest.starts_at.desc(), ScheduledRequest.id.desc()) if starts_at_desc else (ScheduledRequest.starts_at, ScheduledRequest.id)
+        position = tuple_(date, ScheduledRequest.id)
+        query = query.where(position < cursor.scalar_subquery() if descending else position > cursor.scalar_subquery())
+    ordering = (date.desc(), ScheduledRequest.id.desc()) if descending else (date, ScheduledRequest.id)
     rows = (await db.execute(query.order_by(*ordering).limit(limit))).all()
     if rows and preview_provider is not None:
         coverage = await db.get(HomeCoverage, preview_provider.id)

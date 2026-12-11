@@ -1,13 +1,17 @@
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.models.reschedule import BookingReschedule
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.inspections.models.inspection import Inspection
+from app.modules.inspections.models.rating import InspectionRating
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -23,6 +27,7 @@ class RequestRecord:
     rate: ProviderRate
     booking: Booking | None
     block: CalendarBlock | None
+    updated_at: datetime | None = None
 
 
 def request_records():
@@ -33,6 +38,16 @@ def request_records():
         .outerjoin(Booking, Booking.request_id == InspectionRequest.id)
         .outerjoin(CalendarBlock, CalendarBlock.id == Booking.calendar_block_id)
     )
+
+
+def reservation_activity_at():
+    delivered = select(Inspection.submitted_at).where(Inspection.booking_id == Booking.id).correlate(Booking).scalar_subquery()
+    rescheduled = select(func.max(BookingReschedule.created_at)).where(
+        BookingReschedule.booking_id == Booking.id,
+    ).correlate(Booking).scalar_subquery()
+    rated = select(InspectionRating.created_at).where(InspectionRating.booking_id == Booking.id).correlate(Booking).scalar_subquery()
+    return func.greatest(InspectionRequest.created_at, InspectionRequest.cancelled_at, Booking.confirmed_at,
+                         delivered, rescheduled, rated)
 
 
 def company_booking_member(user_id: UUID, roles: tuple[str, ...]):
@@ -67,9 +82,13 @@ def booking_access(user_id: UUID, *, include_cancelled: bool = False):
 
 async def request_page(
     db: AsyncSession, scope, before: UUID | None, limit: int, *, booking_cursor: bool = False, starts_at_desc: bool = False,
+    updated_at_desc: bool = False,
 ) -> list[RequestRecord]:
     query = request_records().where(scope)
     date = Quote.starts_at if starts_at_desc else InspectionRequest.created_at
+    if updated_at_desc:
+        date = reservation_activity_at()
+        query = query.add_columns(date.label("updated_at"))
     if before is not None:
         cursor_id = Booking.id if booking_cursor else InspectionRequest.id
         cursor = query.with_only_columns(date, InspectionRequest.id).where(

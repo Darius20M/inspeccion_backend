@@ -288,11 +288,22 @@ class ScheduledCheckoutView(CustomerCheckoutFields):
     status: Literal["pending", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
 
 
+class ActivityPaymentView(BaseModel):
+    mode: Literal["simulated"] = "simulated"
+    status: Literal["authorized", "captured", "released", "refunded"]
+    amount_minor: int
+    captured_minor: int
+    currency: str
+
+
 class ActivityCheckoutView(CustomerCheckoutFields):
     timing: Timing
     status: Literal["pending", "searching", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
     request_id: UUID | None
     inspection_in_progress: bool = False
+    vehicle_category: str | None = None
+    payment_summary: ActivityPaymentView | None = None
+    updated_at: datetime | None = None
 
 
 class ActivityCheckoutDetailView(ActivityCheckoutView):

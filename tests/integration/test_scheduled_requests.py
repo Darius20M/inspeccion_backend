@@ -108,11 +108,22 @@ def test_scheduled_publication_acceptance_reschedule_and_cancellation(marketplac
     [old_booking] = expect(call(client, f"/bookings{latest}&before={new_booking['id']}", auth=customer, method="GET"))
     assert new_booking["id"] == retaken["booking_id"] and old_booking["id"] == taken["booking_id"]
 
+    modified = "?limit=1&updated_at_desc=true"
+    [recent] = expect(call(client, own + modified, auth=customer, method="GET"))
+    assert recent["id"] == second
+    [prior] = expect(call(client, f"{own}{modified}&after={recent['id']}", auth=customer, method="GET"))
+    assert prior["id"] == request_id and recent["updated_at"] > prior["updated_at"]
+    [recent_booking] = expect(call(client, "/bookings" + modified, auth=customer, method="GET"))
+    [prior_booking] = expect(call(client, f"/bookings{modified}&before={recent_booking['id']}",
+                                 auth=customer, method="GET"))
+    assert recent_booking["updated_at"] >= prior_booking["updated_at"]
+
 
 def test_scheduled_journey_never_starts_the_previous_market_day(marketplace):
     starts = datetime(2027, 1, 5, 4, 30, tzinfo=UTC)
     quote = SimpleNamespace(starts_at=starts, ends_at=starts + timedelta(hours=1))
-    record = SimpleNamespace(quote=quote, request=SimpleNamespace(status="confirmed"))
+    record = SimpleNamespace(quote=quote, request=SimpleNamespace(status="confirmed"),
+                             block=SimpleNamespace(status="confirmed"), rate=SimpleNamespace(modality="home"))
     journey = Journey(record, None, None, True, False, scheduled_timezone="America/Santo_Domingo")
     assert not journey.sharing_open(starts - timedelta(minutes=31))
     assert journey.sharing_open(starts - timedelta(minutes=30))

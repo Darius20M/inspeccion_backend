@@ -190,6 +190,10 @@ def test_book_home_from_quote_preserving_price_and_permissions(company_offer):
     assert expect(call(client, f"/bookings?before={booking['id']}", method="GET", auth=actor["customer"])) == []
     assert expect(call(client, f"/inspection-requests?before={pending['id']}", method="GET",
                        auth=actor["customer"])) == []
+    latest = "/inspection-requests?updated_at_desc=true&limit=1"
+    [recent] = expect(call(client, latest, method="GET", auth=actor["customer"]))
+    assert recent["id"] == pending["id"] and recent["updated_at"]
+    assert expect(call(client, f"{latest}&before={recent['id']}", method="GET", auth=actor["customer"])) == []
     assert call(client, booking_url, method="GET", auth=actor["outsider"]).status_code == 404
     assert call(client, booking_url + "/cancel", auth=actor["outsider"]).status_code == 404
 

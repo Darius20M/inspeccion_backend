@@ -56,6 +56,12 @@ Para habilitar **En centro**, publica una política `center` por mercado, servic
 
 `GET /me/payment-methods` devuelve los métodos que ofrece el adaptador instalado. En desarrollo y QA, con `PAYMENT_SIMULATION_ENABLED=true`, los clientes pueden seleccionar Visa 4242 o Mastercard 4444. La API preautoriza el importe de prueba al confirmar la reserva y lo registra al entregar la evaluación. Para aceptar tarjetas reales se necesita una pasarela de pago.
 
+## Historial del cliente
+
+`GET /me/activity-checkouts?updated_at_desc=true` ordena las evaluaciones por su última actividad y pagina con `before`. La fecha incluye los cambios de la reserva, la entrega del informe, la calificación y los movimientos de pago. `/bookings`, `/inspection-requests` y `/me/scheduled-requests` aceptan la misma opción de orden. Las consultas devuelven `updated_at` para combinar las fuentes en el historial.
+
+El resumen de checkout incluye la categoría del vehículo y, cuando hay un pago registrado, su estado, moneda e importes autorizado y capturado. La respuesta queda limitada a la cuenta que hizo la reserva. El historial usa el importe capturado para los cobros y reembolsos simulados, incluida una posible penalidad de cancelación.
+
 ## Cotizar y confirmar
 
 ### Directorio para reserva directa

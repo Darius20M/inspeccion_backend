@@ -2,23 +2,27 @@ from datetime import UTC
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
 from app.modules.bookings.models.booking import Booking
 from app.modules.calendar.models.calendar_block import CalendarBlock
-from app.modules.catalog.models.service_type import ServiceType
+from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
-from app.modules.checkout.schemas.checkout import ActivityCheckoutDetailView, ActivityCheckoutView, ScheduledCheckoutOfferView, Timing
+from app.modules.checkout.schemas.checkout import (
+    ActivityCheckoutDetailView, ActivityCheckoutView, ActivityPaymentView, ScheduledCheckoutOfferView, Timing,
+)
 from app.modules.inspections.models.inspection import Inspection
+from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
+from app.modules.payments.models.payment import Payment
 from app.modules.pricing.models.rate import Quote
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
-from app.modules.requests.repositories.inspection_request import assigned_evaluator_access
+from app.modules.requests.repositories.inspection_request import assigned_evaluator_access, reservation_activity_at
 from app.modules.requests.schemas.inspection_request import CancellationView
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.services.catalog_photos import photo_url
@@ -38,29 +42,41 @@ def appointments(timing: Timing | None = "scheduled"):
 
 
 async def customer_appointments(db: AsyncSession, actor_id: UUID, before: UUID | None,
-                                limit: int, *, timing: Timing | None = "scheduled") -> list[ActivityCheckoutView]:
+                                limit: int, *, timing: Timing | None = "scheduled",
+                                updated_at_desc: bool = False) -> list[ActivityCheckoutView]:
     scope = CheckoutQuote.customer_id == actor_id
     date = CheckoutQuote.starts_at if timing is None else Checkout.created_at
+    if updated_at_desc:
+        date = checkout_activity_at()
     query = customer_appointment_rows(timing).where(scope)
     if before:
-        cursor = (select(date, Checkout.id)
-                  .join(CheckoutQuote, CheckoutQuote.id == Checkout.id)
-                  .where(scope, Checkout.id == before))
-        if timing:
-            cursor = cursor.where(CheckoutQuote.timing == timing)
+        cursor = query.with_only_columns(date, Checkout.id).where(Checkout.id == before).correlate(None)
         query = query.where(tuple_(date, Checkout.id) < cursor.scalar_subquery())
     rows = await db.execute(query.order_by(date.desc(), Checkout.id.desc()).limit(limit))
     return [customer_appointment_view(*row, history=timing is None) for row in rows]
 
 
+def checkout_activity_at():
+    paid_at = select(func.max(PaymentEntry.created_at)).where(
+        PaymentEntry.checkout_id == Checkout.id,
+        PaymentEntry.kind.in_(("authorization", "capture", "release", "cancellation_fee", "refund")),
+    ).correlate(Checkout).scalar_subquery()
+    return func.greatest(Checkout.created_at, reservation_activity_at(), paid_at)
+
+
 def customer_appointment_rows(timing: Timing | None):
     return appointments(timing).outerjoin(
         CheckoutOffer, (CheckoutOffer.checkout_id == Checkout.id) & (CheckoutOffer.status == "accepted"),
-    ).outerjoin(VehicleModel, checkout_vehicle()).add_columns(CheckoutOffer, VehicleModel.photo_key, InspectionRequest.status)
+    ).outerjoin(VehicleModel, checkout_vehicle()).join(
+        VehicleClass, VehicleClass.id == CheckoutPolicy.vehicle_class_id,
+    ).outerjoin(Payment, Payment.checkout_id == Checkout.id).add_columns(
+        CheckoutOffer, VehicleModel.photo_key, InspectionRequest.status, VehicleClass.code, Payment,
+        checkout_activity_at().label("updated_at"),
+    )
 
 
 def customer_appointment_view(checkout, quote, market, service, booking, inspection_status, center, offer, photo_key,
-                              request_status, *, history: bool) -> ActivityCheckoutView:
+                              request_status, vehicle_category, payment, updated_at, *, history: bool) -> ActivityCheckoutView:
     status = checkout.status
     if status == "awaiting_assignment" or (status == "searching" and quote.timing == "scheduled"):
         status = "pending"
@@ -78,6 +94,7 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
         id=checkout.id, starts_at=quote.starts_at, timezone=market.timezone, timing=quote.timing,
         request_id=checkout.request_id,
         vehicle_description=quote.details.get("vehicle_description"), vehicle_photo_url=photo_url(photo_key),
+        vehicle_category=vehicle_category,
         service=service, market=market.name,
         modality=quote.details["modality"], status=status, amount_minor=price["total_minor"],
         price_is_maximum=offer is None and quote.details.get("price_is_maximum", False),
@@ -85,6 +102,9 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
         inspection_in_progress=status == "assigned" and inspection_status is not None,
         evaluator_name=booking.evaluator_name if booking and evaluator_visible else None,
         center=center,
+        updated_at=updated_at,
+        payment_summary=ActivityPaymentView(status=payment.status, amount_minor=payment.amount_minor,
+                                            captured_minor=payment.captured_minor, currency=payment.currency) if payment else None,
     )
 
 

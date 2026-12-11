@@ -16,6 +16,7 @@ from app.modules.checkout.services.fulfillment import run_round
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.services import inspection
+from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment
@@ -357,6 +358,8 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
         original = await db.get(Checkout, UUID(quote["id"]))
         recent = await db.get(Checkout, UUID(later_quote["id"]))
         recent.created_at = original.created_at - timedelta(minutes=1)
+        authorization = await db.get(PaymentEntry, (recent.id, "authorization"))
+        authorization.created_at = recent.created_at
 
     run(reverse_creation_order)
     activity = "/me/activity-checkouts?limit=1"
@@ -364,6 +367,15 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
     assert first_page["id"] == later_quote["id"]
     [next_page] = expect(call(client, f"{activity}&before={first_page['id']}", auth=customer, method="GET"))
     assert next_page["id"] == quote["id"]
+
+    history = f"{activity}&updated_at_desc=true"
+    [latest] = expect(call(client, history, auth=customer, method="GET"))
+    assert latest["id"] == quote["id"] and latest["vehicle_category"]
+    assert latest["payment_summary"]["status"] == "released"
+    assert latest["payment_summary"]["captured_minor"] == 0
+    [earlier] = expect(call(client, f"{history}&before={latest['id']}", auth=customer, method="GET"))
+    assert earlier["id"] == later_quote["id"]
+    assert datetime.fromisoformat(latest["updated_at"]) > datetime.fromisoformat(earlier["updated_at"])
 
 
 def test_scheduled_center_waits_for_provider_and_releases_if_unassigned(dispatch_market, monkeypatch):
@@ -535,6 +547,11 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
         "authorization", "capture", "settlement", "payout_reversal", "refund",
     }
     assert sum(row["processor_minor"] for row in refunded["entries"]) == 0
+    detail = expect(call(client, f"/me/activity-checkouts/{checkout['id']}", auth=customer, method="GET"))
+    assert detail["payment_summary"] == {
+        "status": "refunded", "mode": "simulated", "amount_minor": 222_000,
+        "captured_minor": 222_000, "currency": "DOP",
+    }
 
 
 @pytest.mark.parametrize("modality", ["home", "center"])

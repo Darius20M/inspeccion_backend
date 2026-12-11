@@ -41,11 +41,13 @@ COMPANY_REQUEST = "/companies/{company_id}/inspection-requests/{request_id}"
 
 @router.get("/inspection-requests", response_model=list[CustomerRequestView], response_model_exclude_unset=True)
 async def customer_requests(db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30,
-                            starts_at_desc: bool = False):
+                            starts_at_desc: bool = False, updated_at_desc: bool = False):
     records = await request_page(db, and_(Quote.customer_id == identity.user.id,
-                                          InspectionRequest.company_id.is_not(None)), before, limit, starts_at_desc=starts_at_desc)
+                                          InspectionRequest.company_id.is_not(None)), before, limit, starts_at_desc=starts_at_desc,
+                                 updated_at_desc=updated_at_desc)
     vehicles = await activity_vehicles(db, (record.quote.id for record in records))
-    return [{**request_view(record).model_dump(), **vehicles.get(record.quote.id, {})} for record in records]
+    return [{**request_view(record).model_dump(), **vehicles.get(record.quote.id, {}),
+             **({"updated_at": record.updated_at} if record.updated_at is not None else {})} for record in records]
 
 
 @router.post("/inspection-requests", status_code=201, response_model=RequestView, dependencies=[Depends(require_module("customer_booking"))])
