@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -24,10 +25,15 @@ class InspectionRatingView(BaseModel):
     created_at: datetime
 
 
+class EvaluatorRatingView(InspectionRatingView):
+    booking_id: UUID
+
+
 class EvaluatorRatingSummary(BaseModel):
     average: float | None
     count: int
     recent_comments: list[InspectionRatingView]
+    recent_ratings: list[EvaluatorRatingView]
 
 
 class CustomerRatingStatus(BaseModel):

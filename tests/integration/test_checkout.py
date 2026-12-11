@@ -626,6 +626,26 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     updated = expect(call(client, f"/checkouts/{checkout['id']}", method="GET", auth=customer))
     assert updated["status"] == "assigned" and updated["booking_id"]
 
+    notifications = "/evaluator/notifications"
+    evaluator, other = reviewers["reviewer-0"], reviewers["reviewer-1"]
+    feed = expect(call(client, notifications, method="GET", auth=evaluator))
+    assert feed["appointment_count"] == 1
+    [notice] = feed["appointments"]
+    assert notice["id"] == updated["booking_id"] and datetime.fromisoformat(notice["starts_at"]) == starts
+    assert expect(call(client, notifications, method="GET", auth=other))["appointments"] == []
+    assert call(client, notifications, method="GET", auth=customer).status_code == 403
+
+    account_key = "evaluator-approved"
+    read_path = notifications + "/read"
+    payload = {"keys": [account_key, f"booking-{notice['id']}"]}
+    assert call(client, read_path, payload, method="PUT", auth=other).status_code == 204
+    assert expect(call(client, notifications, method="GET", auth=evaluator))["appointment_count"] == 1
+    for _ in range(2):
+        assert call(client, read_path, payload, method="PUT", auth=evaluator).status_code == 204
+    assert expect(call(client, notifications, method="GET", auth=evaluator)) == {
+        "account_seen": [account_key], "appointments": [], "appointment_count": 0,
+    }
+
 
 def test_direct_now_and_proposal_conversion(dispatch_market):
     client, run, actors, slot, reviewers = dispatch_market

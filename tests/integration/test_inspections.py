@@ -272,7 +272,7 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     booking_path = f"/bookings/{booking['id']}"
     rating_path = booking_path + "/inspection-rating"
     summary_path = "/me/evaluator/inspection-ratings"
-    empty_summary = {"average": None, "count": 0, "recent_comments": []}
+    empty_summary = {"average": None, "count": 0, "recent_comments": [], "recent_ratings": []}
     assert expect(call(client, summary_path, auth=evaluator, method="GET")) == empty_summary
     assert call(client, summary_path, auth=customer, method="GET").status_code == 403
     assert call(client, rating_path, {"stars": 4}, auth=customer, method="PUT").json()["code"] == "INSPECTION_RATING_UNAVAILABLE"
@@ -312,9 +312,14 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     assert expect(call(client, rating_path, auth=customer, method="GET")) == saved
     [history_item] = expect(call(client, "/bookings", auth=customer, method="GET"))
     assert history_item["service_rating"] == {"stars": saved["stars"]}
-    assert expect(call(client, summary_path, auth=evaluator, method="GET")) == {
+    summary = expect(call(client, summary_path, auth=evaluator, method="GET"))
+    assert summary == {
         "average": saved["stars"], "count": 1, "recent_comments": [saved],
+        "recent_ratings": [{**saved, "booking_id": booking["id"]}],
     }
+    rated_booking = summary["recent_ratings"][0]["booking_id"]
+    published = expect(call(client, f"/bookings/{rated_booking}/inspection", auth=evaluator, method="GET"))
+    assert published["id"] == delivered["id"] and published["status"] == "submitted"
     assert expect(call(client, summary_path, auth=actor["busy"], method="GET")) == empty_summary
 
 
@@ -348,4 +353,5 @@ def test_independent_booking_can_be_inspected_by_its_assigned_provider(dispatch_
     assert rating["stars"] == 5 and rating["comment"] is None
     assert expect(call(client, "/me/evaluator/inspection-ratings", auth=reviewers[assigned], method="GET")) == {
         "average": 5, "count": 1, "recent_comments": [],
+        "recent_ratings": [{**rating, "booking_id": booking["id"]}],
     }
