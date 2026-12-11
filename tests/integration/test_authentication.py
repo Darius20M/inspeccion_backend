@@ -22,7 +22,8 @@ from app.main import app
 from app.modules.auth.models.authentication import AuthChallenge, EmailOutbox
 from app.modules.auth.repositories import authentication as auth_repository
 from app.modules.auth.services import mfa
-from app.modules.users.models.user import User
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.users.models.user import User, UserRole
 from app.workers import email_tasks
 
 PASSWORD = "A long test password!"
@@ -365,6 +366,74 @@ def test_bootstrap_company_invitation_and_role_isolation(runtime, monkeypatch):
     assert call(client, f"/companies/{company_id}/members/{profile['id']}", {"active": False},
                 auth=owner_token, method="PATCH").status_code == 200
     assert call(client, f"/companies/{company_id}", method="GET", auth=staff_token).status_code == 404
+
+
+def test_admin_with_approved_evaluator_role_has_separate_mobile_and_web_access(runtime, monkeypatch):
+    client, run, messages = runtime
+    email = "evaluator-admin@example.com"
+    asyncio.run(bootstrap_admin.bootstrap(email, "Evaluator Admin", PASSWORD))
+    assert call(client, "/auth/email-verification/confirm", {
+        "email": email, "code": otp_for(messages, email), "password": PASSWORD,
+    }).status_code == 200
+    mobile_credentials = {"email": email, "password": PASSWORD, "client": "mobile"}
+    rejected = call(client, "/auth/login", mobile_credentials)
+    assert (rejected.status_code, rejected.json()["code"]) == (403, "PLATFORM_WEB_REQUIRED")
+
+    async def evaluator_review(db, profile_status, role_status):
+        user_id = await db.scalar(select(User.id).where(User.email == email))
+        evaluator = await db.get(EvaluatorProfile, user_id)
+        if evaluator is None:
+            db.add(EvaluatorProfile(user_id=user_id, status=profile_status))
+            db.add(UserRole(user_id=user_id, role="EVALUATOR", status=role_status))
+        else:
+            evaluator.status = profile_status
+            role = await db.get(UserRole, (user_id, "EVALUATOR"))
+            role.status = role_status
+
+    run(lambda db: evaluator_review(db, "pending", "active"))
+    rejected = call(client, "/auth/login", mobile_credentials)
+    assert (rejected.status_code, rejected.json()["code"]) == (403, "PLATFORM_WEB_REQUIRED")
+    run(lambda db: evaluator_review(db, "approved", "pending"))
+    rejected = call(client, "/auth/login", mobile_credentials)
+    assert (rejected.status_code, rejected.json()["code"]) == (403, "PLATFORM_WEB_REQUIRED")
+    run(lambda db: evaluator_review(db, "approved", "active"))
+
+    web_token = login(client, email, client_type="web")["access_token"]
+    admin_path = "/admin/directory/users"
+    assert call(client, admin_path, method="GET", auth=web_token).status_code == 403
+    setup = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "method": "totp"}, auth=web_token).json()
+    generator = pyotp.parse_uri(setup["provisioning_uri"])
+    current = now()
+    monkeypatch.setattr(mfa, "now", lambda: current)
+    assert call(client, "/auth/mfa/setup/confirm", {
+        "setup_token": setup["setup_token"], "code": generator.at(current),
+    }, auth=web_token).status_code == 200
+
+    def login_with_totp(client_type, at):
+        monkeypatch.setattr(mfa, "now", lambda: at)
+        challenge = login(client, email, client_type=client_type)
+        assert challenge["method"] == "totp" and "access_token" not in challenge
+        result = call(client, "/auth/mfa/verify", {
+            "challenge_token": challenge["challenge_token"], "code": generator.at(at),
+        })
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    mobile = login_with_totp("mobile", current + timedelta(seconds=30))
+    refreshed = call(client, "/auth/refresh", {"refresh_token": mobile["refresh_token"]})
+    assert refreshed.status_code == 200
+    mobile_token = refreshed.json()["access_token"]
+    profile = call(client, "/me", method="GET", auth=mobile_token).json()
+    assert profile["roles"] == [{"role": "EVALUATOR", "status": "active"}]
+    assert profile["evaluator_status"] == "approved"
+    assert call(client, "/me/availability", method="GET", auth=mobile_token).status_code == 200
+    assert call(client, admin_path, method="GET", auth=mobile_token).status_code == 403
+
+    web = login_with_totp("web", current + timedelta(seconds=60))
+    profile = call(client, "/me", method="GET", auth=web["access_token"]).json()
+    assert {"role": "PLATFORM_ADMIN", "status": "active"} in profile["roles"]
+    assert call(client, admin_path, method="GET", auth=web["access_token"]).status_code == 200
+    assert call(client, "/me/availability", method="GET", auth=mobile_token).status_code == 200
 
 
 def test_verification_password_and_concurrent_consumption(runtime):

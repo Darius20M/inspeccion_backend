@@ -27,6 +27,8 @@ El rol de plataforma se crea mediante un comando administrativo. Los roles opcio
 
 Para web, el refresh viaja en una cookie HttpOnly y la respuesta contiene `csrf_token`. Envía las cookies y `x-csrf-token` al renovar. Las cookies usan `Secure`, `SameSite=Strict` y la ruta `/api/v1/auth` en todos los entornos. Usa HTTPS al probar el portal y al desplegarlo. Si envía `Origin`, debe figurar en `AUTH_ALLOWED_ORIGINS`. El acceso nativo usa un refresh en JSON que se guarda en SecureStore y se envía como `refresh_token` al renovar.
 
+Una cuenta con rol de administrador de plataforma también puede iniciar sesión con contraseña en la app si tiene el rol de evaluador activo y el perfil aprobado. Completa el segundo factor configurado en la cuenta. En móvil, `GET /me` devuelve los roles operativos. Las operaciones de administración siguen reservadas a una sesión web con TOTP.
+
 | Ruta | Operación |
 | --- | --- |
 | `GET /auth/sessions` | Lista las sesiones activas de la cuenta, con dispositivo orientado por el User-Agent y fecha del último login o refresh. |

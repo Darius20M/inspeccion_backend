@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AuthRejected
 from app.core.security import fingerprint, now
 from app.modules.auth.models.authentication import AuthAuditEvent, AuthChallenge, AuthRateLimit, AuthSession
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.users.models.user import User, UserRole
 
 
@@ -25,6 +26,16 @@ async def locked_user(db: AsyncSession, user_id: UUID) -> User | None:
 async def is_platform_admin(db: AsyncSession, user_id: UUID) -> bool:
     role = await db.get(UserRole, (user_id, "PLATFORM_ADMIN"))
     return role is not None and role.status == "active"
+
+
+async def is_approved_evaluator(db: AsyncSession, user_id: UUID) -> bool:
+    evaluator = await db.scalar(
+        select(UserRole.user_id).join(EvaluatorProfile, EvaluatorProfile.user_id == UserRole.user_id).where(
+            UserRole.user_id == user_id, UserRole.role == "EVALUATOR", UserRole.status == "active",
+            EvaluatorProfile.status == "approved",
+        )
+    )
+    return evaluator is not None
 
 
 async def limit(db: AsyncSession, scope: str, subject: str, quota: int, window: int) -> None:

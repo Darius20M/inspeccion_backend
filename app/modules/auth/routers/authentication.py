@@ -6,7 +6,9 @@ from sqlalchemy import select
 from app.api.dependencies import Database
 from app.core.security import now
 from app.modules.auth.models.authentication import AuthSession
-from app.modules.auth.repositories.authentication import audit, close_challenges, is_platform_admin, revoke
+from app.modules.auth.repositories.authentication import (
+    audit, close_challenges, is_approved_evaluator, is_platform_admin, revoke,
+)
 from app.modules.auth.schemas.authentication import (
     ChangePassword, ChallengeProof, ChallengeToken, EmailInput, Factor, Login, MfaChallenge,
     MfaSetupComplete, MfaSetupProgress, Profile, RecoveryProof, Refresh, Register, ResetPassword,
@@ -72,7 +74,7 @@ async def login(data: Login, request: Request, response: Response, db: Database)
         if is_private_admin(user.id):
             if data.client == "web" and not is_private_admin_gateway(request):
                 raise HTTPException(403, detail={"code": "PRIVATE_ADMIN_GATEWAY_REQUIRED"})
-        elif data.client == "mobile":
+        elif data.client == "mobile" and not await is_approved_evaluator(db, user.id):
             raise HTTPException(403, detail={"code": "PLATFORM_WEB_REQUIRED"})
     if user.mfa_method:
         return await login_challenge(db, user, data.client, request_ip(request))

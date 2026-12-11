@@ -116,7 +116,10 @@ PlatformAdmin = Annotated[Principal, Depends(require_platform_admin)]
 
 async def profile(db: Database, identity: Principal) -> dict:
     user = identity.user
-    roles = (await db.scalars(select(UserRole).where(UserRole.user_id == user.id).order_by(UserRole.role))).all()
+    roles_query = select(UserRole).where(UserRole.user_id == user.id).order_by(UserRole.role)
+    if identity.session.client == "mobile":
+        roles_query = roles_query.where(UserRole.role != "PLATFORM_ADMIN")
+    roles = (await db.scalars(roles_query)).all()
     memberships = (await db.execute(
         select(CompanyMembership, Company.status).join(Company)
         .where(CompanyMembership.user_id == user.id).order_by(CompanyMembership.company_id)
