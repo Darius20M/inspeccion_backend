@@ -133,6 +133,7 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     draft = expect(call(client, start, auth=actor["team"]), 201)
     assert expect(call(client, start, auth=actor["team"])) == draft
     assert draft["template"]["version"] == 1 and draft["status"] == "draft"
+    assert draft["vin"] is None and draft["odometer_km"] is None
     modified = expect(call(client, template_endpoint, {**CHECKLIST, "title": "Otra revisión"}, auth=actor["admin"]))
     assert modified["version"] == 2
 
@@ -141,10 +142,16 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert call(client, endpoint + "/submit", {"revision": 1}, auth=actor["team"]).json()["code"] == "CHECKLIST_INCOMPLETE"
     assert call(client, endpoint, {"revision": 1, "answers": {"mileage": {"value": "100"}}},
                 method="PATCH", auth=actor["team"]).status_code == 422
+    for invalid in ({"vin": "invalid-vin"}, {"odometer_km": -1}, {"odometer_km": "42100"}):
+        assert call(client, endpoint, {"revision": 1, **invalid}, method="PATCH", auth=actor["team"]).status_code == 422
+    assert call(client, endpoint, {"revision": 1, "vin": "JM3KFACM9L0123456"},
+                method="PATCH", auth=actor["customer"]).status_code == 404
     draft = expect(call(client, endpoint, {"revision": 1, "answers": {"mileage": {"value": 42_100},
-                "brakes": {"value": "pass", "note": "Observación <literal>"}}, "notes": "Prueba completa"},
+                "brakes": {"value": "pass", "note": "Observación <literal>"}}, "notes": "Prueba completa",
+                "vin": " jm3kfacm9l0123456 ", "odometer_km": 42_100},
                 method="PATCH", auth=actor["team"]))
     assert draft["revision"] == 2 and draft["template"]["version"] == 1
+    assert draft["vin"] == "JM3KFACM9L0123456" and draft["odometer_km"] == 42_100
     assert call(client, endpoint, {"revision": 1, "notes": "borrador antiguo"},
                 method="PATCH", auth=actor["team"]).status_code == 409
     assert call(client, endpoint + "/submit", {"revision": 2},
@@ -209,6 +216,8 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"])) == submitted
     assert call(client, endpoint, {"revision": 3, "notes": "alteración"},
                 method="PATCH", auth=actor["team"]).status_code == 409
+    assert call(client, endpoint, {"revision": 3, "vin": None, "odometer_km": None},
+                method="PATCH", auth=actor["team"]).status_code == 409
     assert call(client, evidence, method="DELETE", auth=actor["team"]).status_code == 409
     assert call(client, evidence + "/download", method="GET", auth=actor["outsider"]).status_code == 404
     assert expect(call(client, evidence + "/download", method="GET", auth=actor["customer"]))["download_url"]
@@ -259,6 +268,7 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     pdf = PdfReader(BytesIO(binary))
     text = "".join(page.extract_text() for page in pdf.pages)
     assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text
+    assert "VIN: JM3KFACM9L0123456" in text and "Kilometraje observado: 42100 km" in text
     assert any(page.images for page in pdf.pages)
     assert expect(call(client, endpoint, method="GET", auth=actor["owner"]))["report_status"] == "ready"
 

@@ -50,11 +50,15 @@ class Inspection(Base):
     revision: Mapped[int]
     answers: Mapped[dict] = mapped_column(JSONB)
     notes: Mapped[str | None] = mapped_column(String(2000))
+    vin: Mapped[str | None] = mapped_column(String(17))
+    odometer_km: Mapped[int | None]
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint("revision > 0", name="ck_inspection_revision"),
+        CheckConstraint("vin ~ '^[A-HJ-NPR-Z0-9]{17}$'", name="ck_inspection_vin"),
+        CheckConstraint("odometer_km BETWEEN 0 AND 100000000", name="ck_inspection_odometer"),
         CheckConstraint("(status = 'draft' AND submitted_at IS NULL) OR "
                         "(status = 'submitted' AND submitted_at IS NOT NULL)", name="ck_inspection_status"),
     )

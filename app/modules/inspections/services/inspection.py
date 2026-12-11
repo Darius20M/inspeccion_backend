@@ -125,6 +125,7 @@ async def view_inspection(db: AsyncSession, inspection: Inspection) -> Inspectio
     return InspectionView(
         id=inspection.id, booking_id=inspection.booking_id, status=inspection.status, revision=inspection.revision,
         template=template_view(template), answers=inspection.answers, notes=inspection.notes,
+        vin=inspection.vin, odometer_km=inspection.odometer_km,
         started_at=inspection.started_at.astimezone(UTC),
         submitted_at=inspection.submitted_at.astimezone(UTC) if inspection.submitted_at else None,
         verified_photos=await evidence_count(db, inspection.id, "verified"),
@@ -155,6 +156,10 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
     inspection.answers = answers
     if "notes" in data.model_fields_set:
         inspection.notes = data.notes
+    if "vin" in data.model_fields_set:
+        inspection.vin = data.vin
+    if "odometer_km" in data.model_fields_set:
+        inspection.odometer_km = data.odometer_km
     inspection.revision += 1
     audit(db, "inspection_draft_saved", actor_id, inspection.id)
     return inspection

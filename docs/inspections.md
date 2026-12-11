@@ -28,6 +28,8 @@ La migración `0024_booking_support` habilita las consultas asociadas a una cita
 
 Un campo de plantilla `check` acepta `pass`, `fail` o `not_applicable`. Un campo `text` acepta texto y `integer` acepta un número entero no negativo hasta 100 000 000. Cada respuesta puede llevar `note`. Para quitar una respuesta del borrador, envía `null` para su clave. El campo `notes` contiene observaciones generales. La API conserva el borrador en el servidor. La app puede encolar ediciones y cargas locales cuando implemente la sincronización sin conexión.
 
+El borrador también admite `vin` y `odometer_km`, ambos opcionales e independientes de la plantilla. El VIN se guarda en mayúscula y debe tener 17 caracteres alfanuméricos sin I, O ni Q. El kilometraje admite enteros de 0 a 100 000 000. Enviar `null` borra el dato del borrador y omitirlo conserva su valor. Solo el evaluador asignado puede editar estos campos con la `revision` vigente. Al entregar, los valores quedan en el informe y se incorporan al PDF generado. La migración `0029_inspection_vehicle_data` deja los nuevos campos vacíos en inspecciones anteriores.
+
 ## Evidencias privadas en R2
 
 Envía `client_id` (UUID generado por el cliente), `content_type`, `size_bytes`, `sha256` en hexadecimal y, si corresponde, `caption`. La API acepta JPEG, PNG y WebP estáticos de hasta 8 MiB y 20 megapíxeles. Cada inspección admite hasta 20 evidencias pendientes o verificadas. Reutilizar `client_id` con los mismos datos recupera la carga existente.

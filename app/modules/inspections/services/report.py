@@ -127,6 +127,10 @@ def build_report(
     add_line(f"Servicio: {inspection.service_name} · Vehículo: {inspection.vehicle_class_name}")
     add_line(f"Proveedor: {provider_name}")
     add_line(f"Evaluador: {evaluator_name}")
+    if inspection.vin is not None:
+        add_line(f"VIN: {inspection.vin}")
+    if inspection.odometer_km is not None:
+        add_line(f"Kilometraje observado: {inspection.odometer_km} km")
     add_line(f"Finalizada: {inspection.submitted_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC")
     add_line(f"Inspección: {inspection.id} · Informe v{report.version} · Plantilla v{template.version}")
     story.append(Spacer(1, 14))

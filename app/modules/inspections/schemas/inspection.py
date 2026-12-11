@@ -20,6 +20,8 @@ Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Observation = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Notes = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Revision = Annotated[int, Field(strict=True, ge=1)]
+VehicleVin = Annotated[str, StringConstraints(pattern=r"^[A-HJ-NPR-Z0-9]{17}$")]
+OdometerKm = Annotated[int, Field(strict=True, ge=0, le=100_000_000)]
 
 
 class ChecklistField(Input):
@@ -57,10 +59,17 @@ class DraftUpdate(Input):
     revision: Revision
     answers: Annotated[dict[FieldKey, Answer | None], Field(max_length=48)] = Field(default_factory=dict)
     notes: Notes | None = None
+    vin: VehicleVin | None = None
+    odometer_km: OdometerKm | None = None
+
+    @field_validator("vin", mode="before")
+    @classmethod
+    def normalize_vin(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def require_changes(self):
-        if not self.answers and "notes" not in self.model_fields_set:
+        if not self.answers and not {"notes", "vin", "odometer_km"}.intersection(self.model_fields_set):
             raise ValueError("Draft update must include a change")
         return self
 
@@ -77,6 +86,8 @@ class InspectionView(BaseModel):
     template: TemplateView
     answers: dict[str, Answer]
     notes: str | None
+    vin: str | None
+    odometer_km: int | None
     started_at: datetime
     submitted_at: datetime | None
     verified_photos: int
