@@ -71,6 +71,8 @@ Inicio consulta `GET /api/v1/customer/active-state` y recibe los cambios siguien
 
 Cada mensaje `customer_snapshot` contiene la solicitud activa y las reservas confirmadas o en curso de la cuenta autenticada. Si ya no hay evaluaciones activas, se envían `flow: null` y `reservations: []`. Los eventos de PostgreSQL se publican después del commit. El mensaje omite coordenadas y datos de pago. Inicio consulta por HTTP si se interrumpe la conexión.
 
+El campo opcional `journey_status` indica el avance de una reserva asignada. La primera salida y la llegada despiertan el canal. Las posiciones GPS intermedias se consultan en el seguimiento de la reserva.
+
 ### Contratos de búsqueda reservados
 
 Estas rutas están en OpenAPI, comprueban autenticación y rol de cliente, y responden `501 CUSTOMER_REALTIME_NOT_IMPLEMENTED` sin escribir datos:

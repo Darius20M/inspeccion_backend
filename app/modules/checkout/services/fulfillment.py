@@ -6,9 +6,11 @@ from sqlalchemy import Integer, cast, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
+from app.modules.bookings.journey_status import journey_status
 from app.modules.bookings.schedule_rules import validate_scheduled_start
 from app.modules.auth.repositories.authentication import audit
 from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.models.journey import BookingJourney
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.bookings.services.booking import (
     confirm_booking, current_provider, eligible_evaluators, validate_location,
@@ -16,6 +18,7 @@ from app.modules.bookings.services.booking import (
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
+from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
 from app.modules.checkout.schemas.checkout import CheckoutQuoteView, Rules, SearchInput
 from app.modules.checkout.services import search
@@ -37,6 +40,8 @@ from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import RequestRecord
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.users.models.user import User
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.services.catalog_photos import photo_url
 from app.roles.evaluator.models import SearchPresence
 from app.roles.evaluator.presence import active_searches
 
@@ -286,9 +291,13 @@ async def active_customer_flow(db: AsyncSession, customer_id: UUID) -> dict | No
     row = (await db.execute(select(
         Checkout.id.label("checkout_id"), Checkout.request_id, Checkout.status, Booking.id.label("booking_id"),
         CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
-    ).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).outerjoin(
+        VehicleModel.photo_key, Inspection.status.label("inspection_status"),
+        BookingJourney.departed_at.is_not(None).label("departed"), BookingJourney.arrived_at.is_not(None).label("arrived"),
+    ).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).outerjoin(VehicleModel, checkout_vehicle()).outerjoin(
         InspectionRequest, InspectionRequest.id == Checkout.request_id,
     ).outerjoin(Booking, Booking.request_id == InspectionRequest.id).outerjoin(
+        BookingJourney, BookingJourney.booking_id == Booking.id,
+    ).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).where(
         CheckoutQuote.customer_id == customer_id,
@@ -297,7 +306,17 @@ async def active_customer_flow(db: AsyncSession, customer_id: UUID) -> dict | No
         ((Checkout.status == "assigned") & (InspectionRequest.status == "confirmed") &
          ((Inspection.id.is_(None)) | (Inspection.status != "submitted"))),
     ).order_by(Checkout.created_at.desc(), Checkout.id).limit(1))).mappings().first()
-    return {**row, "booking_id": row["booking_id"] if row["status"] == "assigned" else None} if row else None
+    if row is None:
+        return None
+    result = dict(row)
+    result["vehicle_photo_url"] = photo_url(result.pop("photo_key"))
+    stage = journey_status(inspection_status=result.pop("inspection_status"), departed=result.pop("departed"),
+                           arrived=result.pop("arrived"))
+    if result["status"] != "assigned":
+        result["booking_id"] = None
+    elif result["booking_id"] is not None:
+        result["journey_status"] = stage
+    return result
 
 
 def checkout_overlap(quote: CheckoutQuote):

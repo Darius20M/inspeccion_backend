@@ -2,13 +2,20 @@ from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from app.modules.bookings.journey_status import journey_status
 from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.models.journey import BookingJourney
 from app.modules.catalog.models.service_type import VehicleClass
+from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
+from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.services.catalog_photos import photo_url
 
 
 def customer_reservation_status(user_id: UUID):
@@ -27,17 +34,34 @@ def customer_reservation_status(user_id: UUID):
 
 async def active_reservations(db: AsyncSession, user_id: UUID):
     in_progress = Inspection.status == "draft"
+    reservation_checkout = aliased(Checkout)
     statement = (
         customer_reservation_status(user_id)
+        .outerjoin(reservation_checkout, reservation_checkout.request_id == Booking.request_id)
+        .outerjoin(CheckoutQuote, CheckoutQuote.id == reservation_checkout.id)
+        .outerjoin(VehicleModel, checkout_vehicle())
+        .outerjoin(BookingJourney, BookingJourney.booking_id == Booking.id)
         .add_columns(
             Booking.id.label("booking_id"),
             func.coalesce(Inspection.started_at, Quote.starts_at).label("display_at"),
             case((in_progress, "in_progress"), else_="scheduled").label("status"),
+            CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
+            VehicleModel.photo_key,
+            Inspection.status.label("inspection_status"),
+            BookingJourney.departed_at.is_not(None).label("departed"),
+            BookingJourney.arrived_at.is_not(None).label("arrived"),
         )
         .where(or_(in_progress, and_(Inspection.id.is_(None), Quote.starts_at >= func.now())))
         .order_by(Inspection.started_at.desc().nulls_last(), Quote.starts_at, Booking.id)
     )
-    return (await db.execute(statement)).mappings().all()
+    reservations = []
+    for row in (await db.execute(statement)).mappings():
+        reservation = dict(row)
+        reservation["vehicle_photo_url"] = photo_url(reservation.pop("photo_key"))
+        reservation["journey_status"] = journey_status(inspection_status=reservation.pop("inspection_status"),
+                                                       departed=reservation.pop("departed"), arrived=reservation.pop("arrived"))
+        reservations.append(reservation)
+    return reservations
 
 
 async def recently_published_reports(db: AsyncSession, user_id: UUID):

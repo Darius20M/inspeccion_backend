@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from app.modules.auth.schemas.authentication import Input
+from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.inspections.models.inspection import MAX_EVIDENCE
 
 FieldKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
@@ -94,6 +95,9 @@ class ActiveReservationView(BaseModel):
     vehicle_class: str
     display_at: datetime
     status: Literal["in_progress", "scheduled"]
+    vehicle_description: str | None = None
+    vehicle_photo_url: str | None = None
+    journey_status: JourneyStatus | None = None
 
 
 class ReportView(BaseModel):

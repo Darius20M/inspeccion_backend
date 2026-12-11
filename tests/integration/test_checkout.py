@@ -763,6 +763,10 @@ def test_open_center_dispatch_assigns_at_the_authorized_winning_rate(company_off
     [pending_card] = expect(call(client, "/me/pending-checkouts", auth=customer, method="GET"))
     assert pending_card["vehicle_description"] == "Toyota Corolla 2022"
     assert pending_card["vehicle_photo_url"] == photo_path
+    snapshot_path = "/customer/active-state"
+    searching = expect(call(client, snapshot_path, auth=customer, method="GET"))["flow"]
+    assert searching["vehicle_photo_url"] == photo_path
+    assert expect(call(client, snapshot_path, auth=actors["outsider"], method="GET"))["flow"] is None
     activity_path = "/me/activity-checkouts"
     [activity] = expect(call(client, activity_path, auth=customer, method="GET"))
     assert (activity["id"], activity["status"], activity["timing"], activity["vehicle_photo_url"]) == (
@@ -803,6 +807,13 @@ def test_open_center_dispatch_assigns_at_the_authorized_winning_rate(company_off
     assert [option["center_id"] for option in assigned["location_options"]] == [expected_center]
     assert assigned["price"]["total_minor"] == total and not assigned["price_is_maximum"]
     assert assigned["route"] is None and assigned["payment"]["status"] == "authorized"
+    snapshot = expect(call(client, snapshot_path, auth=customer, method="GET"))
+    assert snapshot["flow"]["vehicle_photo_url"] == photo_path
+    [reservation] = expect(call(client, "/me/active-reservations", auth=customer, method="GET"))
+    assert reservation["vehicle_description"] == "Toyota Corolla 2022"
+    assert reservation["vehicle_photo_url"] == photo_path
+    [live_reservation] = snapshot["reservations"]
+    assert (live_reservation["booking_id"], live_reservation["vehicle_photo_url"]) == (chosen["booking_id"], photo_path)
     journey = expect(call(client, f"/bookings/{chosen['booking_id']}/journey", auth=customer, method="GET"))
     assert journey["modality"] == "center" and journey["status"] == "assigned"
     assert journey["total_minor"] == total and journey["currency"] == assigned["price"]["currency"]

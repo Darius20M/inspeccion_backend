@@ -4,11 +4,12 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
 from app.integrations.maps.client import Point
+from app.modules.bookings.journey_status import journey_status
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.models.journey import BookingJourney
 from app.modules.bookings.schemas.journey import JourneyFix, JourneyRouteView, JourneyStep, JourneyView
@@ -109,15 +110,11 @@ class Journey:
 
     def view(self, at: datetime) -> JourneyView:
         position = self.fresh_position(at)
-        status = "assigned"
-        if self.record.request.status != "confirmed":
-            status = "cancelled"
-        elif self.inspection:
-            status = "completed" if self.inspection.status == "submitted" else "in_progress"
-        elif self.state and self.state.arrived_at:
-            status = "arrived"
-        elif self.state and self.state.departed_at:
-            status = "en_route"
+        status = journey_status(
+            inspection_status=self.inspection.status if self.inspection else None,
+            departed=bool(self.state and self.state.departed_at), arrived=bool(self.state and self.state.arrived_at),
+            cancelled=self.record.request.status != "confirmed",
+        )
         destination = self.destination if status not in {"completed", "cancelled"} else None
         request, booking = self.record.request, self.record.booking
         inspection = self.inspection
@@ -204,6 +201,11 @@ async def record_arrival(db: AsyncSession, journey: Journey, row: BookingJourney
     row.arrived_at = at
     if journey.home:
         await enqueue_push(db, {journey.record.quote.customer_id}, "arrival", journey.record.booking.id)
+    await notify_progress(db)
+
+
+async def notify_progress(db: AsyncSession) -> None:
+    await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
 
 
 async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> JourneyView:
@@ -223,10 +225,13 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
         row = BookingJourney(booking_id=journey.record.booking.id)
         db.add(row)
         journey.state = row
+    first_fix = row.departed_at is None
     row.departed_at = row.departed_at or at
     row.received_at = at
     if great_circle_meters(point, destination) + fix.accuracy_meters <= ARRIVAL_METERS:
         await record_arrival(db, journey, row, at)
+    elif first_fix:
+        await notify_progress(db)
     if journey.home:
         row.latitude, row.longitude = (None, None) if row.arrived_at else point
     return journey.view(at)

@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.auth.schemas.authentication import Input
+from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.schemas.rate import QuoteCenter
 
@@ -43,7 +44,7 @@ class JourneyRouteView(BaseModel):
 class JourneyView(BaseModel):
     booking_id: UUID
     modality: Literal["home", "center"]
-    status: Literal["assigned", "en_route", "arrived", "in_progress", "completed", "cancelled"]
+    status: JourneyStatus
     evaluator_name: str
     destination: Coordinates | None
     position: Coordinates | None
