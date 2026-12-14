@@ -11,6 +11,7 @@ from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MI
 from app.modules.pricing.schemas.rate import Modality, QuoteCenter
 from app.modules.requests.schemas.inspection_request import CancellationView, CancelRequest
 from app.modules.vehicles.schemas.intelligence import VehicleDetails, VehicleVin
+from app.modules.vehicles.schemas.vehicle import VehicleModelView
 
 Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
@@ -106,6 +107,7 @@ class CheckoutInput(SearchInput):
     vehicle_year: Annotated[int, Field(strict=True, ge=1886)] | None = None
     vin: VehicleVin | None = None
     vehicle_details: VehicleDetails | None = None
+    meeting_address: MeetingAddress | None = None
     extras: set[Tag] = Field(default_factory=set, max_length=12)
 
     @model_validator(mode="after")
@@ -248,6 +250,24 @@ class PaymentView(BaseModel):
     reconciled_at: datetime | None
 
 
+class RetryCatalogEntry(BaseModel):
+    id: UUID
+    name: str
+
+
+class RetryMarket(RetryCatalogEntry):
+    timezone: str
+
+
+class ScheduleRetry(BaseModel):
+    vehicle: VehicleModelView
+    year: int
+    market: RetryMarket
+    service: RetryCatalogEntry
+    vin: VehicleVin | None = None
+    vehicle_details: VehicleDetails | None = None
+
+
 class CheckoutView(CheckoutQuoteView):
     modality: Modality
     location: Coordinates | None = None
@@ -260,6 +280,8 @@ class CheckoutView(CheckoutQuoteView):
     payment: PaymentView
     pending_evaluator: dict | None = None
     route: dict | None = None
+    replacing: bool = False
+    schedule_retry: ScheduleRetry | None = None
 
 
 class PendingCheckoutView(BaseModel):

@@ -1,5 +1,6 @@
 """Advance checkout offers and scheduled marketplace proposals."""
 import asyncio
+import sys
 from logging import getLogger
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -8,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_engine
 from app.modules.bookings.services.journey import purge_stale_positions
 from app.modules.bookings.services.presence import purge_expired_presence
-from app.modules.checkout.services.fulfillment import run_round
+from app.modules.checkout.services.fulfillment import purge_expired_quote_addresses, run_round
 from app.modules.dispatch.services.invitation import run_dispatch_round
 
 
@@ -23,6 +24,7 @@ async def run() -> None:
                     async with AsyncSession(engine) as db, db.begin():
                         await purge_stale_positions(db)
                         await purge_expired_presence(db)
+                        await purge_expired_quote_addresses(db)
                     next_cleanup = loop.time() + 30
                 async with AsyncSession(engine) as db, db.begin():
                     processed_checkout = await run_round(db)
@@ -39,4 +41,6 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(run())

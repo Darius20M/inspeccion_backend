@@ -14,7 +14,7 @@ API para un marketplace de inspecciones vehiculares. El cliente puede solicitar 
 
 **Inspección e informe.** El evaluador asignado puede iniciar una reserva, guardar el checklist y subir evidencias privadas a R2. Tras la entrega, el cliente puede descargar el PDF y enviar una calificación. [Guía de inspecciones](docs/inspections.md).
 
-**Contratación y pagos simulados.** Las reglas administrativas generan cotizaciones con precio fijo, rondas de asignación, retenciones, cobro al entregar la inspección, conciliación, reembolso y liquidación simulada. La búsqueda puede sugerir locales, radios más amplios u horarios posteriores para que el cliente elija antes de cotizar. [Guía de contratación y pagos](docs/checkout.md).
+**Contratación y pagos simulados.** Las reglas administrativas generan cotizaciones con precio fijo, rondas de asignación, retenciones, cobro al entregar la inspección, conciliación, reembolso y liquidación simulada. El cliente puede consultar sus movimientos y descargar un comprobante PDF de prueba cuando se registra un cobro. La búsqueda puede sugerir locales, radios más amplios u horarios posteriores para que el cliente elija antes de cotizar. [Guía de contratación y pagos](docs/checkout.md).
 
 ## Alcance del MVP
 
@@ -137,6 +137,8 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 ### Avisos, cambio de cita y registro
 
 Aplica `alembic upgrade head`. Para enviar avisos por Expo activa `EXPO_PUSH_ENABLED`, configura `EXPO_PUSH_ACCESS_TOKEN` si el proyecto exige autenticación y ejecuta `python -m app.workers.push_tasks` junto a la API y el worker de despacho. Con Compose puedes ejecutar `docker compose --profile push up -d push-worker`. El worker consulta los recibos y retira los tokens que Expo marca como `DeviceNotRegistered`. Los avisos nacen de ofertas y citas autorizadas y no incluyen dirección, importe ni texto del chat. [Servicio Push de Expo](https://docs.expo.dev/push-notifications/sending-notifications/)
+
+En una búsqueda inmediata, el cliente puede recibir avisos de asignación, búsqueda de reemplazo y cierre sin asignación. Cada aviso abre la solicitud vigente. El worker omite los avisos de asignaciones y reemplazos que cambiaron mientras esperaban el envío.
 
 El cliente titular puede consultar y cambiar una cita programada confirmada en `GET` y `POST /bookings/{booking_id}/reschedule`. El `POST` recibe `starts_at` y `expected_starts_at` con zona horaria. El cambio conserva la cita, el evaluador y la autorización vigente. Deben quedar al menos cuatro horas antes del horario anterior y del nuevo, además de respetar la ventana de cancelación de la cita original. Se registra el antes y el después y se vuelve a comprobar la agenda y la capacidad del centro dentro de la transacción.
 

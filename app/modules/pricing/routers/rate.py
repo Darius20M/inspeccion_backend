@@ -2,19 +2,17 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import select
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
-from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
 from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.pricing.repositories.rate import (
-    available_rates,
     current_versions,
-    published_center_service,
+    public_rates as published_rates,
 )
 from app.modules.pricing.schemas.rate import (
     EstimateInput,
@@ -36,13 +34,7 @@ PageLimit = Annotated[int, Query(ge=1, le=100)]
 async def list_rates(db: Database, provider_id: UUID, currency: str, after: UUID | None, limit: int, *,
                      public: bool, accepts_any_location: bool = False):
     if public:
-        has_coverage = True if accepts_any_location else exists(
-            select(HomeCoverage.provider_id).where(HomeCoverage.provider_id == ProviderRate.provider_id),
-        )
-        query = available_rates().where(or_(
-            and_(ProviderRate.modality == "home", has_coverage),
-            and_(ProviderRate.modality == "center", published_center_service(ProviderRate.service_type_id)),
-        ))
+        query = published_rates(accepts_any_location)
     else:
         query = select(ProviderRate, RateVersion).select_from(current_versions())
     query = query.where(ProviderRate.provider_id == provider_id)

@@ -316,6 +316,8 @@ async def preview(
     prices = [price_match(rules, data, match, automatic=automatic, extras=data.extras) for match in matches]
     price = max(prices, key=lambda item: item.total_minor)
     details = data.model_dump(mode="json")
+    if data.meeting_address is None or data.modality != "home":
+        details.pop("meeting_address", None)
     if data.vin is not None:
         details["vehicle_intelligence"] = await cached_intelligence(db, data.vin)
     if data.modality == "center" and automatic:

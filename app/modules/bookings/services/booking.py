@@ -30,7 +30,7 @@ from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
-from app.modules.notifications.services.push import enqueue_push
+from app.modules.notifications.services.push import customer_booking_push, enqueue_push
 from app.modules.payments.services import payment as payments
 from app.modules.pricing.models.rate import Quote
 from app.modules.providers.models.provider import Provider
@@ -234,8 +234,8 @@ async def confirm_booking(
         request.provider_name = provider_name or provider.display_name
     request.status = "confirmed"
     await db.flush()
-    await payments.mark_assigned(db, request.id, provider.id, quote.total_minor, quote.currency)
-    await enqueue_push(db, {quote.customer_id}, "booking", booking.id)
+    checkout = await payments.mark_assigned(db, request.id, provider.id, quote.total_minor, quote.currency)
+    await customer_booking_push(db, quote.customer_id, booking.id, checkout.id if checkout else None)
     await enqueue_push(db, {block.evaluator_id}, "assigned", booking.id)
     audit(db, "booking_confirmed", actor_id, booking.id)
     return booking_view(RequestRecord(request, quote, record.rate, booking, block)), True

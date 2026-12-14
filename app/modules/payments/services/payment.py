@@ -12,7 +12,7 @@ from app.modules.checkout.repositories.customer_confirmation import accepted_off
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment, Settlement
 from app.modules.payments.services.balance import allocated_amount, provider_available
-from app.modules.payments.services.test_cards import resolve_simulator_method
+from app.modules.payments.services.test_cards import resolve_simulator_method, simulated_method_display
 from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
 
@@ -40,9 +40,11 @@ def append_entry(
 
 async def authorize(db: AsyncSession, checkout: Checkout, method: str, quote: CheckoutQuote) -> Payment:
     simulation.authorize(await resolve_simulator_method(db, quote.customer_id, method))
+    brand, last4 = simulated_method_display(method)
     payment = Payment(
         checkout_id=checkout.id, status="authorized", amount_minor=quote.price["total_minor"],
         currency=quote.price["currency"], captured_minor=0, authorized_at=now(),
+        method_brand=brand, method_last4=last4,
     )
     db.add(payment)
     await db.flush()
@@ -83,7 +85,7 @@ def validate_authorized_amount(payment: Payment, amount: int, currency: str) -> 
         raise HTTPException(409, detail={"code": "PAYMENT_AUTHORIZATION_REQUIRED"})
 
 
-async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID, amount: int, currency: str) -> None:
+async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID, amount: int, currency: str) -> Checkout | None:
     checkout = await request_checkout(db, request_id, lock=True)
     if checkout is not None:
         payment = await require_authorization(db, checkout.id)
@@ -91,6 +93,7 @@ async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID, a
         payment.provider_id = provider_id
         checkout.status = "assigned"
         checkout.next_action_at = None
+    return checkout
 
 
 async def capture_request(db: AsyncSession, request_id: UUID) -> None:

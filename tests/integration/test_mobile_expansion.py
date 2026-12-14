@@ -15,6 +15,8 @@ from app.modules.auth.services import social
 from app.modules.bookings.models.reschedule import BookingReschedule
 from app.modules.bookings.routers import journey as journey_router
 from app.modules.bookings.services import journey as journey_service
+from app.modules.checkout.models.checkout import Checkout
+from app.modules.checkout.services.fulfillment import run_round
 from app.modules.inspections.services import inspection, report
 from app.modules.notifications.models.push import PushDelivery
 from app.modules.payments.models.payment import Payment
@@ -22,7 +24,7 @@ from app.modules.users.models.user import User
 from app.workers.push_tasks import deliver_one
 from tests.integration.test_authentication import PASSWORD, call, login, verified
 from tests.integration.test_catalog_pricing import expect, marketplace, pytestmark, runtime
-from tests.integration.test_checkout import LOCATION, confirm, inbox, publish
+from tests.integration.test_checkout import LOCATION, confirm, inbox, live_home_market, open_home_checkout, publish
 from tests.integration.test_independent_dispatch import dispatch_market
 from tests.integration.test_inspections import fake_storage
 
@@ -243,6 +245,76 @@ def test_legal_and_social_callback_are_versioned_and_single_use(runtime, monkeyp
         assert await db.scalar(select(func.count()).select_from(LegalConsent)) == 2
 
     run(inspect)
+
+
+def test_live_push_follows_latest_booking_and_expires_without_duplicates(live_home_market, monkeypatch):
+    client, run, actors, slot, reviewers = live_home_market
+    monkeypatch.setenv("EXPO_PUSH_ENABLED", "true")
+    get_settings.cache_clear()
+    customer, outsider = actors["customer"], actors["outsider"]
+    for token, name in ((customer, "customer"), (outsider, "outsider")):
+        assert call(client, f"/me/push-devices/{uuid4()}", {"token": f"ExpoPushToken[{name}]"},
+                    method="PUT", auth=token).status_code == 204
+
+    sent = []
+
+    def expo_transport(request):
+        assert request.url.path.endswith("/send")
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"status": "ok", "id": f"ticket-{len(sent)}"}})
+
+    async def drain(db):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(expo_transport)) as expo:
+            while await deliver_one(db, expo):
+                await db.flush()
+
+    first, second = tuple(reviewers)[:2]
+    expect(call(client, "/evaluator/search/start", LOCATION, auth=reviewers[first]))
+    checkout = open_home_checkout(client, slot, customer)
+    checkout_id = checkout["id"]
+
+    def accept(handle):
+        offer = inbox(client, reviewers)[handle]
+        path = f"/checkout-offers/{offer['id']}/accept"
+        assigned = expect(call(client, path, auth=reviewers[handle]))
+        assert expect(call(client, path, auth=reviewers[handle])) == assigned
+        return assigned["booking_id"]
+
+    def cancel(booking_id, handle):
+        path = f"/bookings/{booking_id}/cancel-live"
+        for _ in range(2):
+            result = expect(call(client, path, {}, auth=reviewers[handle]))
+            assert result["status"] == "cancelled"
+
+    def tick_worker(*, expired=False):
+        async def tick(db):
+            checkout = await db.get_one(Checkout, UUID(checkout_id))
+            checkout.next_action_at = now() - timedelta(seconds=1)
+            if expired:
+                checkout.deadline = checkout.next_action_at
+            await db.flush()
+            assert await run_round(db)
+        run(tick)
+
+    original = accept(first)
+    cancel(original, first)
+    run(drain)
+    assert [message["data"]["kind"] for message in sent] == ["live_replacing"]
+    expect(call(client, "/evaluator/search/start", LOCATION, auth=reviewers[second]))
+    tick_worker()
+    replacement = accept(second)
+    run(drain)
+    assert replacement != original
+    assert [message["data"]["kind"] for message in sent] == ["live_replacing", "live_booking"]
+
+    cancel(replacement, second)
+    tick_worker(expired=True)
+    run(drain)
+    assert [message["data"]["kind"] for message in sent] == ["live_replacing", "live_booking", "live_unfulfilled"]
+    for message in sent:
+        assert message["to"] == "ExpoPushToken[customer]"
+        assert message["data"]["target"] == checkout_id
+        assert set(message["data"]) == {"kind", "target", "recipient"}
 
 
 def test_push_receipt_retires_unregistered_device(runtime, monkeypatch):

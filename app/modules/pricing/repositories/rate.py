@@ -31,6 +31,14 @@ def available_rates():
     )
 
 
+def public_rates(accepts_any_location):
+    has_coverage = exists(select(HomeCoverage.provider_id).where(HomeCoverage.provider_id == ProviderRate.provider_id))
+    return available_rates().where(or_(
+        and_(ProviderRate.modality == "home", or_(accepts_any_location, has_coverage)),
+        and_(ProviderRate.modality == "center", published_center_service(ProviderRate.service_type_id)),
+    ))
+
+
 def priced_providers(slot):
     return published_providers().add_columns(Market, ProviderRate, RateVersion, TravelPolicy).join(
         ProviderRate, ProviderRate.provider_id == Provider.id,

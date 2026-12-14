@@ -16,6 +16,9 @@ class BookingJourney(Base):
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     arrived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    replacement_checkout_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("checkouts.id", name="fk_journey_replacement_checkout", ondelete="SET NULL"), index=True,
+    )
 
     __table_args__ = (
         CheckConstraint("(latitude IS NULL) = (longitude IS NULL)", name="ck_journey_coordinate_pair"),

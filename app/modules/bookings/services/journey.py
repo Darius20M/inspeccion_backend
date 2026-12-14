@@ -154,6 +154,8 @@ class Journey:
             entrance_instructions=self.entrance_instructions if self.customer and destination and not self.home else None,
             inspection_id=self.inspection.id if self.inspection else None,
             inspection_progress=self.inspection_progress if status == "in_progress" and self.customer else None,
+            replacement_checkout_id=(self.state.replacement_checkout_id
+                                     if status == "cancelled" and self.customer and self.state else None),
             timeline=steps,
             route=self.route,
         )
@@ -161,9 +163,10 @@ class Journey:
 
 async def read_journey(
     db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lock: bool = False, include_progress: bool = False,
+    include_cancelled_evaluator: bool = False,
 ) -> Journey:
     customer = Quote.customer_id == actor_id
-    evaluator = assigned_evaluator_access(actor_id)
+    evaluator = assigned_evaluator_access(actor_id, include_cancelled_live=include_cancelled_evaluator)
     query = request_records().add_columns(Inspection, BookingJourney, customer, evaluator, Center.entrance_instructions).outerjoin(
         Inspection, Inspection.booking_id == Booking.id,
     ).outerjoin(BookingJourney, BookingJourney.booking_id == Booking.id).outerjoin(Center, Center.id == Quote.center_id).where(

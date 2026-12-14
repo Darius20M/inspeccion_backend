@@ -2,7 +2,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, cast, literal, or_, select, text
+from sqlalchemy import Integer, cast, literal, or_, select, text, update
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
@@ -16,6 +17,7 @@ from app.modules.bookings.services.booking import (
     confirm_booking, current_provider, eligible_evaluators, validate_location,
 )
 from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.catalog.models.service_type import ServiceType
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
@@ -29,7 +31,7 @@ from app.modules.requests.services.independent import owned_independent
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
-from app.modules.notifications.services.push import checkout_offer_push
+from app.modules.notifications.services.push import checkout_offer_push, enqueue_push
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
 from app.modules.platform.settings import ensure_module
@@ -41,6 +43,7 @@ from app.modules.requests.repositories.inspection_request import RequestRecord
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.users.models.user import User
 from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.repositories.catalog import published_models
 from app.modules.vehicles.services.catalog_photos import photo_url
 from app.roles.evaluator.models import SearchPresence
 from app.roles.evaluator.presence import active_searches
@@ -110,6 +113,9 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
         "status": checkout.status, "request_id": checkout.request_id, "booking_id": booking.id if booking else None,
         "assignment_deadline": checkout.deadline.astimezone(UTC), "payment": payments.payment_view(payment),
         "pending_evaluator": pending_evaluator, "route": route,
+        "replacing": checkout.status == "searching" and bool(await db.scalar(select(replacement_exists(checkout.id)))),
+        "schedule_retry": (await schedule_retry(db, quote)
+                           if checkout.status == "unfulfilled" and quote.timing == "now" else None),
     }
 
 
@@ -117,6 +123,28 @@ async def offer_rows(db: AsyncSession, checkout_id: UUID, *filters) -> list[Chec
     return list((await db.scalars(select(CheckoutOffer).where(
         CheckoutOffer.checkout_id == checkout_id, *filters,
     ).order_by(CheckoutOffer.rank))).all())
+
+
+async def schedule_retry(db: AsyncSession, quote: CheckoutQuote) -> dict | None:
+    details = quote.details
+    if not details.get("vehicle_model_id") or not details.get("vehicle_year"):
+        return None
+    selected = (await db.execute(published_models().where(
+        VehicleModel.id == UUID(details["vehicle_model_id"]),
+    ))).one_or_none()
+    market = await db.get(Market, UUID(details["market_id"]))
+    service = await db.get(ServiceType, UUID(details["service_type_id"]))
+    if selected is None or market is None or not market.active or service is None or not service.active:
+        return None
+    vehicle, category = selected
+    return {
+        "vehicle": {"id": vehicle.id, "make": vehicle.make, "model": vehicle.model, "category": category.name,
+                    "category_code": category.code, "vehicle_class_id": category.id,
+                    "photo_url": photo_url(vehicle.photo_key)},
+        "year": details["vehicle_year"], "vin": details.get("vin"), "vehicle_details": details.get("vehicle_details"),
+        "market": {"id": market.id, "name": market.name, "timezone": market.timezone},
+        "service": {"id": service.id, "name": service.name},
+    }
 
 
 async def immediate_providers(
@@ -182,10 +210,9 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
     if checkout.deadline <= timestamp or (not queued and not live):
         for offer in queued:
             offer.status = "withdrawn"
-        checkout.status = "unfulfilled"
-        checkout.next_action_at = None
         payment = await payments.require_authorization(db, checkout.id)
         payments.release(db, payment)
+        await finish_unfulfilled(db, checkout, quote)
         return
 
     rules = quote.details["rules"]
@@ -220,6 +247,14 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
     if immediate:
         deadlines.append(min(checkout.deadline, timestamp + LIVE_DISPATCH_RECHECK))
     checkout.next_action_at = min(deadlines)
+
+
+async def finish_unfulfilled(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) -> None:
+    checkout.status = "unfulfilled"
+    checkout.next_action_at = None
+    if quote.timing == "now" and quote.channel == "automatic":
+        await enqueue_push(db, {quote.customer_id}, "live_unfulfilled", checkout.id)
+    await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
 
 
 async def materialize(
@@ -287,12 +322,20 @@ async def materialize(
     audit(db, "checkout_provider_selected", actor_id, offer.id)
 
 
+def replacement_exists(checkout_id: UUID | ColumnElement):
+    # The live journey joined by active_customer_flow is for the current booking.
+    return select(BookingJourney.booking_id).where(
+        BookingJourney.replacement_checkout_id == checkout_id,
+    ).correlate(Checkout).exists()
+
+
 async def active_customer_flow(db: AsyncSession, customer_id: UUID) -> dict | None:
     row = (await db.execute(select(
         Checkout.id.label("checkout_id"), Checkout.request_id, Checkout.status, Booking.id.label("booking_id"),
         CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
         VehicleModel.photo_key, Inspection.status.label("inspection_status"),
         BookingJourney.departed_at.is_not(None).label("departed"), BookingJourney.arrived_at.is_not(None).label("arrived"),
+        ((Checkout.status == "searching") & replacement_exists(Checkout.id)).label("replacing"),
     ).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).outerjoin(VehicleModel, checkout_vehicle()).outerjoin(
         InspectionRequest, InspectionRequest.id == Checkout.request_id,
     ).outerjoin(Booking, Booking.request_id == InspectionRequest.id).outerjoin(
@@ -397,8 +440,11 @@ async def confirm(
     if automatic and quote.timing == "now":
         deadline = min(deadline, timestamp + timedelta(minutes=quote.details["rules"]["search_minutes"]))
     checkout = Checkout(id=checkout_id, status="searching" if automatic else "awaiting_assignment",
-                        meeting_address=meeting_address if quote.details["modality"] == "home" else None,
+                        meeting_address=(meeting_address or quote.details.get("meeting_address"))
+                        if quote.details["modality"] == "home" else None,
                         deadline=deadline, created_at=timestamp)
+    if "meeting_address" in quote.details:
+        quote.details = {key: value for key, value in quote.details.items() if key != "meeting_address"}
     db.add(checkout)
     await db.flush()
     await payments.authorize(db, checkout, method, quote)
@@ -548,6 +594,56 @@ async def cancel_owned(
     return await checkout_view(db, checkout, quote)
 
 
+async def replace_live_assignment(db: AsyncSession, request: InspectionRequest, booking: Booking,
+                                  journey: BookingJourney | None) -> bool:
+    # The caller holds the request lock and has cancelled the booking in this transaction.
+    checkout = await payments.request_checkout(db, request.id, lock=True)
+    if checkout is None or checkout.status not in {"assigned", "awaiting_customer"}:
+        return False
+    quote = await db.get_one(CheckoutQuote, checkout.id)
+    if quote.timing != "now" or quote.channel != "automatic":
+        return False
+    winner = await db.scalar(accepted_offer(checkout.id))
+    if winner is None:
+        return False
+
+    timestamp = now()
+    rules = quote.details["rules"]
+    starts_at = max(quote.starts_at, timestamp + timedelta(minutes=rules["now_lead_minutes"]))
+    checkout.deadline = min(starts_at, timestamp + timedelta(minutes=rules["search_minutes"]))
+    candidates = select(CheckoutOffer, Quote).join(Quote, Quote.id == CheckoutOffer.booking_quote_id).where(
+        CheckoutOffer.checkout_id == checkout.id,
+        CheckoutOffer.status.in_(("queued", "offered", "expired")),
+    )
+    # Only reuse providers and prices covered by the original authorization. Reset the time slot
+    # on unused offers so a cancellation after the original arrival time can still be matched.
+    for offer, booking_quote in await db.execute(candidates):
+        duration = booking_quote.ends_at - booking_quote.starts_at
+        booking_quote.starts_at = starts_at
+        booking_quote.ends_at = starts_at + duration
+        booking_quote.expires_at = checkout.deadline
+        offer.status = "queued"
+        offer.expires_at = None
+    winner.status = "declined"
+    quote.starts_at = starts_at
+    checkout.request_id = None
+    checkout.status = "searching"
+    payment = await payments.require_authorization(db, checkout.id)
+    payment.provider_id = None
+    if journey is None:
+        journey = BookingJourney(booking_id=booking.id)
+        db.add(journey)
+    journey.replacement_checkout_id = checkout.id
+    journey.latitude = journey.longitude = None
+    journey.received_at = None
+    await db.flush()
+    await advance(db, checkout, quote)
+    if checkout.status == "searching":
+        await enqueue_push(db, {quote.customer_id}, "live_replacing", checkout.id,
+                           event_id=booking.id, expires_at=checkout.deadline)
+    return True
+
+
 async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: str | None = None) -> dict:
     row = (await db.execute(offer_records(actor_id).where(
         CheckoutOffer.id == offer_id, CheckoutOffer.notified_at.is_not(None),
@@ -557,7 +653,7 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     offer, checkout, quote, _, provider = row
     checkout, request = await locked_checkout(db, checkout.id)
     await db.refresh(offer)
-    if offer.status == "withdrawn":
+    if offer.status == "withdrawn" or (offer.status == "declined" and quote.timing == "now"):
         return {"status": "withdrawn"}
     if (offer.status != "accepted" or request is None or
         (checkout.status != "assigned" and not (
@@ -566,8 +662,14 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
         raise unavailable()
     booking = await db.scalar(select(Booking).where(Booking.request_id == request.id))
     block = await db.get(CalendarBlock, booking.calendar_block_id)
+    immediate = quote.channel == "automatic" and quote.timing == "now"
+    if immediate and await db.scalar(select(Inspection.id).where(Inspection.booking_id == booking.id)):
+        raise HTTPException(409, detail={"code": "BOOKING_NOT_CANCELLABLE"})
     cancel_inspection(db, request, quote.starts_at, actor_id, "company" if provider.company_id else "evaluator",
-                      reason, block=block)
+                      reason, block=block, force=immediate)
+    if immediate and await replace_live_assignment(db, request, booking, await db.get(BookingJourney, booking.id)):
+        await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
+        return {"status": "withdrawn"}
     offer.status = "withdrawn"
     checkout.request_id = None
     checkout.status = "searching"
@@ -598,15 +700,22 @@ async def run_round(db: AsyncSession) -> bool:
         cancel_inspection(db, request, quote.starts_at, None, "system", "Venció el plazo de confirmación.",
                           block, force=True)
         await payments.cancel_checkout(db, checkout, "system", waive_fee=True)
-        checkout.status = "unfulfilled"
+        await finish_unfulfilled(db, checkout, quote)
     elif checkout.status == "awaiting_assignment":
         payment = await payments.require_authorization(db, checkout.id)
         payments.release(db, payment)
-        checkout.status = "unfulfilled"
-        checkout.next_action_at = None
+        await finish_unfulfilled(db, checkout, quote)
     else:
         await advance(db, checkout, quote)
     return True
+
+
+async def purge_expired_quote_addresses(db: AsyncSession) -> None:
+    await db.execute(update(CheckoutQuote).where(
+        CheckoutQuote.expires_at <= now(),
+        CheckoutQuote.details.has_key("meeting_address"),
+        ~select(Checkout.id).where(Checkout.id == CheckoutQuote.id).exists(),
+    ).values(details=CheckoutQuote.details.op("-")("meeting_address")))
 
 
 async def offer_technicians(db: AsyncSession, actor_id: UUID, offer_id: UUID) -> list:

@@ -64,6 +64,7 @@ class JourneyView(BaseModel):
     entrance_instructions: str | None = None
     inspection_id: UUID | None
     inspection_progress: JourneyInspectionProgress | None = None
+    replacement_checkout_id: UUID | None = None
     timeline: list[JourneyStep]
     route: JourneyRouteView | None = None
 

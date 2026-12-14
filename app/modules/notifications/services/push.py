@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import now
+from app.modules.checkout.models.checkout import CheckoutQuote
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.notifications.models.push import PushDelivery, PushDevice
 from app.modules.providers.models.provider import Provider
@@ -20,6 +21,9 @@ COPY = {
     "company_update": ("Cambió el horario de una cita", "Consulta la actualización en la bandeja de la empresa."),
     "confirm_offer": ("Un evaluador aceptó tu solicitud", "Abre Chequeao para confirmar la propuesta."),
     "booking": ("Cita confirmada", "Consulta los detalles de tu evaluación."),
+    "live_booking": ("Ya tienes evaluador", "Abre Chequeao para ver el seguimiento de tu evaluación."),
+    "live_replacing": ("Estamos buscando un reemplazo", "La asignación anterior se canceló. Tu solicitud sigue activa."),
+    "live_unfulfilled": ("Tu búsqueda terminó sin asignación", "Abre Chequeao para programar tu evaluación para más tarde."),
     "assigned": ("Tienes una cita asignada", "Consulta los detalles de tu evaluación."),
     "arrival": ("Tu evaluador llegó", "Abre el seguimiento de tu evaluación."),
     "customer_message": ("Nuevo mensaje de tu evaluación", "Abre el seguimiento para leer el mensaje."),
@@ -58,6 +62,16 @@ async def company_push_users(db: AsyncSession, company_id: UUID) -> set[UUID]:
     ).where(CompanyMembership.company_id == company_id, CompanyMembership.active.is_(True),
             CompanyMembership.role.in_(("OWNER", "ADMIN")), User.active.is_(True)))
     return set(managers)
+
+
+async def customer_booking_push(db: AsyncSession, customer_id: UUID, booking_id: UUID, checkout_id: UUID | None) -> None:
+    if not get_settings().expo_push_enabled:
+        return
+    quote = await db.get(CheckoutQuote, checkout_id) if checkout_id else None
+    if quote and quote.timing == "now":
+        await enqueue_push(db, {customer_id}, "live_booking", checkout_id, event_id=booking_id)
+    else:
+        await enqueue_push(db, {customer_id}, "booking", booking_id)
 
 
 async def checkout_offer_push(db: AsyncSession, offer, scheduled: bool, *, assign: bool = False) -> None:

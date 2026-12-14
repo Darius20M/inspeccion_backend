@@ -33,6 +33,14 @@ BUILT_IN_METHODS = (
 )
 
 
+def simulated_method_display(method: str) -> tuple[str | None, str | None]:
+    fixture = TEST_CARDS.get(method)
+    if fixture is not None:
+        return fixture.brand, fixture.number[-4:]
+    built_in = next((card for card in BUILT_IN_METHODS if card["id"] == method), None)
+    return (built_in["brand"], built_in["last4"]) if built_in else (None, None)
+
+
 def test_card_catalog() -> list[dict]:
     require_simulator()
     return [{**card.view(card_id), "number": card.number} for card_id, card in TEST_CARDS.items()]

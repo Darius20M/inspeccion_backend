@@ -58,7 +58,7 @@ def company_booking_member(user_id: UUID, roles: tuple[str, ...]):
     ).correlate(InspectionRequest).exists()
 
 
-def assigned_evaluator_access(user_id: UUID, *, include_cancelled: bool = False):
+def assigned_evaluator_access(user_id: UUID, *, include_cancelled: bool = False, include_cancelled_live: bool = False):
     approved = select(EvaluatorProfile.user_id).where(
         EvaluatorProfile.user_id == user_id, EvaluatorProfile.status == "approved",
     ).exists()
@@ -67,7 +67,9 @@ def assigned_evaluator_access(user_id: UUID, *, include_cancelled: bool = False)
     ).exists()
     independent = and_(InspectionRequest.company_id.is_(None), global_evaluator)
     status = InspectionRequest.status == "confirmed"
-    if include_cancelled:
+    if include_cancelled_live:
+        status = or_(status, InspectionRequest.status == "cancelled")
+    elif include_cancelled:
         status = or_(status, and_(InspectionRequest.scheduled_publication, InspectionRequest.status == "cancelled"))
     return and_(
         CalendarBlock.evaluator_id == user_id, status, approved,

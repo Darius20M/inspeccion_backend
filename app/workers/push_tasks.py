@@ -16,12 +16,44 @@ from app.core.security import now
 from app.db.session import get_engine
 from app.modules.auth.models.authentication import AuthSession
 from app.modules.auth.services.authentication import active_session
-from app.modules.checkout.models.checkout import CheckoutOffer
+from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.models.journey import BookingJourney
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
+from app.modules.inspections.models.inspection import Inspection
 from app.modules.notifications.models.push import PushDelivery, PushDevice
 from app.modules.notifications.services.push import COPY
+from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.users.models.user import User
 
 BASE = "https://exp.host/--/api/v2/push/"
+LIVE_KINDS = {"live_booking", "live_replacing", "live_unfulfilled"}
+
+
+async def live_notice_current(db: AsyncSession, job: PushDelivery) -> bool:
+    checkout = await db.scalar(select(Checkout).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).where(
+        Checkout.id == job.target_id, CheckoutQuote.customer_id == job.user_id, CheckoutQuote.timing == "now",
+    ))
+    if checkout is None:
+        return False
+    if job.kind == "live_unfulfilled":
+        return checkout.status == "unfulfilled"
+    event_id = UUID(job.event_key.split(":", 1)[1])
+    if job.kind == "live_booking":
+        if checkout.status != "assigned" or checkout.request_id is None:
+            return False
+        completed = select(Inspection.id).where(Inspection.booking_id == Booking.id,
+                                                Inspection.status == "submitted").exists()
+        return bool(await db.scalar(select(Booking.id).join(InspectionRequest, InspectionRequest.id == Booking.request_id).where(
+            Booking.id == event_id, Booking.request_id == checkout.request_id, InspectionRequest.status == "confirmed", ~completed,
+        )))
+    if checkout.status != "searching":
+        return False
+    latest = await db.scalar(select(BookingJourney.booking_id).join(
+        Booking, Booking.id == BookingJourney.booking_id,
+    ).join(InspectionRequest, InspectionRequest.id == Booking.request_id).where(
+        BookingJourney.replacement_checkout_id == checkout.id, InspectionRequest.status == "cancelled",
+    ).order_by(InspectionRequest.cancelled_at.desc(), BookingJourney.booking_id.desc()).limit(1))
+    return latest == event_id
 
 
 async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
@@ -38,6 +70,9 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
         return True
     if job.ticket is None:
         if job.expires_at <= timestamp:
+            job.next_attempt = None
+            return True
+        if job.kind in LIVE_KINDS and not await live_notice_current(db, job):
             job.next_attempt = None
             return True
         if job.kind in {"offer", "scheduled_offer", "company_offer"}:

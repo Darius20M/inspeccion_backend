@@ -1,18 +1,23 @@
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from io import BytesIO
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
+from PIL import Image
+from pypdf import PdfReader
 from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.core.security import now
 from app.modules.availability.models.availability import Availability
 from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.catalog.models.service_type import VehicleClass
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
-from app.modules.checkout.services.fulfillment import run_round
+from app.modules.checkout.services.fulfillment import purge_expired_quote_addresses, run_round
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.services import inspection
@@ -263,6 +268,21 @@ def test_customer_test_cards_are_isolated_idempotent_and_usable_at_checkout(disp
     assert all(method["id"] != card_id for method in other)
     result = expect(confirm(client, quote["id"], customer, card_id), 201)
     assert result["payment"]["mode"] == "simulated"
+    payment_path = f"/me/activity-checkouts/{quote['id']}/payment"
+    response = call(client, payment_path, auth=customer, method="GET")
+    detail = expect(response)
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert (detail["status"], detail["method_brand"], detail["method_last4"]) == ("authorized", "visa", visa["last4"])
+    assert detail["reference"] == result["payment"]["reference"]
+    assert visa["number"] not in response.text and card_id not in response.text
+    assert [movement["kind"] for movement in detail["movements"]] == ["authorization"]
+    assert detail["receipt_available"] is False
+    unavailable = call(client, payment_path + "/receipt", auth=customer, method="GET")
+    assert unavailable.status_code == 409 and unavailable.json()["code"] == "PAYMENT_RECEIPT_UNAVAILABLE"
+    for route in (payment_path, payment_path + "/receipt"):
+        assert call(client, route, method="GET").status_code == 401
+        assert call(client, route, auth=outsider, method="GET").status_code == 404
+        assert call(client, route, auth=actors["independent"], method="GET").status_code == 403
 
 
 def inbox(client, actors):
@@ -272,6 +292,41 @@ def inbox(client, actors):
         if rows:
             [results[name]] = rows
     return results
+
+
+def test_retry_after_lost_confirmation_preserves_payment_and_address(dispatch_market):
+    client, run, actors, slot, _ = dispatch_market
+    customer = actors["customer"]
+    publish(client, actors, slot, "home")
+    address = "Av. Winston Churchill 115"
+    data = {**slot, "modality": "home", "channel": "automatic", "timing": "scheduled",
+            "location": LOCATION, "meeting_address": address}
+    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    path = f"/checkouts/{quote['id']}"
+    assert call(client, path, method="GET", auth=customer).status_code == 404
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: confirm(client, quote["id"], customer), range(2)))
+    assert sorted(response.status_code for response in responses) == [200, 201]
+    recovered = expect(call(client, path, method="GET", auth=customer))
+    assert recovered["meeting_address"] == address
+    assert all(response.json()["payment"] == recovered["payment"] for response in responses)
+    assert call(client, path, method="GET", auth=actors["outsider"]).status_code == 404
+
+    abandoned = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+
+    async def verify(db):
+        checkout_id = UUID(quote["id"])
+        entries = list(await db.scalars(select(PaymentEntry.kind).where(PaymentEntry.checkout_id == checkout_id)))
+        assert entries == ["authorization"]
+        assert "meeting_address" not in (await db.get_one(CheckoutQuote, checkout_id)).details
+        waiting = await db.get_one(CheckoutQuote, UUID(abandoned["id"]))
+        waiting.expires_at = now() - timedelta(seconds=1)
+        await db.flush()
+        await purge_expired_quote_addresses(db)
+        await db.refresh(waiting)
+        assert "meeting_address" not in waiting.details
+
+    run(verify)
 
 
 def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(dispatch_market):
@@ -373,6 +428,12 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
     assert latest["id"] == quote["id"] and latest["vehicle_category"]
     assert latest["payment_summary"]["status"] == "released"
     assert latest["payment_summary"]["captured_minor"] == 0
+    path = f"/me/activity-checkouts/{quote['id']}/payment"
+    released = expect(call(client, path, auth=customer, method="GET"))
+    assert released["status"] == "released" and released["captured_minor"] == 0
+    assert released["receipt_available"] is False and released["booking_id"] == new_booking["booking_id"]
+    assert {row["kind"] for row in released["movements"]} == {"authorization", "release"}
+    assert call(client, path + "/receipt", auth=customer, method="GET").status_code == 409
     [earlier] = expect(call(client, f"{history}&before={latest['id']}", auth=customer, method="GET"))
     assert earlier["id"] == later_quote["id"]
     assert datetime.fromisoformat(latest["updated_at"]) > datetime.fromisoformat(earlier["updated_at"])
@@ -447,6 +508,102 @@ def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):
     assert (history["id"], history["status"], history["timing"]) == (quote["id"], "unfulfilled", "now")
     detail = expect(call(client, f"/me/activity-checkouts/{quote['id']}", auth=actors["customer"], method="GET"))
     assert detail["status"] == "unfulfilled" and detail["booking_id"] is None and detail["center"] is None
+
+
+@pytest.mark.parametrize(("modality", "replacement_online"), [("home", True), ("home", False), ("center", True)])
+def test_live_dispatch_resumes_after_evaluator_cancels(live_home_market, modality, replacement_online):
+    client, run, actors, slot, reviewers = live_home_market
+    customer, outsider = actors["customer"], actors["outsider"]
+    first, second = tuple(reviewers)[:2]
+    model_id = uuid4()
+
+    async def prepare(db):
+        category = await db.get_one(VehicleClass, UUID(slot["vehicle_class_id"]))
+        db.add(VehicleModel(id=model_id, make="Mazda", model="CX-9", category_code=category.code,
+                            priority=0, search_text="mazda cx 9"))
+        if modality == "center":
+            all_day = [{"weekday": day, "start_minute": 0, "end_minute": 1440} for day in range(7)]
+            await db.execute(update(Center).values(**LOCATION, hours=all_day))
+            await db.execute(update(RateVersion).where(RateVersion.rate_id.in_(
+                select(ProviderRate.id).where(ProviderRate.modality == "center"),
+            )).values(base_minor=200_000))
+
+    run(prepare)
+    if modality == "center":
+        publish(client, actors, slot, "center", round_seconds=120)
+    quote = expect(call(client, "/checkout-quotes", {
+        **slot, "starts_at": None, "modality": modality, "channel": "automatic", "timing": "now", "location": LOCATION,
+        "vehicle_model_id": str(model_id), "vehicle_year": 2021,
+    }, auth=customer), 201)
+    checkout_id = quote["id"]
+    checkout_path = f"/checkouts/{checkout_id}"
+    opened = expect(confirm(client, checkout_id, customer, meeting_address="Av. Winston Churchill 115"), 201)
+    assert opened["status"] == "searching" and not inbox(client, reviewers)
+
+    def dispatch_from_worker(*, expired=False):
+        async def tick(db):
+            checkout = await db.get_one(Checkout, UUID(checkout_id))
+            checkout.next_action_at = now() - timedelta(seconds=1)
+            if expired:
+                checkout.deadline = checkout.next_action_at
+            await db.flush()
+            assert await run_round(db)
+        run(tick)
+
+    expect(call(client, "/evaluator/search/start", LOCATION, auth=reviewers[first]))
+    # The customer has no open connection while the worker sends out offers.
+    dispatch_from_worker()
+    pending = expect(call(client, "/customer/active-state", method="GET", auth=customer))["flow"]
+    assert pending["checkout_id"] == checkout_id and pending["status"] == "searching"
+    offers = inbox(client, reviewers)
+    assert set(offers) == {first}
+    original = expect(call(client, f"/checkout-offers/{offers[first]['id']}/accept", auth=reviewers[first]))["booking_id"]
+
+    async def elapsed_slot(db):
+        checkout = await db.get_one(Checkout, UUID(checkout_id))
+        checkout.deadline = now() - timedelta(minutes=1)
+        stored_quote = await db.get_one(CheckoutQuote, checkout.id)
+        stored_quote.starts_at = checkout.deadline
+    run(elapsed_slot)
+
+    journey_url = f"/bookings/{original}/journey"
+    cancel_url = f"/bookings/{original}/cancel-live"
+    assert call(client, cancel_url, {}, auth=outsider).status_code == 404
+    cancelled = expect(call(client, cancel_url, {"reason": "Imprevisto"}, auth=reviewers[first]))
+    assert cancelled["status"] == "cancelled" and cancelled["replacement_checkout_id"] is None
+    assert expect(call(client, cancel_url, {}, auth=reviewers[first]))["status"] == "cancelled"
+    old_journey = expect(call(client, journey_url, method="GET", auth=customer))
+    assert old_journey["replacement_checkout_id"] == checkout_id and old_journey["destination"] is None
+
+    resumed = expect(call(client, checkout_path, method="GET", auth=customer))
+    assert resumed["replacing"] and resumed["status"] == "searching" and resumed["booking_id"] is None
+    assert resumed["payment"] == opened["payment"]
+    flow = expect(call(client, "/customer/active-state", method="GET", auth=customer))["flow"]
+    assert flow["checkout_id"] == checkout_id and flow["replacing"] and flow["booking_id"] is None
+    assert not inbox(client, reviewers)
+
+    if replacement_online:
+        expect(call(client, "/evaluator/search/start", LOCATION, auth=reviewers[second]))
+        dispatch_from_worker()
+        replacement_offers = inbox(client, reviewers)
+        assert set(replacement_offers) == {second}
+        replacement = expect(call(client, f"/checkout-offers/{replacement_offers[second]['id']}/accept",
+                                  auth=reviewers[second]))["booking_id"]
+        assert replacement != original
+        assert expect(call(client, cancel_url, {}, auth=reviewers[first]))["status"] == "cancelled"
+        assigned = expect(call(client, checkout_path, method="GET", auth=customer))
+        assert assigned["status"] == "assigned" and assigned["booking_id"] == replacement
+        assert assigned["payment"] == opened["payment"]
+        snapshot = expect(call(client, "/customer/active-state", method="GET", auth=customer))["flow"]
+        assert snapshot["booking_id"] == replacement and not snapshot["replacing"]
+    else:
+        dispatch_from_worker(expired=True)
+        ended = expect(call(client, checkout_path, method="GET", auth=customer))
+        assert ended["status"] == "unfulfilled" and ended["payment"]["status"] == "released"
+        assert ended["payment"]["reference"] == opened["payment"]["reference"]
+        assert ended["schedule_retry"]["vehicle"]["id"] == str(model_id) and ended["schedule_retry"]["year"] == 2021
+        assert ended["location"] == LOCATION and ended["meeting_address"] == "Av. Winston Churchill 115"
+        assert expect(call(client, "/customer/active-state", method="GET", auth=customer))["flow"] is None
 
 
 def test_direct_company_capture_reconciliation_settlement_and_refund(company_offer, monkeypatch):
@@ -525,9 +682,27 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     captured = expect(call(client, payment_path, auth=admin, method="GET"))
     assert captured["status"] == "captured" and captured["captured_minor"] == 222_000
     assert [row["kind"] for row in captured["entries"]] == ["authorization", "capture"]
+    customer_payment_path = f"/me/activity-checkouts/{checkout['id']}/payment"
+    customer_payment = expect(call(client, customer_payment_path, auth=customer, method="GET"))
+    assert customer_payment["receipt_available"] is True and customer_payment["booking_id"] == booking["id"]
+    assert (customer_payment["method_brand"], customer_payment["method_last4"]) == ("visa", "4242")
+    receipt_path = customer_payment_path + "/receipt"
+    receipt = call(client, receipt_path, auth=customer, method="GET")
+    assert receipt.status_code == 200 and receipt.headers["Content-Type"] == "application/pdf"
+    assert receipt.headers["Cache-Control"] == "private, no-store"
+    assert receipt.headers["Content-Disposition"].startswith('attachment; filename="chequeao-pago-prueba-')
+    receipt_text = PdfReader(BytesIO(receipt.content)).pages[0].extract_text()
+    assert "Comprobante de pago de prueba" in receipt_text and "DOP 2,220.00" in receipt_text
+    assert "Visa terminada en 4242" in receipt_text and captured["reference"].upper() in receipt_text
+    assert "Reembolsado" not in receipt_text
+    assert call(client, receipt_path, auth=actors["outsider"], method="GET").status_code == 404
     expect(call(client, f"/bookings/{booking['id']}/inspection-rating", {"stars": 5}, auth=customer, method="PUT"), 201)
     public = expect(call(client, f"/providers/{listed['id']}/profile", method="GET", auth=customer))
     assert public["rating"] == 5 and public["rating_count"] == 1
+    directory = f"/provider-directory?market_id={slot['market_id']}&kind=company"
+    [card] = expect(call(client, directory, method="GET", auth=customer))["items"]
+    assert card["id"] == listed["id"] and card["rating"] == 5 and card["rating_count"] == 1
+    assert card["photo"] is None and card["city"] is None
     reconciliation = {"reference": captured["reference"], "currency": "DOP", "captured_minor": 222_000}
     assert call(client, payment_path + "/reconcile", {**reconciliation, "captured_minor": 5},
                 auth=admin).status_code == 409
@@ -552,6 +727,22 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
         "status": "refunded", "mode": "simulated", "amount_minor": 222_000,
         "captured_minor": 222_000, "currency": "DOP",
     }
+    customer_payment = expect(call(client, customer_payment_path, auth=customer, method="GET"))
+    assert customer_payment["status"] == "refunded" and customer_payment["receipt_available"] is True
+    assert {row["kind"] for row in customer_payment["movements"]} == {"authorization", "capture", "refund"}
+    assert all(set(row) == {"kind", "amount_minor", "created_at"} for row in customer_payment["movements"])
+
+    async def emulate_previous_payment(db):
+        record = await db.get(Payment, UUID(checkout["id"]))
+        record.method_brand = None
+        record.method_last4 = None
+
+    run(emulate_previous_payment)
+    receipt = call(client, receipt_path, auth=customer, method="GET")
+    assert receipt.status_code == 200
+    receipt_text = PdfReader(BytesIO(receipt.content)).pages[0].extract_text()
+    assert "Reembolsado" in receipt_text and "Importe reembolsado" in receipt_text
+    assert "Tarjeta de prueba" in receipt_text and "Visa terminada en" not in receipt_text
 
 
 @pytest.mark.parametrize("modality", ["home", "center"])
@@ -560,17 +751,27 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     customer = actors["customer"]
     publish(client, actors, slot, modality)
     directory = f"/providers?market_id={slot['market_id']}&kind=independent"
+    cards_path = f"/provider-directory?market_id={slot['market_id']}&kind=independent"
+    image_data = BytesIO()
+    Image.new("RGB", (512, 512), "gold").save(image_data, format="JPEG")
+    portrait = b64encode(image_data.getvalue()).decode("ascii")
 
     async def set_details(db):
         provider = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-0"))
         profile = await db.get(EvaluatorProfile, provider.evaluator_id)
-        profile.personal_details = {"city": "Santo Domingo", "bio": "Inspecciones de precompra",
+        profile.personal_details = {"city": "Santo Domingo", "bio": "Inspecciones de precompra", "photo": portrait,
                                     "full_name": "Nombre privado", "phone": "5555555555", "address": "Dirección privada"}
         hidden = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-6"))
         hidden.active = False
         return str(hidden.id)
 
     hidden_id = run(set_details)
+    page = expect(call(client, cards_path + "&limit=1", method="GET", auth=customer))
+    assert page["next_cursor"] == page["items"][0]["id"]
+    rest = expect(call(client, cards_path + f"&after={page['next_cursor']}", method="GET", auth=customer))
+    assert len(rest["items"]) == 5 and rest["next_cursor"] is None
+    assert hidden_id not in {item["id"] for item in page["items"] + rest["items"]}
+    assert expect(call(client, cards_path + "&q=%25", method="GET", auth=customer)) == {"items": [], "next_cursor": None}
     [first] = expect(call(client, directory + "&limit=1", method="GET", auth=customer))
     others = expect(call(client, directory + f"&after={first['id']}", method="GET", auth=customer))
     assert len(others) == 5 and first not in others
@@ -584,6 +785,14 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     assert all(key not in profile for key in ("full_name", "phone", "address", "evaluator_id"))
     rates = expect(call(client, path + "/rates", method="GET", auth=customer))
     assert {rate["modality"] for rate in rates} == {"home", "center"}
+    [card] = expect(call(client, cards_path + "&q=REVIEWER-0", method="GET", auth=customer))["items"]
+    assert card["id"] == provider["id"] and card["city"] == profile["city"]
+    assert card["rating"] is None and card["rating_count"] == 0
+    assert set(card["modalities"]) == {rate["modality"] for rate in rates}
+    assert card["base_minor"] == min(rate["base_minor"] for rate in rates) and card["currency"] == "DOP"
+    assert not {"full_name", "phone", "address", "evaluator_id", "bio"}.intersection(card)
+    with Image.open(BytesIO(b64decode(card["photo"]))) as thumbnail:
+        assert thumbnail.format == "JPEG" and thumbnail.size == (320, 320)
     [center] = expect(call(client, path + "/centers", method="GET", auth=customer))
 
     criteria = {**slot, "modality": modality, "timing": "scheduled", "channel": "direct",
@@ -702,6 +911,14 @@ def test_direct_now_and_proposal_conversion(dispatch_market):
     assert protected["status"] == "assigned" and protected["payment"]["status"] == "authorized"
     cancelled = expect(call(client, cancel_path, auth=customer))
     assert cancelled["payment"]["captured_minor"] == (quote["price"]["total_minor"] + 5) // 10
+    customer_payment_path = f"/me/activity-checkouts/{quote['id']}/payment"
+    detail = expect(call(client, customer_payment_path, auth=customer, method="GET"))
+    movements = {row["kind"]: row["amount_minor"] for row in detail["movements"]}
+    assert movements["cancellation_fee"] == cancelled["payment"]["captured_minor"]
+    assert movements["release"] + movements["cancellation_fee"] == movements["authorization"]
+    receipt = call(client, customer_payment_path + "/receipt", auth=customer, method="GET")
+    assert receipt.status_code == 200
+    assert "Cargo de cancelación simulado" in PdfReader(BytesIO(receipt.content)).pages[0].extract_text()
 
     request = expect(call(client, "/independent-requests", {**slot, "modality": "center"}, auth=customer,
                           extra={"Idempotency-Key": "managed-proposal-conversion"}), 201)

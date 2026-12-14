@@ -1,22 +1,25 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 
 from app.api.dependencies import Database
 from app.core.security import now
 from app.integrations.payments.client import require_simulator
-from app.modules.auth.repositories.authentication import audit
+from app.modules.auth.repositories.authentication import audit, limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
 from app.modules.checkout.models.checkout import CheckoutQuote
 from app.modules.checkout.schemas.checkout import SimulationReconciliation
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import Payment
-from app.modules.payments.schemas.payment import AddTestCard
+from app.modules.payments.schemas.payment import AddTestCard, CustomerPaymentView
 from app.modules.payments.services.balance import provider_available
+from app.modules.payments.services.customer_payment import read_customer_payment
 from app.modules.payments.services.payment import payment_for_admin, payment_view, refund, settle
+from app.modules.payments.services.receipt import render_test_receipt
 from app.modules.payments.services.test_cards import save_test_card, test_card_catalog
 from app.modules.pricing.services.quote import require_customer
 from app.modules.providers.services.provider import manage_provider
@@ -35,6 +38,30 @@ async def available_test_cards(db: Database, identity: CurrentUser):
 async def add_test_card(data: AddTestCard, db: Database, identity: CurrentUser):
     await require_customer(db, identity.user.id)
     return await save_test_card(db, identity.user.id, data.id)
+
+
+@router.get("/me/activity-checkouts/{checkout_id}/payment", response_model=CustomerPaymentView)
+async def customer_payment(checkout_id: UUID, db: Database, identity: CurrentUser, response: Response):
+    await require_customer(db, identity.user.id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await read_customer_payment(db, identity.user.id, checkout_id)
+
+
+@router.get("/me/activity-checkouts/{checkout_id}/payment/receipt", response_class=Response,
+            responses={200: {"content": {"application/pdf": {}}}})
+async def customer_payment_receipt(checkout_id: UUID, db: Database, identity: CurrentUser):
+    await require_customer(db, identity.user.id)
+    payment = await read_customer_payment(db, identity.user.id, checkout_id)
+    charge = payment.charge
+    if not payment.receipt_available or charge is None:
+        raise HTTPException(409, detail={"code": "PAYMENT_RECEIPT_UNAVAILABLE"})
+    await limit(db, "payment_receipt", str(identity.user.id), 12, 60)
+    contents = await run_in_threadpool(render_test_receipt, payment, charge)
+    return Response(contents, media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f'attachment; filename="chequeao-pago-prueba-{payment.reference}.pdf"',
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.get("/admin/simulated-payments/{checkout_id}")

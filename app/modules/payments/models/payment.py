@@ -24,6 +24,8 @@ class Payment(Base):
     currency: Mapped[str] = mapped_column(String(3))
     provider_id: Mapped[UUID | None] = mapped_column(ForeignKey("providers.id"), index=True)
     reference: Mapped[UUID] = mapped_column(default=uuid4, unique=True)
+    method_brand: Mapped[str | None] = mapped_column(String(16))
+    method_last4: Mapped[str | None] = mapped_column(String(4))
     authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

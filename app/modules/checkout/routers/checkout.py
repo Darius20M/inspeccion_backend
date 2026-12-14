@@ -25,7 +25,7 @@ from app.modules.checkout.schemas.checkout import (
 from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, provider_slots, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.payments.services.test_cards import list_methods
-from app.modules.notifications.services.push import enqueue_push
+from app.modules.notifications.services.push import customer_booking_push, enqueue_push
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
 from app.modules.requests.schemas.inspection_request import CancelRequest
@@ -166,7 +166,7 @@ async def accept_live_evaluator(checkout_id: UUID, db: Database, identity: Curre
         CalendarBlock, CalendarBlock.id == Booking.calendar_block_id,
     ).where(Booking.request_id == request.id))).one_or_none()
     if assigned:
-        await enqueue_push(db, {actor.id}, "booking", assigned.id)
+        await customer_booking_push(db, actor.id, assigned.id, checkout.id)
         await enqueue_push(db, {assigned.evaluator_id}, "assigned", assigned.id)
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     await db.flush()

@@ -19,6 +19,7 @@ from app.modules.bookings.services.journey import coordinates, publish_fix, read
 from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
 from app.modules.bookings.services.presence import nearby_presence, publish_presence, remove_presence
 from app.modules.checkout.schemas.checkout import SearchInput
+from app.modules.checkout.services.fulfillment import replace_live_assignment
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.services.inspection_request import cancel_inspection
@@ -184,7 +185,7 @@ async def send_booking_message(booking_id: UUID, data: ChatMessageCreate, db: Da
 @router.post("/bookings/{booking_id}/cancel-live", response_model=JourneyView)
 async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
-    journey = await read_journey(db, booking_id, actor.id, lock=True)
+    journey = await read_journey(db, booking_id, actor.id, lock=True, include_cancelled_evaluator=True)
     if journey.record.request.status == "cancelled":
         return journey.view(now())
     if journey.inspection and journey.inspection.status == "submitted":
@@ -192,6 +193,9 @@ async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: D
     kind = "customer" if journey.customer else "evaluator"
     cancel_inspection(db, journey.record.request, journey.record.quote.starts_at, actor.id, kind,
                       data.reason, journey.record.block, force=True)
-    await payments.cancel_request_payment(db, journey.record.request.id, kind, waive_fee=True)
+    if not (kind == "evaluator" and journey.inspection is None and await replace_live_assignment(
+        db, journey.record.request, journey.record.booking, journey.state,
+    )):
+        await payments.cancel_request_payment(db, journey.record.request.id, kind, waive_fee=True)
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     return journey.view(now())

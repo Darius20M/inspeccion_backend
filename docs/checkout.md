@@ -8,6 +8,8 @@ Aplica `alembic upgrade head` en la base de pruebas. Activa `PAYMENT_SIMULATION_
 
 Las rutas usan el prefijo `/api/v1`, una clave de aplicación y un token de acceso. Las operaciones administrativas requieren sesión web con TOTP y rol de plataforma. El simulador recibe `sim_approved` (Visa), `sim_mastercard` (Mastercard) o `sim_declined`. Producción bloquea la autorización simulada incluso si la opción de entorno está activa.
 
+El worker conserva las rondas inmediatas aunque el cliente cierre la app. Al volver, `/customer/active-state` devuelve la solicitud activa o la cita asignada. Si el proveedor cancela una asignación inmediata antes de iniciar la inspección, el despacho vuelve a ofrecerla a otros candidatos cubiertos por la cotización y conserva la autorización original. Si se agota el plazo o se terminan los candidatos, el despacho libera la autorización. El cliente puede elegir otro horario y revisar una cotización nueva.
+
 ## Publicar reglas
 
 `PUT /admin/checkout-policies/{market_id}/{service_id}/{vehicle_id}/{modality}` publica una versión para esa combinación. `GET` en la misma ruta devuelve la versión vigente. Cada publicación mantiene las reglas anteriores y las cotizaciones emitidas conservan su versión. Este es un ejemplo de configuración para el piloto.
@@ -62,11 +64,16 @@ Para habilitar **En centro**, publica una política `center` por mercado, servic
 
 El resumen de checkout incluye la categoría del vehículo y, cuando hay un pago registrado, su estado, moneda e importes autorizado y capturado. La respuesta queda limitada a la cuenta que hizo la reserva. El historial usa el importe capturado para los cobros y reembolsos simulados, incluida una posible penalidad de cancelación.
 
+`GET /me/activity-checkouts/{id}/payment` devuelve la referencia, el estado, los importes y los movimientos del pago simulado al cliente que hizo la solicitud. La migración `0034_payment_card_display` permite guardar la marca y los últimos cuatro dígitos de la tarjeta de prueba en nuevas autorizaciones. El método se muestra como «Tarjeta de prueba» si el registro anterior carece de esos datos.
+
+`GET /me/activity-checkouts/{id}/payment/receipt` devuelve un comprobante PDF de prueba tras un cobro o un cargo de cancelación. El comprobante incluye el reembolso cuando consta en el registro. Para pagos autorizados o liberados sin cobro, el endpoint devuelve `409 PAYMENT_RECEIPT_UNAVAILABLE`.
+
 ## Cotizar y confirmar
 
 ### Directorio para reserva directa
 
 - `GET /providers?market_id=…&kind=independent&q=…` lista proveedores publicados por mercado. `q` busca coincidencias parciales por nombre sin distinguir mayúsculas. `kind` acepta `independent` o `company`. Usa `after` y `limit` para paginar.
+- `GET /provider-directory` usa los mismos filtros y devuelve `items` y `next_cursor` para las fichas de Explorar. Incluye la miniatura de la foto pública cuando existe, la ciudad, las calificaciones y las modalidades y tarifa base derivadas de las tarifas publicadas. La disponibilidad para una cita se consulta por separado.
 - `GET /providers/{id}/profile` muestra el perfil público y la calificación agregada del proveedor. `GET /providers/{id}/rates` y `GET /providers/{id}/centers` permiten consultar sus tarifas y centros publicados.
 - La pestaña **Explorar** usa el checkout directo con `timing=scheduled` y conserva el `provider_id` elegido. Para reservar en centro envía el `center_id` de la sucursal seleccionada. La cotización valida el horario, la categoría del vehículo y la cobertura antes de confirmar.
 - `POST /providers/{id}/checkout-slots` consulta una fecha `day` (`YYYY-MM-DD`) en la zona horaria del mercado. Recibe el servicio, la categoría, la modalidad, la ubicación y, para centro, la sucursal. Devuelve intervalos de inicio cada 30 minutos según el horario, la duración, los bloqueos y el cupo. La API vuelve a validar el horario al cotizar y antes de autorizar el pago de una reserva directa programada.

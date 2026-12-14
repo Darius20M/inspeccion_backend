@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.catalog.schemas.service_type import Title
+from app.modules.pricing.schemas.rate import Modality
 
 
 class ProviderInput(Input):
@@ -38,3 +39,18 @@ class PublicProviderProfile(ProviderView):
     photo: str | None
     rating: float | None
     rating_count: int
+
+
+class ProviderDirectoryCard(ProviderView):
+    city: str | None
+    photo: str | None
+    rating: float | None
+    rating_count: int
+    modalities: list[Modality]
+    base_minor: int | None
+    currency: str
+
+
+class ProviderDirectoryPage(BaseModel):
+    items: list[ProviderDirectoryCard]
+    next_cursor: UUID | None
