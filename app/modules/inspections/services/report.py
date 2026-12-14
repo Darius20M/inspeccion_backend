@@ -33,7 +33,7 @@ from app.modules.requests.repositories.inspection_request import request_records
 from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import photo_key, unavailable_storage
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
-from app.modules.vehicles.services.intelligence_data import related_findings
+from app.modules.vehicles.services.intelligence_data import related_findings, with_recommendations
 
 CHECK_LABELS = {"pass": "Conforme", "fail": "Requiere atención", "not_applicable": "No aplica"}
 MAX_REPORT_ATTEMPTS = 6
@@ -114,7 +114,7 @@ def thumbnail(evidence: Evidence) -> PdfImage:
 
 
 def intelligence_sections(inspection: Inspection, template: InspectionTemplate):
-    info = VehicleIntelligence.model_validate(inspection.vehicle_intelligence)
+    info = with_recommendations(VehicleIntelligence.model_validate(inspection.vehicle_intelligence))
     yield "Identificación vehicular", [
         " ".join(str(value) for value in (info.make, info.model, info.year, info.details.trim) if value),
         f"VIN {info.vin} · Formato del VIN válido",
@@ -136,6 +136,11 @@ def intelligence_sections(inspection: Inspection, template: InspectionTemplate):
     ]
     yield "Equipamiento reportado de fábrica", [f"{item.label}: {item.value}" for item in info.factory_equipment]
     yield "Consumo estimado según datos de referencia de la EPA", [f"{item.label}: {item.value}" for item in info.consumption]
+    if info.tire_reference:
+        yield "Neumáticos y presión de referencia (NHTSA)", [
+            *(f"{item.label}: {item.value} · {item.reference}" for item in info.tire_reference),
+            "Para este vehículo, verifica la etiqueta de la puerta o el manual del fabricante.",
+        ]
     campaigns = []
     for item in info.recalls:
         year = f" ({item.year})" if item.year else ""
@@ -158,6 +163,10 @@ def intelligence_sections(inspection: Inspection, template: InspectionTemplate):
             context.append(f"{item.complaints} reportes del modelo")
         findings.append(f"{item.component}: {labels[item.result]} · {' · '.join(context)}")
     yield "Hallazgos relacionados", findings
+    recorded = inspection.smart_checks or {}
+    yield "Verificación física de puntos sugeridos", [
+        f"{item.component}: {labels[recorded[item.key]]}" for item in info.recommendations if item.key in recorded
+    ]
     yield "Fuentes", [f"{', '.join(info.sources)} · Consulta {info.checked_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"]
 
 

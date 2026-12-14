@@ -2,8 +2,11 @@ import math
 import re
 import unicodedata
 from datetime import datetime
+from hashlib import sha256
 
-from app.modules.vehicles.schemas.intelligence import VehicleDetails, VehicleFinding, VehicleIntelligence
+from app.modules.vehicles.schemas.intelligence import (
+    SuggestedVehicleCheck, VehicleDetails, VehicleFinding, VehicleIntelligence, VehicleRecall,
+)
 
 SYSTEMS = {
     "camera": {"backup camera", "rearview camera", "rear view camera", "camara de reversa",
@@ -79,9 +82,13 @@ def factory_equipment(equipment: dict) -> list[dict]:
     labels = {
         "abs": "ABS", "esc": "Control de estabilidad", "traction_control": "Control de tracción",
         "airbags_front": "Airbags frontales", "airbags_side": "Airbags laterales", "airbags_curtain": "Airbags de cortina",
+        "airbags_knee": "Airbags de rodilla", "seat_belt_type": "Cinturones", "pretensioner": "Pretensores de cinturón",
         "blind_spot": "Monitoreo de punto ciego", "lane_keeping": "Asistencia de carril",
         "forward_collision_warning": "Alerta de colisión frontal", "backup_camera": "Cámara de reversa",
-        "tpms": "Presión de neumáticos",
+        "auto_emergency_braking": "Frenado de emergencia automático", "adaptive_cruise": "Control crucero adaptativo",
+        "lane_departure_warning": "Alerta de salida de carril", "pedestrian_detection": "Detección de peatones",
+        "parking_assist": "Asistencia de estacionamiento", "daytime_running_lights": "Luces diurnas",
+        "tpms": "Monitoreo de presión de neumáticos",
     }
     result = []
     for key, label in labels.items():
@@ -102,8 +109,8 @@ def test_specs(payload: dict, year: int | None, decoded_seats: str | None) -> li
         for row in matches[:3]:
             tank, tires = mapping(row.get("fuel_tank")), mapping(row.get("tires"))
             reference = clean(row.get("tested_as")) or f"Vehículo de prueba NHTSA {year}"
-            capacity = number(tank.get("gallons"), " gal")
-            tank_value = capacity or number(tank.get("litres"), " L")
+            capacity = number(tank.get("litres"), " L")
+            tank_value = capacity or number(tank.get("gallons"), " gal")
             for fact in facts(("Tanque", tank_value),
                               ("Carga útil", number(mapping(row.get("payload_vehicle_capacity_weight")).get("kg"), " kg")),
                               ("Pasajeros", None if decoded_seats else number(mapping(row.get("seating")).get("total"))),
@@ -115,9 +122,29 @@ def test_specs(payload: dict, year: int | None, decoded_seats: str | None) -> li
     return result
 
 
+def tire_reference(payload: dict, year: int | None) -> list[dict]:
+    result = []
+    block = mapping(payload.get("tire_placard"))
+    matches = [row for row in rows(block.get("vehicles")) if year is not None and row.get("model_year") == year]
+    for row in matches[:3]:
+        tires, psi, kpa = (mapping(row.get(key)) for key in ("tires", "cold_pressure_psi", "cold_pressure_kpa"))
+        variant = clean(row.get("tested_as")) or f"NHTSA {year}"
+        trim = clean(row.get("vin_decoded_trim"))
+        if trim and trim.casefold() not in variant.casefold():
+            variant = f"{variant} · {trim}"
+        for axle, label in (("front", "delanteros"), ("rear", "traseros")):
+            pressure = " / ".join(filter(None, (number(psi.get(axle), " psi"), number(kpa.get(axle), " kPa"))))
+            for fact in facts((f"Neumáticos {label}", clean(tires.get(axle))),
+                              (f"Presión en frío · {label}", pressure)):
+                entry = {**fact, "reference": variant}
+                if entry not in result:
+                    result.append(entry)
+    return result
+
+
 def consumption(fuel: dict) -> list[dict]:
     ranges = mapping(fuel.get("mpg_range"))
-    unit = ranges.get("unit")
+    unit = (clean(ranges.get("unit"), 8) or clean(fuel.get("unit"), 8) or "").lower()
     if unit not in ("mpg", "mpge"):
         unit = "mpg" if fuel.get("is_ev") is False else None
     if unit is None:
@@ -225,14 +252,34 @@ def normalize_intelligence(payload: dict, vin: str, checked_at: datetime) -> Veh
     recalls = model_recalls(mapping(payload.get("recalls")))
     mileage = consumption(mapping(payload.get("fuel_economy")))
     photo_url, photo_reference = reference_photo(mapping(payload.get("photos")), year)
+    checksum = mapping(mapping(payload.get("validation")).get("checksum")).get("valid")
+    tires = tire_reference(payload, year)
     return VehicleIntelligence(
         vin=vin, checked_at=checked_at, make=make, model=model, year=year, details=details, identity=identity,
         specifications=specifications, factory_equipment=factory_equipment(mapping(payload.get("safety_equipment"))),
         ratings=ratings, rating_variant=clean(mapping(safety.get("variant_match")).get("description")),
-        consumption=mileage, recalls=recalls, recall_check_url=f"https://www.nhtsa.gov/recalls?vin={vin}" if recalls else None,
+        consumption=mileage, tire_reference=tires, checksum_valid=checksum if isinstance(checksum, bool) else None,
+        recalls=recalls, recall_check_url=f"https://www.nhtsa.gov/recalls?vin={vin}" if recalls else None,
         complaints=model_complaints(mapping(payload.get("complaints"))),
         photo_url=photo_url, photo_reference=photo_reference, sources=["MCP.VIN", "NHTSA"] + (["EPA"] if mileage else []),
     )
+
+
+def with_recommendations(data: VehicleIntelligence) -> VehicleIntelligence:
+    items: dict[str, SuggestedVehicleCheck] = {}
+    for source in [*data.recalls, *data.complaints]:
+        component = source.component
+        system = source.system or component_system(component)
+        key = system or "ext_" + sha256(normalized_name(component).encode()).hexdigest()[:16]
+        item = items.setdefault(key, SuggestedVehicleCheck(
+            key=key, component=SYSTEM_NAMES.get(system, component), recall_codes=[],
+        ))
+        if isinstance(source, VehicleRecall):
+            item.recall_codes.append(source.code)
+        else:
+            item.complaints = max(item.complaints or 0, source.count)
+    ordered = sorted(items.values(), key=lambda item: (not item.recall_codes, -(item.complaints or 0)))
+    return data.model_copy(update={"recommendations": ordered[:16]})
 
 
 def related_findings(data: VehicleIntelligence, fields: list[dict], answers: dict) -> list[VehicleFinding]:

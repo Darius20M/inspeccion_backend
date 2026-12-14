@@ -125,9 +125,10 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
 
     async def decode_inspected_vin(vin):
         assert vin == "JM3KFACM9L0123456"
-        data = normalize_intelligence({"valid": True, "vin": vin, "vehicle": {
-            "make": "Mazda", "model": "CX-5", "year": 2020,
-        }}, vin, now())
+        data = normalize_intelligence({
+            "valid": True, "vin": vin, "vehicle": {"make": "Mazda", "model": "CX-5", "year": 2020},
+            "complaints": {"top_components": [{"component": "ENGINE", "count": 7}]},
+        }, vin, now())
         return "found", data
 
     monkeypatch.setattr(vehicle_lookup, "upstream_lookup", decode_inspected_vin)
@@ -161,12 +162,15 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
         assert call(client, endpoint, {"revision": 1, **invalid}, method="PATCH", auth=actor["team"]).status_code == 422
     assert call(client, endpoint, {"revision": 1, "vin": "JM3KFACM9L0123456"},
                 method="PATCH", auth=actor["customer"]).status_code == 404
+    lookup = expect(call(client, "/vehicle-intelligence/lookup", {"vin": "JM3KFACM9L0123456"}, auth=actor["team"]))
+    assert lookup["intelligence"]["recommendations"][0]["key"] == "engine"
     draft = expect(call(client, endpoint, {"revision": 1, "answers": {"mileage": {"value": 42_100},
                 "brakes": {"value": "pass", "note": "Observación <literal>"}}, "notes": "Prueba completa",
-                "vin": " jm3kfacm9l0123456 ", "odometer_km": 42_100},
+                "vin": " jm3kfacm9l0123456 ", "odometer_km": 42_100, "smart_checks": {"engine": "unverified"}},
                 method="PATCH", auth=actor["team"]))
     assert draft["revision"] == 2 and draft["template"]["version"] == 1
     assert draft["vin"] == "JM3KFACM9L0123456" and draft["odometer_km"] == 42_100
+    assert draft["smart_checks"] == {"engine": "unverified"}
     assert call(client, endpoint, {"revision": 1, "notes": "borrador antiguo"},
                 method="PATCH", auth=actor["team"]).status_code == 409
     assert call(client, endpoint + "/submit", {"revision": 2},
@@ -311,7 +315,13 @@ def test_checkout_reuses_decoded_vin_and_freezes_published_data(company_offer, f
             return "unavailable", None
         return "found", normalize_intelligence({
             "valid": True, "vin": vin, "vehicle": {"make": "Hyundai", "model": "Elantra", "year": 2021, "trim": "SEL"},
+            "validation": {"checksum": {"valid": True}},
             "fuel_economy": {"available": False, "mpg_range": {"unit": "mpg", "city": {"min": 31, "max": 33}}},
+            "tire_placard": {"vehicles": [
+                {"model_year": 2020, "cold_pressure_psi": {"front": 37}},
+                {"model_year": 2021, "tested_as": "Elantra SE", "tires": {"front": "205/55R16"},
+                 "cold_pressure_psi": {"front": 33}, "cold_pressure_kpa": {"front": 230}},
+            ]},
             "photos": {"items": [
                 {"phase": "post_test", "model_year": 2021, "thumbnail_url": "https://mcp.vin/nhtsa-photos/9/post.webp"},
                 {"phase": "pre_test", "model_year": 2021, "thumbnail_url": "https://mcp.vin/nhtsa-photos/9/pre.webp"},
@@ -328,6 +338,8 @@ def test_checkout_reuses_decoded_vin_and_freezes_published_data(company_offer, f
     decoded = expect(call(client, path, {"vin": vin.lower()}, auth=actor["customer"]))
     assert decoded["status"] == "found" and decoded["catalog_model"]["id"] == str(model_id)
     assert decoded["intelligence"]["consumption"] == [{"label": "Ciudad", "value": "31–33 MPG"}]
+    assert decoded["intelligence"]["checksum_valid"] is True
+    assert [entry["value"] for entry in decoded["intelligence"]["tire_reference"]] == ["205/55R16", "33 psi / 230 kPa"]
     assert decoded["intelligence"]["photo_url"].endswith("/pre.webp")
     assert expect(call(client, path, {"vin": vin}, auth=actor["customer"])) == decoded
     missing = "1HGCM82633A004352"
@@ -355,9 +367,14 @@ def test_checkout_reuses_decoded_vin_and_freezes_published_data(company_offer, f
     assert draft["customer_vehicle_details"]["trim"] == "SE"
     assert call(client, booking_path, method="GET", auth=actor["outsider"]).status_code == 404
     inspection_path = f"/inspections/{draft['id']}"
+    assert {point["key"] for point in draft["vehicle_intelligence"]["recommendations"]} == {"camera", "electrical"}
+    for token, key, status in [(actor["customer"], "electrical", 404), (actor["team"], "unknown_part", 422)]:
+        assert call(client, inspection_path, {"revision": 1, "smart_checks": {key: "fail"}}, auth=token,
+                    method="PATCH").status_code == status
     saved = expect(call(client, inspection_path, {"revision": 1, "answers": {
         "backup_camera": {"value": "pass"},
-    }}, auth=actor["team"], method="PATCH"))
+    }, "smart_checks": {"camera": "pass", "electrical": "fail"}}, auth=actor["team"], method="PATCH"))
+    assert saved["smart_checks"] == {"camera": "pass", "electrical": "fail"}
     delivered = expect(call(client, inspection_path + "/submit", {"revision": saved["revision"]}, auth=actor["team"]))
     assert delivered["related_vehicle_findings"][0]["result"] == "pass"
     assert delivered["related_vehicle_findings"][0]["recall_codes"] == ["24V879000"]
@@ -370,11 +387,15 @@ def test_checkout_reuses_decoded_vin_and_freezes_published_data(company_offer, f
     run(replace_cached_trim)
     read = expect(call(client, booking_path, method="GET", auth=actor["customer"]))
     assert read["vehicle_intelligence"]["details"]["trim"] == "SEL"
+    assert read["smart_checks"] == saved["smart_checks"]
     monkeypatch.setattr(report_service, "now", lambda: inspection_time)
     assert run(render_pending_report)
     report_key = next(key for key in fake_storage if key.endswith(".pdf"))
     pdf = PdfReader(BytesIO(fake_storage[report_key]))
-    assert "24V879000" in " ".join(page.extract_text() for page in pdf.pages)
+    published_text = " ".join(page.extract_text() for page in pdf.pages)
+    assert "24V879000" in published_text
+    assert "Sistema eléctrico: Anomalía detectada" in published_text
+    assert "33 psi / 230 kPa" in published_text
 
 
 def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monkeypatch):

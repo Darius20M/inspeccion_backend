@@ -15,7 +15,7 @@ from app.modules.vehicles.repositories.catalog import model_page
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence, VinLookupView
 from app.modules.vehicles.schemas.vehicle import VehicleModelView
 from app.modules.vehicles.services.catalog_photos import photo_url
-from app.modules.vehicles.services.intelligence_data import mapping, normalize_intelligence, normalized_name
+from app.modules.vehicles.services.intelligence_data import mapping, normalize_intelligence, normalized_name, with_recommendations
 
 Status = Literal["found", "invalid", "no_data", "unavailable"]
 MAX_RESPONSE_BYTES = 2_000_000
@@ -91,4 +91,4 @@ async def lookup_view(db: AsyncSession, vin: str) -> VinLookupView:
         catalog_model = VehicleModelView(id=model.id, make=model.make, model=model.model, category=category.name,
                                          category_code=category.code, vehicle_class_id=category.id,
                                          photo_url=photo_url(model.photo_key))
-    return VinLookupView(status=status, intelligence=info, catalog_model=catalog_model)
+    return VinLookupView(status=status, intelligence=with_recommendations(info), catalog_model=catalog_model)

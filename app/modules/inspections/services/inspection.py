@@ -23,7 +23,7 @@ from app.modules.payments.services.payment import capture_request
 from app.modules.storage.models.evidence import Evidence
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
 from app.modules.vehicles.services.intelligence import cached_intelligence, lookup_intelligence
-from app.modules.vehicles.services.intelligence_data import related_findings
+from app.modules.vehicles.services.intelligence_data import related_findings, with_recommendations
 
 CHECK_VALUES = {"pass", "fail", "not_applicable"}
 
@@ -132,12 +132,13 @@ async def evidence_count(db: AsyncSession, inspection_id: UUID, status: str) -> 
 async def view_inspection(db: AsyncSession, inspection: Inspection) -> InspectionView:
     template = await db.get(InspectionTemplate, inspection.template_id)
     report = await get_latest_report(db, inspection.id) if inspection.status == "submitted" else None
-    info = VehicleIntelligence.model_validate(inspection.vehicle_intelligence) if inspection.vehicle_intelligence else None
+    info = with_recommendations(VehicleIntelligence.model_validate(inspection.vehicle_intelligence)) if inspection.vehicle_intelligence else None
     return InspectionView(
         id=inspection.id, booking_id=inspection.booking_id, status=inspection.status, revision=inspection.revision,
         template=template_view(template), answers=inspection.answers, notes=inspection.notes,
         vin=inspection.vin, odometer_km=inspection.odometer_km,
         vehicle_intelligence=info, customer_vehicle_details=inspection.customer_vehicle_details,
+        smart_checks=inspection.smart_checks or {},
         related_vehicle_findings=related_findings(info, template.fields, inspection.answers) if info and report else [],
         started_at=inspection.started_at.astimezone(UTC),
         submitted_at=inspection.submitted_at.astimezone(UTC) if inspection.submitted_at else None,
@@ -173,6 +174,15 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
         inspection.vin = data.vin
         inspection.vehicle_intelligence = await cached_intelligence(db, data.vin) if data.vin else None
         inspection.customer_vehicle_details = None
+        inspection.smart_checks = None
+    elif inspection.vin and inspection.vehicle_intelligence is None and ("vin" in data.model_fields_set or data.smart_checks):
+        inspection.vehicle_intelligence = await cached_intelligence(db, inspection.vin)
+    if data.smart_checks:
+        info = inspection.vehicle_intelligence
+        recommendations = with_recommendations(VehicleIntelligence.model_validate(info)).recommendations if info else []
+        if data.smart_checks.keys() - {item.key for item in recommendations}:
+            raise HTTPException(422, detail={"code": "INSPECTION_SUGGESTION_INVALID"})
+        inspection.smart_checks = {**(inspection.smart_checks or {}), **data.smart_checks}
     if "odometer_km" in data.model_fields_set:
         inspection.odometer_km = data.odometer_km
     inspection.revision += 1

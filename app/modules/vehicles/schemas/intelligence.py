@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, StringConstraints
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, StringConstraints
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.vehicles.schemas.vehicle import VehicleModelView
@@ -61,6 +61,16 @@ class VehicleFinding(BaseModel):
     result: Literal["pass", "fail", "unverified"]
 
 
+VehicleCheckResult = Literal["pass", "fail", "unverified"]
+
+
+class SuggestedVehicleCheck(BaseModel):
+    key: str
+    component: str
+    recall_codes: list[str]
+    complaints: int | None = None
+
+
 class VehicleIntelligence(BaseModel):
     vin: VehicleVin
     checked_at: AwareDatetime
@@ -74,12 +84,15 @@ class VehicleIntelligence(BaseModel):
     ratings: list[VehicleRating]
     rating_variant: str | None = None
     consumption: list[VehicleFact]
+    tire_reference: list[VehicleFact] = Field(default_factory=list)
+    checksum_valid: bool | None = None
     recalls: list[VehicleRecall]
     recall_check_url: str | None = None
     complaints: list[ComplaintCount]
     photo_url: str | None = None
     photo_reference: str | None = None
     sources: list[str]
+    recommendations: list[SuggestedVehicleCheck] = Field(default_factory=list)
 
 
 class VinLookupView(BaseModel):

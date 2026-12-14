@@ -14,7 +14,9 @@ from pydantic import (
 from app.modules.auth.schemas.authentication import Input
 from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.inspections.models.inspection import MAX_EVIDENCE
-from app.modules.vehicles.schemas.intelligence import VehicleDetails, VehicleFinding, VehicleIntelligence, VehicleVin
+from app.modules.vehicles.schemas.intelligence import (
+    VehicleCheckResult, VehicleDetails, VehicleFinding, VehicleIntelligence, VehicleVin,
+)
 
 FieldKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -61,10 +63,11 @@ class DraftUpdate(Input):
     notes: Notes | None = None
     vin: VehicleVin | None = None
     odometer_km: OdometerKm | None = None
+    smart_checks: Annotated[dict[FieldKey, VehicleCheckResult], Field(max_length=16)] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def require_changes(self):
-        if not self.answers and not {"notes", "vin", "odometer_km"}.intersection(self.model_fields_set):
+        if not self.answers and not self.smart_checks and not {"notes", "vin", "odometer_km"}.intersection(self.model_fields_set):
             raise ValueError("Draft update must include a change")
         return self
 
@@ -86,6 +89,7 @@ class InspectionView(BaseModel):
     vehicle_intelligence: VehicleIntelligence | None = None
     customer_vehicle_details: VehicleDetails | None = None
     related_vehicle_findings: list[VehicleFinding] = Field(default_factory=list)
+    smart_checks: dict[str, VehicleCheckResult] = Field(default_factory=dict)
     started_at: datetime
     submitted_at: datetime | None
     verified_photos: int
