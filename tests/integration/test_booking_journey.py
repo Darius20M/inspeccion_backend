@@ -187,7 +187,10 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     run(journey.purge_stale_positions)
 
     expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
-                {"title": "Revisión básica", "fields": [{"key": "motor", "label": "Motor", "kind": "check"}]}, auth=actors["admin"]))
+                {"title": "Revisión básica", "fields": [
+                    {"key": "motor", "label": "Motor", "kind": "check"},
+                    {"key": "luces", "label": "Luces", "kind": "check", "required": False},
+                ]}, auth=actors["admin"]))
     monkeypatch.setattr(inspection, "now", lambda: current)
     scheduled = expect(call(client, endpoint, method="GET", auth=evaluator))
     assert scheduled["status"] == "arrived" and not scheduled["can_start_inspection"]
@@ -196,9 +199,25 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     current = starts
     assert expect(call(client, endpoint, method="GET", auth=evaluator))["can_start_inspection"]
     work = expect(call(client, f"/bookings/{booking_id}/inspection/start", auth=evaluator), 201)
-    assert expect(call(client, endpoint, method="GET", auth=customer))["status"] == "in_progress"
-    work = expect(call(client, f"/inspections/{work['id']}", {"revision": work["revision"], "answers": {"motor": {"value": "pass"}}},
-                       method="PATCH", auth=evaluator))
+    started = expect(call(client, endpoint, method="GET", auth=customer))
+    assert started["status"] == "in_progress" and started["inspection_progress"] == {"recorded": 0, "total": 2}
+    draft_path = f"/inspections/{work['id']}"
+    work = expect(call(client, draft_path, {
+        "revision": work["revision"], "answers": {"motor": {"value": "pass"}}, "notes": "Observación del borrador",
+    }, method="PATCH", auth=evaluator))
+    progress = expect(call(client, endpoint, method="GET", auth=customer))
+    assert progress["inspection_progress"] == {"recorded": 1, "total": 2}
+    assert "Observación del borrador" not in str(progress)
+    assert expect(call(client, endpoint, method="GET", auth=evaluator))["inspection_progress"] is None
+    assert call(client, endpoint, method="GET", auth=outsider).status_code == 404
+    work = expect(call(client, draft_path, {
+        "revision": work["revision"], "answers": {"motor": None},
+    }, method="PATCH", auth=evaluator))
+    assert expect(call(client, endpoint, method="GET", auth=customer))["inspection_progress"]["recorded"] == 0
+    work = expect(call(client, draft_path, {
+        "revision": work["revision"], "answers": {"motor": {"value": "pass"}, "luces": {"value": "not_applicable"}},
+    }, method="PATCH", auth=evaluator))
+    assert expect(call(client, endpoint, method="GET", auth=customer))["inspection_progress"]["recorded"] == 2
     submitted = expect(call(client, f"/inspections/{work['id']}/submit", {"revision": work["revision"]}, auth=evaluator))
     assert submitted["status"] == "submitted"
     payment = expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["payment"]
@@ -206,6 +225,7 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     assert payment["captured_minor"] == payment["amount_minor"]
     final = expect(call(client, endpoint, method="GET", auth=customer))
     assert final["status"] == "completed" and final["destination"] is None and final["position"] is None
+    assert final["inspection_progress"] is None
     if modality == "home":
         assert call(client, messages, {"body": "Gracias"}, auth=evaluator).json()["code"] == "BOOKING_CHAT_CLOSED"
 

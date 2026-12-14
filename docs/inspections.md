@@ -12,6 +12,8 @@ El flujo parte de una reserva confirmada, tanto de empresa como de un evaluador 
 
 Al confirmar la entrega, el WebSocket del cliente actualiza `published_reports` con las entregas más recientes de su cuenta. El mismo dato está disponible en `GET /customer/active-state` al reconectar. La app usa el identificador de la cita para abrir el informe autenticado incluso mientras el PDF se prepara.
 
+Durante la inspección, `GET /bookings/{booking_id}/journey` devuelve `inspection_progress` al cliente titular, con el número de puntos guardados (`recorded`) y el total de la plantilla (`total`). Las respuestas, notas y evidencias se consultan después de la entrega. La app actualiza el contador cada tres segundos mientras el seguimiento está abierto.
+
 ## Calificación del servicio
 
 La migración `0023_inspection_ratings` guarda una calificación por cita. El cliente titular puede enviarla cuando el evaluador entrega la inspección. El PDF puede seguir pendiente. El servidor toma el evaluador del bloque de la cita, valida entre una y cinco estrellas y admite un comentario opcional de hasta 500 caracteres.
@@ -69,3 +71,13 @@ python -m app.workers.inspection_tasks
 ```
 
 Las pruebas de integración usan PostgreSQL temporal y almacenamiento simulado. Verifican permisos, revisiones de borrador, validación de archivos, protección contra sobrescrituras, PDF con fotos y reintentos. La validación operativa del bucket puede hacerse con una sonda firmada bajo el prefijo propio y eliminación del objeto al terminar.
+
+## Inteligencia vehicular
+
+El cliente puede enviar un VIN de 17 caracteres a `POST /api/v1/vehicle-intelligence/lookup` con su sesión. El backend consulta MCP.VIN, normaliza la información de NHTSA y EPA y devuelve el modelo del catálogo cuando encuentra una coincidencia única. Se admite elegir marca, modelo y año manualmente. La cotización admite los campos opcionales `vin` y `vehicle_details`.
+
+Se reutilizan las consultas guardadas por VIN. Al cotizar se conserva la información disponible y el evaluador puede corregir el VIN al inspeccionar. Si lo introduce durante la inspección, el backend busca los datos al entregar. Cuando el servicio externo no responde, la reserva y el informe físico siguen su curso. La información incluida queda fijada en la inspección y se usa en la pantalla y el PDF.
+
+La sección muestra fuentes y fecha de consulta. Las fotografías seleccionadas corresponden a vehículos de prueba antes del impacto. El consumo estimado conserva los rangos disponibles. Las campañas y las reclamaciones corresponden al modelo, y los hallazgos vinculados solo emplean controles físicos identificables del checklist. Se sigue utilizando la inspección física para la puntuación de Chequeao.
+
+La migración `0031_vehicle_intelligence` añade la caché y los datos guardados en la inspección. Aplica `alembic upgrade head` antes de desplegar la API y los workers que generan el PDF.

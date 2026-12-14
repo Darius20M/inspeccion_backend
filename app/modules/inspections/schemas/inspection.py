@@ -14,13 +14,13 @@ from pydantic import (
 from app.modules.auth.schemas.authentication import Input
 from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.inspections.models.inspection import MAX_EVIDENCE
+from app.modules.vehicles.schemas.intelligence import VehicleDetails, VehicleFinding, VehicleIntelligence, VehicleVin
 
 FieldKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Observation = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Notes = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Revision = Annotated[int, Field(strict=True, ge=1)]
-VehicleVin = Annotated[str, StringConstraints(pattern=r"^[A-HJ-NPR-Z0-9]{17}$")]
 OdometerKm = Annotated[int, Field(strict=True, ge=0, le=100_000_000)]
 
 
@@ -62,11 +62,6 @@ class DraftUpdate(Input):
     vin: VehicleVin | None = None
     odometer_km: OdometerKm | None = None
 
-    @field_validator("vin", mode="before")
-    @classmethod
-    def normalize_vin(cls, value):
-        return value.strip().upper() if isinstance(value, str) else value
-
     @model_validator(mode="after")
     def require_changes(self):
         if not self.answers and not {"notes", "vin", "odometer_km"}.intersection(self.model_fields_set):
@@ -88,6 +83,9 @@ class InspectionView(BaseModel):
     notes: str | None
     vin: str | None
     odometer_km: int | None
+    vehicle_intelligence: VehicleIntelligence | None = None
+    customer_vehicle_details: VehicleDetails | None = None
+    related_vehicle_findings: list[VehicleFinding] = Field(default_factory=list)
     started_at: datetime
     submitted_at: datetime | None
     verified_photos: int

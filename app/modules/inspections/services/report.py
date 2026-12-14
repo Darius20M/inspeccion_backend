@@ -32,6 +32,8 @@ from app.modules.inspections.services.inspection import (
 from app.modules.requests.repositories.inspection_request import request_records
 from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import photo_key, unavailable_storage
+from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
+from app.modules.vehicles.services.intelligence_data import related_findings
 
 CHECK_LABELS = {"pass": "Conforme", "fail": "Requiere atención", "not_applicable": "No aplica"}
 MAX_REPORT_ATTEMPTS = 6
@@ -111,6 +113,54 @@ def thumbnail(evidence: Evidence) -> PdfImage:
     return PdfImage(buffer, width=width * scale, height=height * scale, hAlign="LEFT")
 
 
+def intelligence_sections(inspection: Inspection, template: InspectionTemplate):
+    info = VehicleIntelligence.model_validate(inspection.vehicle_intelligence)
+    yield "Identificación vehicular", [
+        " ".join(str(value) for value in (info.make, info.model, info.year, info.details.trim) if value),
+        f"VIN {info.vin} · Formato del VIN válido",
+        *[f"{item.label}: {item.value}" for item in info.identity],
+    ]
+    client_details = inspection.customer_vehicle_details or {}
+    yield "Datos indicados por el cliente", [
+        f"{label}: {client_details[key]}" for key, label in (
+            ("trim", "Versión"), ("body", "Carrocería"), ("fuel", "Combustible"), ("engine", "Motorización"),
+            ("transmission", "Transmisión"), ("drive", "Tracción"),
+        ) if client_details.get(key)
+    ]
+    yield "Especificaciones técnicas", [
+        f"{item.label}: {item.value}" + (f" · Referencia de prueba NHTSA: {item.reference}" if item.reference else "")
+        for item in info.specifications
+    ]
+    yield "Seguridad del modelo (NHTSA)", ([info.rating_variant] if info.rating_variant and info.ratings else []) + [
+        f"{item.label}: {item.stars}/5" for item in info.ratings
+    ]
+    yield "Equipamiento reportado de fábrica", [f"{item.label}: {item.value}" for item in info.factory_equipment]
+    yield "Consumo estimado según datos de referencia de la EPA", [f"{item.label}: {item.value}" for item in info.consumption]
+    campaigns = []
+    for item in info.recalls:
+        year = f" ({item.year})" if item.year else ""
+        campaigns.append(f"{item.component} · {item.code}{year}")
+        campaigns.extend(value for value in (item.summary, item.risk, item.remedy) if value)
+        if item.superseded_by:
+            campaigns.append(f"Sustituida por {item.superseded_by}")
+    if campaigns:
+        campaigns.append("Verifica la aplicabilidad y el estado de reparación mediante el VIN en el sitio de NHTSA.")
+    yield "Campañas de seguridad del modelo", campaigns
+    complaints = [f"{item.component}: {item.count} reportes" for item in info.complaints]
+    if complaints:
+        complaints.append("Reportes de propietarios del mismo modelo y año. No son fallas confirmadas del vehículo inspeccionado.")
+    yield "Antecedentes técnicos del modelo", complaints
+    labels = {"pass": "Verificado sin anomalías", "fail": "Anomalía detectada", "unverified": "No verificado"}
+    findings = []
+    for item in related_findings(info, template.fields, inspection.answers):
+        context = [f"Campañas {', '.join(item.recall_codes)} · Aplicabilidad pendiente de confirmar"] if item.recall_codes else []
+        if item.complaints is not None:
+            context.append(f"{item.complaints} reportes del modelo")
+        findings.append(f"{item.component}: {labels[item.result]} · {' · '.join(context)}")
+    yield "Hallazgos relacionados", findings
+    yield "Fuentes", [f"{', '.join(info.sources)} · Consulta {info.checked_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"]
+
+
 def build_report(
     inspection: Inspection, template: InspectionTemplate, report: InspectionReport,
     provider_name: str, evaluator_name: str, photos: list[Evidence],
@@ -150,6 +200,18 @@ def build_report(
     for index, evidence in enumerate(photos, start=1):
         add_line(f"Foto {index}" + (f" · {evidence.caption}" if evidence.caption else ""))
         story.extend((thumbnail(evidence), Spacer(1, 8)))
+    if inspection.vehicle_intelligence:
+        story.append(Paragraph("Inteligencia vehicular", styles["Heading2"]))
+        add_line("Información técnica y antecedentes del modelo, obtenidos de fuentes externas.")
+        add_line("La validación describe la estructura del VIN. La inspección física se informa por separado.")
+        for title, lines in intelligence_sections(inspection, template):
+            if lines:
+                story.append(Paragraph(escape(title), styles["Heading3"]))
+                for line in lines:
+                    add_line(line)
+        lookup_url = inspection.vehicle_intelligence.get("recall_check_url")
+        if lookup_url and inspection.vin and lookup_url == f"https://www.nhtsa.gov/recalls?vin={inspection.vin}":
+            story.append(Paragraph(f'<link href="{lookup_url}" color="#183451">Consultar VIN en NHTSA</link>', body))
 
     output = BytesIO()
     document = SimpleDocTemplate(output, pagesize=A4, title="Informe de inspección vehicular",

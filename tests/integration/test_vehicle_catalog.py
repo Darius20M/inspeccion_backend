@@ -56,16 +56,22 @@ def test_catalog_paginates_searches_and_uses_server_category_for_quotes(dispatch
     assert UUID(result["vehicle_class_id"]) != UUID(slot["vehicle_class_id"])
 
     customer = actors["customer"]
-    checkout.publish(client, actors, slot, "home")
     criteria = {
         **slot, "modality": "home", "timing": "scheduled", "channel": "automatic", "location": checkout.LOCATION,
         "vehicle_model_id": str(model_id), "vehicle_year": 2018,
     }
+    with_vin = {**criteria, "vin": "JTDBU4EE9B9123456"}
+    for request in (criteria, with_vin):
+        unavailable = call(client, "/checkout-quotes", request, auth=customer)
+        assert unavailable.status_code == 409 and unavailable.json()["code"] == "CHECKOUT_POLICY_REQUIRED"
+    checkout.publish(client, actors, slot, "home")
     mismatch = call(client, "/checkout-quotes", {**criteria, "vehicle_model_id": result["id"]}, auth=customer)
     assert mismatch.status_code == 422 and mismatch.json()["code"] == "VEHICLE_MODEL_CATEGORY_MISMATCH"
     blank_year = call(client, "/checkout-quotes", {**criteria, "vehicle_year": None}, auth=customer)
     assert blank_year.status_code == 422
     quote = expect(call(client, "/checkout-quotes", criteria, auth=customer), 201)
+    vin_quote = expect(call(client, "/checkout-quotes", with_vin, auth=customer), 201)
+    assert vin_quote["price"] == quote["price"]
     confirmed = expect(checkout.confirm(client, quote["id"], customer), 201)
     assert confirmed["vehicle_description"] == "Toyota Corolla 2018"
     [scheduled_card] = expect(call(client, "/me/scheduled-checkouts", auth=customer, method="GET"))

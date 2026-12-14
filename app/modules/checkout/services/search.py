@@ -39,6 +39,7 @@ from app.modules.pricing.services.quote import (
 from app.modules.providers.models.provider import Provider
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.repositories.catalog import published_models
+from app.modules.vehicles.services.intelligence import cached_intelligence
 
 MAX_CANDIDATES = 36
 
@@ -315,6 +316,8 @@ async def preview(
     prices = [price_match(rules, data, match, automatic=automatic, extras=data.extras) for match in matches]
     price = max(prices, key=lambda item: item.total_minor)
     details = data.model_dump(mode="json")
+    if data.vin is not None:
+        details["vehicle_intelligence"] = await cached_intelligence(db, data.vin)
     if data.modality == "center" and automatic:
         details["price_is_maximum"] = any(item.total_minor < price.total_minor for item in prices)
     details["extras"] = sorted(data.extras)

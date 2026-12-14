@@ -9,6 +9,7 @@ from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
 from app.modules.bookings.services.journey import read_journey
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
+from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
 from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.inspections.models.report import InspectionReport
 from app.modules.inspections.repositories.inspection import InspectionAccess
@@ -20,6 +21,9 @@ from app.modules.inspections.schemas.inspection import (
 )
 from app.modules.payments.services.payment import capture_request
 from app.modules.storage.models.evidence import Evidence
+from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
+from app.modules.vehicles.services.intelligence import cached_intelligence, lookup_intelligence
+from app.modules.vehicles.services.intelligence_data import related_findings
 
 CHECK_VALUES = {"pass", "fail", "not_applicable"}
 
@@ -93,9 +97,15 @@ async def start_inspection(db: AsyncSession, access: InspectionAccess, actor_id:
     template = await current_template(db, record.rate.service_type_id)
     service = await db.get(ServiceType, record.rate.service_type_id)
     vehicle = await db.get(VehicleClass, record.rate.vehicle_class_id)
+    checkout_details = await db.scalar(
+        select(CheckoutQuote.details).join(CheckoutOffer, CheckoutOffer.checkout_id == CheckoutQuote.id)
+        .where(CheckoutOffer.booking_quote_id == record.quote.id),
+    ) or {}
     inspection = Inspection(
         booking_id=record.booking.id, template_id=template.id, service_name=service.name,
         vehicle_class_name=vehicle.name, status="draft", answers={}, revision=1, started_at=timestamp,
+        vin=checkout_details.get("vin"), vehicle_intelligence=checkout_details.get("vehicle_intelligence"),
+        customer_vehicle_details=checkout_details.get("vehicle_details"),
     )
     record.block.status = "in_progress"
     db.add(inspection)
@@ -122,10 +132,13 @@ async def evidence_count(db: AsyncSession, inspection_id: UUID, status: str) -> 
 async def view_inspection(db: AsyncSession, inspection: Inspection) -> InspectionView:
     template = await db.get(InspectionTemplate, inspection.template_id)
     report = await get_latest_report(db, inspection.id) if inspection.status == "submitted" else None
+    info = VehicleIntelligence.model_validate(inspection.vehicle_intelligence) if inspection.vehicle_intelligence else None
     return InspectionView(
         id=inspection.id, booking_id=inspection.booking_id, status=inspection.status, revision=inspection.revision,
         template=template_view(template), answers=inspection.answers, notes=inspection.notes,
         vin=inspection.vin, odometer_km=inspection.odometer_km,
+        vehicle_intelligence=info, customer_vehicle_details=inspection.customer_vehicle_details,
+        related_vehicle_findings=related_findings(info, template.fields, inspection.answers) if info and report else [],
         started_at=inspection.started_at.astimezone(UTC),
         submitted_at=inspection.submitted_at.astimezone(UTC) if inspection.submitted_at else None,
         verified_photos=await evidence_count(db, inspection.id, "verified"),
@@ -156,8 +169,10 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
     inspection.answers = answers
     if "notes" in data.model_fields_set:
         inspection.notes = data.notes
-    if "vin" in data.model_fields_set:
+    if "vin" in data.model_fields_set and inspection.vin != data.vin:
         inspection.vin = data.vin
+        inspection.vehicle_intelligence = await cached_intelligence(db, data.vin) if data.vin else None
+        inspection.customer_vehicle_details = None
     if "odometer_km" in data.model_fields_set:
         inspection.odometer_km = data.odometer_km
     inspection.revision += 1
@@ -182,6 +197,9 @@ async def submit_inspection(
     if await evidence_count(db, inspection.id, "verified") < template.required_photos:
         raise HTTPException(422, detail={"code": "INSPECTION_PHOTOS_REQUIRED",
                                          "required_photos": template.required_photos})
+    if inspection.vin and inspection.vehicle_intelligence is None:
+        _, info = await lookup_intelligence(db, inspection.vin)
+        inspection.vehicle_intelligence = info.model_dump(mode="json") if info else None
     await capture_request(db, access.record.request.id)
     timestamp = now()
     inspection.status = "submitted"

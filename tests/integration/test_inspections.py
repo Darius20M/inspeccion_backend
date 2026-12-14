@@ -18,10 +18,16 @@ from app.modules.inspections.models.report import InspectionReport
 from app.modules.inspections.services import inspection as inspection_service
 from app.modules.inspections.services import report as report_service
 from app.modules.inspections.services.report import render_pending_report
+from app.modules.providers.models.provider import Provider
 from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import clean_evidence
 from app.modules.users.models.user import CustomerProfile
+from app.modules.vehicles.models.intelligence import VinLookupCache
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.services import intelligence as vehicle_lookup
+from app.modules.vehicles.services.intelligence_data import normalize_intelligence
 from tests.integration import test_company_bookings as bookings_test
+from tests.integration import test_checkout as checkout_test
 from tests.integration import test_independent_dispatch as dispatch_test
 from tests.integration.test_authentication import call
 from tests.integration.test_catalog_pricing import expect
@@ -116,6 +122,15 @@ def test_inspection_details_only_include_customer_contact_for_the_assigned_evalu
 
 def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_offer, fake_storage, monkeypatch):
     client, run, ids, actor, company_id, local, _, _ = company_offer
+
+    async def decode_inspected_vin(vin):
+        assert vin == "JM3KFACM9L0123456"
+        data = normalize_intelligence({"valid": True, "vin": vin, "vehicle": {
+            "make": "Mazda", "model": "CX-5", "year": 2020,
+        }}, vin, now())
+        return "found", data
+
+    monkeypatch.setattr(vehicle_lookup, "upstream_lookup", decode_inspected_vin)
     _, request = quote_and_submit(client, local, actor["customer"])
     booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{request['id']}/assign",
                           {"evaluator_id": str(ids["team"])}, auth=actor["owner"]), 201)
@@ -269,8 +284,97 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     text = "".join(page.extract_text() for page in pdf.pages)
     assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text
     assert "VIN: JM3KFACM9L0123456" in text and "Kilometraje observado: 42100 km" in text
+    assert "Inteligencia vehicular" in text and "Mazda CX-5 2020" in text
     assert any(page.images for page in pdf.pages)
     assert expect(call(client, endpoint, method="GET", auth=actor["owner"]))["report_status"] == "ready"
+
+
+def test_checkout_reuses_decoded_vin_and_freezes_published_data(company_offer, fake_storage, monkeypatch):
+    client, run, ids, actor, company_id, local, _, _ = company_offer
+    monkeypatch.setenv("PAYMENT_SIMULATION_ENABLED", "true")
+    get_settings.cache_clear()
+    vin = "5NPLM4AG7MH009968"
+    model_id = uuid4()
+
+    async def catalog_fixture(db):
+        db.add(VehicleModel(id=model_id, make="Hyundai", model="Elantra", category_code="sedan",
+                            priority=1, search_text="hyundai elantra"))
+        provider = await db.get(Provider, UUID(local["provider_id"]))
+        return str(provider.market_id)
+
+    market_id = run(catalog_fixture)
+    requests = []
+
+    async def fetch(code):
+        requests.append(code)
+        if code != vin:
+            return "unavailable", None
+        return "found", normalize_intelligence({
+            "valid": True, "vin": vin, "vehicle": {"make": "Hyundai", "model": "Elantra", "year": 2021, "trim": "SEL"},
+            "fuel_economy": {"available": False, "mpg_range": {"unit": "mpg", "city": {"min": 31, "max": 33}}},
+            "photos": {"items": [
+                {"phase": "post_test", "model_year": 2021, "thumbnail_url": "https://mcp.vin/nhtsa-photos/9/post.webp"},
+                {"phase": "pre_test", "model_year": 2021, "thumbnail_url": "https://mcp.vin/nhtsa-photos/9/pre.webp"},
+            ]},
+            "recalls": {"recalls": [{"campaign_number": "24V879000", "component": "BACK OVER PREVENTION: SENSING SYSTEM: CAMERA",
+                                    "report_received_date": "2024-11-21"}]},
+            "complaints": {"top_components": [{"component": "ELECTRICAL SYSTEM", "count": 31}]},
+        }, code, now())
+
+    monkeypatch.setattr(vehicle_lookup, "upstream_lookup", fetch)
+    path = "/vehicle-intelligence/lookup"
+    assert call(client, path, {"vin": vin}).status_code == 401
+    assert call(client, path, {"vin": "invalid"}, auth=actor["customer"]).status_code == 422
+    decoded = expect(call(client, path, {"vin": vin.lower()}, auth=actor["customer"]))
+    assert decoded["status"] == "found" and decoded["catalog_model"]["id"] == str(model_id)
+    assert decoded["intelligence"]["consumption"] == [{"label": "Ciudad", "value": "31–33 MPG"}]
+    assert decoded["intelligence"]["photo_url"].endswith("/pre.webp")
+    assert expect(call(client, path, {"vin": vin}, auth=actor["customer"])) == decoded
+    missing = "1HGCM82633A004352"
+    for _ in range(2):
+        assert expect(call(client, path, {"vin": missing}, auth=actor["customer"])) == {"status": "unavailable"}
+    assert requests == [vin, missing]
+
+    slot = {**local, "market_id": market_id}
+    checkout_test.publish(client, actor, slot, "center")
+    quote = expect(call(client, "/checkout-quotes", {
+        **slot, "location": checkout_test.LOCATION, "timing": "scheduled", "channel": "direct",
+        "vehicle_model_id": str(model_id), "vehicle_year": 2021, "vin": vin, "vehicle_details": {"trim": "SE"},
+    }, auth=actor["customer"]), 201)
+    checkout = expect(checkout_test.confirm(client, quote["id"], actor["customer"]), 201)
+    booking = expect(call(client, f"/companies/{company_id}/inspection-requests/{checkout['request_id']}/assign",
+                          {"evaluator_id": str(ids["team"])}, auth=actor["owner"]), 201)
+    expect(call(client, f"/admin/service-types/{local['service_type_id']}/inspection-templates", {
+        "title": "Precompra", "fields": [{"key": "backup_camera", "label": "Cámara de reversa", "kind": "check"}],
+    }, auth=actor["admin"]))
+    inspection_time = datetime.fromisoformat(local["starts_at"]) + timedelta(seconds=1)
+    monkeypatch.setattr(inspection_service, "now", lambda: inspection_time)
+    booking_path = f"/bookings/{booking['id']}/inspection"
+    draft = expect(call(client, booking_path + "/start", auth=actor["team"]), 201)
+    assert draft["vin"] == vin and draft["vehicle_intelligence"]["details"]["trim"] == "SEL"
+    assert draft["customer_vehicle_details"]["trim"] == "SE"
+    assert call(client, booking_path, method="GET", auth=actor["outsider"]).status_code == 404
+    inspection_path = f"/inspections/{draft['id']}"
+    saved = expect(call(client, inspection_path, {"revision": 1, "answers": {
+        "backup_camera": {"value": "pass"},
+    }}, auth=actor["team"], method="PATCH"))
+    delivered = expect(call(client, inspection_path + "/submit", {"revision": saved["revision"]}, auth=actor["team"]))
+    assert delivered["related_vehicle_findings"][0]["result"] == "pass"
+    assert delivered["related_vehicle_findings"][0]["recall_codes"] == ["24V879000"]
+    assert requests == [vin, missing]
+
+    async def replace_cached_trim(db):
+        row = await db.get(VinLookupCache, vin)
+        row.intelligence = {**row.intelligence, "details": {"trim": "Limited"}}
+
+    run(replace_cached_trim)
+    read = expect(call(client, booking_path, method="GET", auth=actor["customer"]))
+    assert read["vehicle_intelligence"]["details"]["trim"] == "SEL"
+    monkeypatch.setattr(report_service, "now", lambda: inspection_time)
+    assert run(render_pending_report)
+    report_key = next(key for key in fake_storage if key.endswith(".pdf"))
+    pdf = PdfReader(BytesIO(fake_storage[report_key]))
+    assert "24V879000" in " ".join(page.extract_text() for page in pdf.pages)
 
 
 def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monkeypatch):

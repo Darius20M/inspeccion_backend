@@ -51,6 +51,8 @@ class Inspection(Base):
     answers: Mapped[dict] = mapped_column(JSONB)
     notes: Mapped[str | None] = mapped_column(String(2000))
     vin: Mapped[str | None] = mapped_column(String(17))
+    vehicle_intelligence: Mapped[dict | None] = mapped_column(JSONB)
+    customer_vehicle_details: Mapped[dict | None] = mapped_column(JSONB)
     odometer_km: Mapped[int | None]
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

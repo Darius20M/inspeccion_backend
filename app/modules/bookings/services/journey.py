@@ -12,11 +12,11 @@ from app.integrations.maps.client import Point
 from app.modules.bookings.journey_status import journey_status
 from app.modules.bookings.models.booking import Booking
 from app.modules.bookings.models.journey import BookingJourney
-from app.modules.bookings.schemas.journey import JourneyFix, JourneyRouteView, JourneyStep, JourneyView
+from app.modules.bookings.schemas.journey import JourneyFix, JourneyInspectionProgress, JourneyRouteView, JourneyStep, JourneyView
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.eligibility.schemas.coverage import Coordinates
-from app.modules.inspections.models.inspection import Inspection
+from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.markets.models.market import Market
 from app.modules.notifications.services.push import enqueue_push
 from app.modules.pricing.models.rate import Quote
@@ -49,6 +49,7 @@ class Journey:
     scheduled_timezone: str | None = None
     immediate: bool = False
     entrance_instructions: str | None = None
+    inspection_progress: JourneyInspectionProgress | None = None
 
     @property
     def home(self) -> bool:
@@ -152,12 +153,15 @@ class Journey:
             center=self.record.quote.center_snapshot if not self.home else None,
             entrance_instructions=self.entrance_instructions if self.customer and destination and not self.home else None,
             inspection_id=self.inspection.id if self.inspection else None,
+            inspection_progress=self.inspection_progress if status == "in_progress" and self.customer else None,
             timeline=steps,
             route=self.route,
         )
 
 
-async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lock: bool = False) -> Journey:
+async def read_journey(
+    db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lock: bool = False, include_progress: bool = False,
+) -> Journey:
     customer = Quote.customer_id == actor_id
     evaluator = assigned_evaluator_access(actor_id)
     query = request_records().add_columns(Inspection, BookingJourney, customer, evaluator, Center.entrance_instructions).outerjoin(
@@ -182,6 +186,15 @@ async def read_journey(db: AsyncSession, booking_id: UUID, actor_id: UUID, *, lo
         journey.scheduled_timezone = market.timezone
     if checkout and checkout.status == "awaiting_customer":
         raise HTTPException(409, detail={"code": "CUSTOMER_ACCEPTANCE_REQUIRED"})
+    inspection = journey.inspection
+    if (include_progress and journey.customer and journey.record.request.status == "confirmed"
+            and inspection and inspection.status == "draft"):
+        fields = await db.scalar(select(InspectionTemplate.fields).where(InspectionTemplate.id == inspection.template_id))
+        if fields:
+            journey.inspection_progress = JourneyInspectionProgress(
+                recorded=sum(field["key"] in inspection.answers for field in fields),
+                total=len(fields),
+            )
     if checkout:
         offer = await db.scalar(select(CheckoutOffer).where(
             CheckoutOffer.checkout_id == checkout.id, CheckoutOffer.status == "accepted",

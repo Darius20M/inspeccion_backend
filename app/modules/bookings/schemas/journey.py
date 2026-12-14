@@ -41,6 +41,11 @@ class JourneyRouteView(BaseModel):
     points: list[Coordinates]
 
 
+class JourneyInspectionProgress(BaseModel):
+    recorded: int
+    total: int
+
+
 class JourneyView(BaseModel):
     booking_id: UUID
     modality: Literal["home", "center"]
@@ -58,6 +63,7 @@ class JourneyView(BaseModel):
     center: QuoteCenter | None = None
     entrance_instructions: str | None = None
     inspection_id: UUID | None
+    inspection_progress: JourneyInspectionProgress | None = None
     timeline: list[JourneyStep]
     route: JourneyRouteView | None = None
 

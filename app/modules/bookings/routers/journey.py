@@ -52,7 +52,7 @@ async def checkout_availability(data: SearchInput, db: Database, identity: Curre
 
 @router.get("/bookings/{booking_id}/journey", response_model=JourneyView)
 async def journey_state(booking_id: UUID, db: Database, identity: CurrentUser):
-    journey = await read_journey(db, booking_id, identity.user.id)
+    journey = await read_journey(db, booking_id, identity.user.id, include_progress=True)
     return journey.view(now())
 
 

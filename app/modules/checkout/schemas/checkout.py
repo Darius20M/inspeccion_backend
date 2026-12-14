@@ -10,6 +10,7 @@ from app.modules.payments.schemas.payment import TestCardCode
 from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MINOR
 from app.modules.pricing.schemas.rate import Modality, QuoteCenter
 from app.modules.requests.schemas.inspection_request import CancellationView, CancelRequest
+from app.modules.vehicles.schemas.intelligence import VehicleDetails, VehicleVin
 
 Bps = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 Amount = Annotated[int, Field(ge=0, le=MAX_BASE_MINOR, strict=True)]
@@ -103,6 +104,8 @@ class CheckoutInput(SearchInput):
     vehicle_description: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     vehicle_model_id: UUID | None = None
     vehicle_year: Annotated[int, Field(strict=True, ge=1886)] | None = None
+    vin: VehicleVin | None = None
+    vehicle_details: VehicleDetails | None = None
     extras: set[Tag] = Field(default_factory=set, max_length=12)
 
     @model_validator(mode="after")

@@ -6,12 +6,22 @@ from fastapi.responses import RedirectResponse
 
 from app.api.dependencies import Database
 from app.integrations.storage.client import StorageUnavailable
-from app.modules.auth.services.authorization import auth_ip_budget
+from app.modules.auth.repositories.authentication import limit
+from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.vehicles.repositories.catalog import model_page
+from app.modules.vehicles.schemas.intelligence import VinLookup, VinLookupView
 from app.modules.vehicles.schemas.vehicle import VehicleModelPage, VehicleModelView
 from app.modules.vehicles.services.catalog_photos import PHOTO_PATH, photo_url, signed_photo_url
+from app.modules.vehicles.services.intelligence import lookup_view
 
 router = APIRouter(tags=["vehicle catalog"])
+
+
+@router.post("/vehicle-intelligence/lookup", response_model=VinLookupView, response_model_exclude_none=True,
+             dependencies=[Depends(auth_ip_budget)])
+async def decode_vehicle(data: VinLookup, db: Database, identity: CurrentUser):
+    await limit(db, "vehicle_lookup_user", str(identity.user.id), 12, 60)
+    return await lookup_view(db, data.vin)
 
 
 @router.get("/vehicle-models", response_model=VehicleModelPage, dependencies=[Depends(auth_ip_budget)])
