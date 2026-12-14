@@ -178,9 +178,22 @@ def test_evaluator_profile_persists_and_is_private(marketplace):
     client, _, _, actors, *_ = marketplace
     path = "/evaluator/profile"
     evaluator = actors["independent"]
+    workspace = path + "/workspace"
+    defaults = {"shortcuts": ["agenda", "earnings", "inspections"]}
+    assert expect(call(client, workspace, auth=evaluator, method="GET")) == defaults
+    for invalid in (["agenda", "agenda"], ["customer"]):
+        assert call(client, workspace, {"shortcuts": invalid}, auth=evaluator, method="PUT").status_code == 422
+    pins = {"shortcuts": ["notifications", "agenda", "settings"]}
+    assert expect(call(client, workspace, pins, auth=evaluator, method="PUT")) == pins
     assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": None}
     profile = {"full_name": "Evaluador de prueba", "phone": "8090000000", "city": "Santo Domingo", "bio": "Precompra"}
     saved = expect(call(client, path, profile, auth=evaluator, method="PUT"))
+    assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": saved}
+    assert expect(call(client, workspace, auth=evaluator, method="GET")) == pins
+    assert expect(call(client, workspace, auth=actors["other"], method="GET")) == defaults
+    assert call(client, workspace, pins, auth=actors["customer"], method="PUT").status_code == 403
+    assert expect(call(client, workspace, {"shortcuts": []}, auth=evaluator, method="PUT")) == {"shortcuts": []}
+    assert expect(call(client, workspace, auth=evaluator, method="GET")) == {"shortcuts": []}
     assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": saved}
     assert expect(call(client, path, auth=actors["other"], method="GET")) == {"details": None}
     assert call(client, path, auth=actors["customer"], method="GET").status_code == 403

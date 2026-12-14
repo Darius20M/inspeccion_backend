@@ -1,9 +1,9 @@
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.api.dependencies import Database
 from app.modules.auth.schemas.authentication import Input
@@ -28,6 +28,26 @@ class ProfileResponse(BaseModel):
     details: PersonalDetails | None
 
 
+Shortcut = Literal["agenda", "earnings", "inspections", "search", "notifications", "profile", "bank", "coverage", "settings"]
+DEFAULT_SHORTCUTS: list[Shortcut] = ["agenda", "earnings", "inspections"]
+SHORTCUTS_KEY = "workspace_shortcuts"
+
+
+class WorkspaceShortcuts(Input):
+    shortcuts: Annotated[list[Shortcut], Field(max_length=9)]
+
+    @field_validator("shortcuts")
+    @classmethod
+    def unique_shortcuts(cls, value: list[Shortcut]) -> list[Shortcut]:
+        if len(set(value)) != len(value):
+            raise ValueError("Workspace shortcuts must be unique")
+        return value
+
+
+def personal_details(row: EvaluatorProfile) -> dict | None:
+    return {key: value for key, value in (row.personal_details or {}).items() if key != SHORTCUTS_KEY} or None
+
+
 async def profile(db: Database, user_id: UUID, *, lock: bool = False) -> EvaluatorProfile:
     row = await db.get(EvaluatorProfile, user_id, with_for_update=lock)
     if row is None or row.status != "approved":
@@ -38,7 +58,7 @@ async def profile(db: Database, user_id: UUID, *, lock: bool = False) -> Evaluat
 @router.get("", response_model=ProfileResponse, response_model_exclude_unset=True)
 async def read_profile(db: Database, identity: CurrentUser):
     row = await profile(db, identity.user.id)
-    return {"details": row.personal_details}
+    return {"details": personal_details(row)}
 
 
 @router.put("", response_model=PersonalDetails, response_model_exclude_unset=True)
@@ -50,4 +70,18 @@ async def save_profile(data: PersonalDetails, db: Database, identity: CurrentUse
         details["photo"] = (await asyncio.to_thread(sanitize_profile_photo, data.photo, "EVALUATOR_PROFILE_PHOTO_INVALID")
                             if data.photo is not None else None)
     row.personal_details = {**(row.personal_details or {}), **details}
-    return row.personal_details
+    return personal_details(row)
+
+
+@router.get("/workspace", response_model=WorkspaceShortcuts)
+async def read_workspace(db: Database, identity: CurrentUser):
+    row = await profile(db, identity.user.id)
+    return {"shortcuts": (row.personal_details or {}).get(SHORTCUTS_KEY, DEFAULT_SHORTCUTS)}
+
+
+@router.put("/workspace", response_model=WorkspaceShortcuts)
+async def save_workspace(data: WorkspaceShortcuts, db: Database, identity: CurrentUser):
+    user = await confirm_current_session(db, identity)
+    row = await profile(db, user.id, lock=True)
+    row.personal_details = {**(row.personal_details or {}), SHORTCUTS_KEY: data.shortcuts}
+    return data
