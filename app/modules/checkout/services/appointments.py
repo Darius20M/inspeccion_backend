@@ -2,11 +2,13 @@ from datetime import UTC
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
+from app.modules.bookings.journey_status import journey_status
 from app.modules.bookings.models.booking import Booking
+from app.modules.bookings.models.journey import BookingJourney
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote
@@ -65,18 +67,29 @@ def checkout_activity_at():
 
 
 def customer_appointment_rows(timing: Timing | None):
+    payment_at = select(func.max(PaymentEntry.created_at)).where(
+        PaymentEntry.checkout_id == Payment.checkout_id,
+        or_((Payment.status == "authorized") & (PaymentEntry.kind == "authorization"),
+            (Payment.status == "captured") & PaymentEntry.kind.in_(("capture", "cancellation_fee")),
+            (Payment.status == "released") & (PaymentEntry.kind == "release"),
+            (Payment.status == "refunded") & (PaymentEntry.kind == "refund")),
+    ).correlate(Payment).scalar_subquery()
     return appointments(timing).outerjoin(
         CheckoutOffer, (CheckoutOffer.checkout_id == Checkout.id) & (CheckoutOffer.status == "accepted"),
     ).outerjoin(VehicleModel, checkout_vehicle()).join(
         VehicleClass, VehicleClass.id == CheckoutPolicy.vehicle_class_id,
-    ).outerjoin(Payment, Payment.checkout_id == Checkout.id).add_columns(
+    ).outerjoin(Payment, Payment.checkout_id == Checkout.id).outerjoin(
+        BookingJourney, BookingJourney.booking_id == Booking.id,
+    ).add_columns(
         CheckoutOffer, VehicleModel.photo_key, InspectionRequest.status, VehicleClass.code, Payment,
-        checkout_activity_at().label("updated_at"),
+        checkout_activity_at().label("updated_at"), BookingJourney.departed_at, BookingJourney.arrived_at,
+        Inspection.started_at, payment_at.label("payment_at"),
     )
 
 
 def customer_appointment_view(checkout, quote, market, service, booking, inspection_status, center, offer, photo_key,
-                              request_status, vehicle_category, payment, updated_at, *, history: bool) -> ActivityCheckoutView:
+                              request_status, vehicle_category, payment, updated_at, departed_at, arrived_at, started_at,
+                              payment_at, *, history: bool) -> ActivityCheckoutView:
     status = checkout.status
     if status == "awaiting_assignment" or (status == "searching" and quote.timing == "scheduled"):
         status = "pending"
@@ -90,6 +103,10 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
     price = offer.details.get("price", quote.price) if offer else quote.price
     booking_visible = status in {"assigned", "completed"} or (history and status == "cancelled")
     evaluator_visible = booking_visible or status == "awaiting_customer"
+    stage = journey_status(inspection_status=inspection_status, departed=departed_at is not None,
+                           arrived=arrived_at is not None) if status == "assigned" and booking else None
+    stage_at = {"assigned": booking.confirmed_at, "en_route": departed_at, "arrived": arrived_at,
+                "in_progress": started_at}.get(stage) if stage else None
     return ActivityCheckoutView(
         id=checkout.id, starts_at=quote.starts_at, timezone=market.timezone, timing=quote.timing,
         request_id=checkout.request_id,
@@ -100,11 +117,13 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
         price_is_maximum=offer is None and quote.details.get("price_is_maximum", False),
         currency=quote.price["currency"], booking_id=booking.id if booking and booking_visible else None,
         inspection_in_progress=status == "assigned" and inspection_status is not None,
+        journey_status=stage, journey_status_at=stage_at,
         evaluator_name=booking.evaluator_name if booking and evaluator_visible else None,
         center=center,
         updated_at=updated_at,
         payment_summary=ActivityPaymentView(status=payment.status, amount_minor=payment.amount_minor,
-                                            captured_minor=payment.captured_minor, currency=payment.currency) if payment else None,
+                                            captured_minor=payment.captured_minor, currency=payment.currency,
+                                            occurred_at=payment_at) if payment else None,
     )
 
 

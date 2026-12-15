@@ -93,10 +93,23 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     endpoint = path_booking(booking_id)
     state = expect(call(client, endpoint, method="GET", auth=customer))
     assert state["status"] == "assigned"
+
+    def activity_progress(stage, at):
+        summary, = expect(call(client, "/me/activity-checkouts", method="GET", auth=customer))
+        assert summary["booking_id"] == booking_id and summary["journey_status"] == stage
+        assert datetime.fromisoformat(summary["journey_status_at"]) == datetime.fromisoformat(at)
+        assert "position" not in summary and "location" not in summary
+
+    activity_progress("assigned", next(step["at"] for step in state["timeline"] if step["key"] == "assigned"))
+    assert expect(call(client, "/me/activity-checkouts", method="GET", auth=outsider)) == []
+
     def active_stage():
         snapshot = expect(call(client, "/customer/active-state", method="GET", auth=customer))
         reservation = next(row for row in snapshot["reservations"] if row["booking_id"] == booking_id)
         assert "latitude" not in reservation and "position" not in reservation
+        assert reservation["modality"] == modality
+        if reservation["journey_status"] == "arrived":
+            assert datetime.fromisoformat(reservation["journey_status_at"]) == current
         return reservation["journey_status"]
 
     assert active_stage() == "assigned"
@@ -110,6 +123,7 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     en_route = expect(call(client, endpoint + "/location", fix(ORIGIN), method="PUT", auth=publisher))
     assert en_route["status"] == "en_route"
     assert active_stage() == "en_route"
+    activity_progress("en_route", current.isoformat())
     assert en_route["position"] == (ORIGIN if modality == "home" else None)
     if modality == "home":
         assert en_route["position_at"] is not None
@@ -153,6 +167,7 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     arrived = expect(call(client, endpoint + "/location", fix(state["destination"]), method="PUT", auth=publisher))
     assert arrived["status"] == "arrived"
     assert active_stage() == "arrived"
+    activity_progress("arrived", current.isoformat())
     assert arrived["entrance_instructions"] == (entrance if modality == "center" else None)
     assert expect(call(client, endpoint, method="GET", auth=evaluator))["entrance_instructions"] is None
     if modality == "home":
@@ -201,6 +216,7 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     work = expect(call(client, f"/bookings/{booking_id}/inspection/start", auth=evaluator), 201)
     started = expect(call(client, endpoint, method="GET", auth=customer))
     assert started["status"] == "in_progress" and started["inspection_progress"] == {"recorded": 0, "total": 2}
+    activity_progress("in_progress", current.isoformat())
     draft_path = f"/inspections/{work['id']}"
     work = expect(call(client, draft_path, {
         "revision": work["revision"], "answers": {"motor": {"value": "pass"}}, "notes": "Observación del borrador",

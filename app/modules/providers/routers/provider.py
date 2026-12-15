@@ -8,6 +8,7 @@ from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.companies.services.company import company_access
+from app.modules.pricing.schemas.rate import Modality
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import provider_directory_query
 from app.modules.providers.schemas.provider import (
@@ -45,8 +46,10 @@ async def list_directory_cards(
     db: Database, market_id: UUID, after: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=24)] = 12,
     q: Annotated[str, Query(max_length=100)] = "", kind: ProviderKind | None = None,
+    modality: Modality | None = None,
+    min_rating: Annotated[int | None, Query(ge=1, le=5)] = None,
 ):
-    return await directory_page(db, market_id, q, kind, after, limit)
+    return await directory_page(db, market_id, q, kind, after, limit, modality, min_rating)
 
 
 @router.get("/providers/{provider_id}", response_model=ProviderView)

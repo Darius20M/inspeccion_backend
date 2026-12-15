@@ -111,6 +111,8 @@ class ActiveReservationView(BaseModel):
     vehicle_description: str | None = None
     vehicle_photo_url: str | None = None
     journey_status: JourneyStatus | None = None
+    journey_status_at: datetime | None = None
+    modality: Literal["home", "center"] | None = None
 
 
 class ReportView(BaseModel):

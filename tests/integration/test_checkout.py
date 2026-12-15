@@ -703,6 +703,7 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     [card] = expect(call(client, directory, method="GET", auth=customer))["items"]
     assert card["id"] == listed["id"] and card["rating"] == 5 and card["rating_count"] == 1
     assert card["photo"] is None and card["city"] is None
+    assert [item["id"] for item in expect(call(client, directory + "&min_rating=5", method="GET"))["items"]] == [listed["id"]]
     reconciliation = {"reference": captured["reference"], "currency": "DOP", "captured_minor": 222_000}
     assert call(client, payment_path + "/reconcile", {**reconciliation, "captured_minor": 5},
                 auth=admin).status_code == 409
@@ -723,11 +724,12 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     }
     assert sum(row["processor_minor"] for row in refunded["entries"]) == 0
     detail = expect(call(client, f"/me/activity-checkouts/{checkout['id']}", auth=customer, method="GET"))
+    customer_payment = expect(call(client, customer_payment_path, auth=customer, method="GET"))
+    refund_movement = next(row for row in customer_payment["movements"] if row["kind"] == "refund")
     assert detail["payment_summary"] == {
         "status": "refunded", "mode": "simulated", "amount_minor": 222_000,
-        "captured_minor": 222_000, "currency": "DOP",
+        "captured_minor": 222_000, "currency": "DOP", "occurred_at": refund_movement["created_at"],
     }
-    customer_payment = expect(call(client, customer_payment_path, auth=customer, method="GET"))
     assert customer_payment["status"] == "refunded" and customer_payment["receipt_available"] is True
     assert {row["kind"] for row in customer_payment["movements"]} == {"authorization", "capture", "refund"}
     assert all(set(row) == {"kind", "amount_minor", "created_at"} for row in customer_payment["movements"])
@@ -759,8 +761,11 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     async def set_details(db):
         provider = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-0"))
         profile = await db.get(EvaluatorProfile, provider.evaluator_id)
-        profile.personal_details = {"city": "Santo Domingo", "bio": "Inspecciones de precompra", "photo": portrait,
+        profile.personal_details = {"city": "Piántini", "bio": "Inspecciones de precompra", "photo": portrait,
                                     "full_name": "Nombre privado", "phone": "5555555555", "address": "Dirección privada"}
+        other = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-1"))
+        other_profile = await db.get(EvaluatorProfile, other.evaluator_id)
+        other_profile.personal_details = {"city": "reviewer-0"}
         hidden = await db.scalar(select(Provider).where(Provider.display_name == "reviewer-6"))
         hidden.active = False
         return str(hidden.id)
@@ -772,6 +777,17 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     assert len(rest["items"]) == 5 and rest["next_cursor"] is None
     assert hidden_id not in {item["id"] for item in page["items"] + rest["items"]}
     assert expect(call(client, cards_path + "&q=%25", method="GET", auth=customer)) == {"items": [], "next_cursor": None}
+    [local] = expect(call(client, cards_path + "&q=piantini%20reviewer&modality=home", method="GET"))["items"]
+    assert local["city"] == "Piántini" and local["modalities"] == ["home"]
+    assert expect(call(client, cards_path + "&q=privada", method="GET"))["items"] == []
+    assert expect(call(client, cards_path + "&min_rating=4", method="GET"))["items"] == []
+    ranked = expect(call(client, cards_path + "&q=reviewer-0&limit=1", method="GET"))
+    assert [item["id"] for item in ranked["items"]] == [local["id"]]
+    tail = expect(call(client, cards_path + f"&q=reviewer-0&after={ranked['next_cursor']}", method="GET"))
+    assert [item["display_name"] for item in tail["items"]] == ["reviewer-1"]
+    first_match = expect(call(client, cards_path + "&q=reviewer&limit=1", method="GET"))
+    ranked_rest = expect(call(client, cards_path + f"&q=reviewer&after={first_match['next_cursor']}", method="GET"))
+    assert len(ranked_rest["items"]) == 5
     [first] = expect(call(client, directory + "&limit=1", method="GET", auth=customer))
     others = expect(call(client, directory + f"&after={first['id']}", method="GET", auth=customer))
     assert len(others) == 5 and first not in others
@@ -781,11 +797,11 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     [provider] = expect(call(client, directory + "&q=REVIEWER-0", method="GET", auth=customer))
     path = f"/providers/{provider['id']}"
     profile = expect(call(client, path + "/profile", method="GET", auth=customer))
-    assert profile["city"] == "Santo Domingo" and profile["rating_count"] == 0
+    assert profile["city"] == "Piántini" and profile["rating_count"] == 0
     assert all(key not in profile for key in ("full_name", "phone", "address", "evaluator_id"))
     rates = expect(call(client, path + "/rates", method="GET", auth=customer))
     assert {rate["modality"] for rate in rates} == {"home", "center"}
-    [card] = expect(call(client, cards_path + "&q=REVIEWER-0", method="GET", auth=customer))["items"]
+    card = expect(call(client, cards_path + "&q=REVIEWER-0", method="GET", auth=customer))["items"][0]
     assert card["id"] == provider["id"] and card["city"] == profile["city"]
     assert card["rating"] is None and card["rating_count"] == 0
     assert set(card["modalities"]) == {rate["modality"] for rate in rates}

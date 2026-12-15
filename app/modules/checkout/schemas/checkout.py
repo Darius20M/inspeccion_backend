@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
 from app.modules.auth.schemas.authentication import Input
+from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.payments.schemas.payment import TestCardCode
 from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MINOR
@@ -319,6 +320,7 @@ class ActivityPaymentView(BaseModel):
     amount_minor: int
     captured_minor: int
     currency: str
+    occurred_at: datetime | None = None
 
 
 class ActivityCheckoutView(CustomerCheckoutFields):
@@ -326,6 +328,8 @@ class ActivityCheckoutView(CustomerCheckoutFields):
     status: Literal["pending", "searching", "awaiting_customer", "assigned", "cancelled", "unfulfilled", "completed"]
     request_id: UUID | None
     inspection_in_progress: bool = False
+    journey_status: JourneyStatus | None = None
+    journey_status_at: datetime | None = None
     vehicle_category: str | None = None
     payment_summary: ActivityPaymentView | None = None
     updated_at: datetime | None = None

@@ -34,6 +34,8 @@ def customer_reservation_status(user_id: UUID):
 
 async def active_reservations(db: AsyncSession, user_id: UUID):
     in_progress = Inspection.status == "draft"
+    travelling = or_(BookingJourney.departed_at.is_not(None), BookingJourney.arrived_at.is_not(None))
+    upcoming_or_travelling = or_(Quote.starts_at >= func.now(), and_(travelling, Quote.ends_at >= func.now()))
     reservation_checkout = aliased(Checkout)
     statement = (
         customer_reservation_status(user_id)
@@ -46,12 +48,15 @@ async def active_reservations(db: AsyncSession, user_id: UUID):
             func.coalesce(Inspection.started_at, Quote.starts_at).label("display_at"),
             case((in_progress, "in_progress"), else_="scheduled").label("status"),
             CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
+            ProviderRate.modality,
             VehicleModel.photo_key,
             Inspection.status.label("inspection_status"),
-            BookingJourney.departed_at.is_not(None).label("departed"),
-            BookingJourney.arrived_at.is_not(None).label("arrived"),
+            case((in_progress, Inspection.started_at), else_=func.coalesce(
+                BookingJourney.arrived_at, BookingJourney.departed_at, Booking.confirmed_at,
+            )).label("journey_status_at"),
+            BookingJourney.departed_at.is_not(None).label("departed"), BookingJourney.arrived_at.is_not(None).label("arrived"),
         )
-        .where(or_(in_progress, and_(Inspection.id.is_(None), Quote.starts_at >= func.now())))
+        .where(or_(in_progress, and_(Inspection.id.is_(None), upcoming_or_travelling)))
         .order_by(Inspection.started_at.desc().nulls_last(), Quote.starts_at, Booking.id)
     )
     reservations = []
