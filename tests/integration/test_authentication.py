@@ -50,6 +50,8 @@ def runtime(monkeypatch):
         "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "robot@example.com",
         "SMTP_USER": "test-worker", "SMTP_PASSWORD": "test-worker-password",
         "AUTH_ALLOWED_ORIGINS": '["https://testserver"]',
+        "PAYMENT_SIMULATION_ENABLED": "true", "PAYMENT_SIMULATION_IMMEDIATE_ENABLED": "true",
+        "SCHEDULED_HOSTED_PAYMENT_ENABLED": "false",
     }.items():
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()

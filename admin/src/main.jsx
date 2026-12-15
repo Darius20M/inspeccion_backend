@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, Building2, ClipboardCheck, LayoutDashboard, LogOut, Menu, MessageSquare, Moon, Settings2, ShieldCheck, SlidersHorizontal, Sun, Users, X } from 'lucide-react';
+import { Activity, Building2, ClipboardCheck, CreditCard, LayoutDashboard, LogOut, Menu, MessageSquare, Moon, Settings2, ShieldCheck, SlidersHorizontal, Sun, Users, X } from 'lucide-react';
 import { api, forgetSession, restore } from './api';
 import { SignIn, validateAdmin } from './auth';
 import { Avatar, Brand, Button } from './ui';
 import { BookingSupport } from './support';
+import { PaymentOperations } from './payments';
 import { Audit, Criteria, Directory, Modules, Overview, Templates } from './views';
 import './styles.css';
 
@@ -13,6 +14,7 @@ const items = [
   { key:'users', label:'Usuarios', title:'Usuarios', text:'Clientes, evaluadores y administradores de Revvy.', icon:Users },
   { key:'companies', label:'Empresas', title:'Empresas', text:'Administra los registros de empresas y sus estados.', icon:Building2 },
   { key:'criteria', label:'Criterios', title:'Criterios operativos', text:'Consulta y ajusta las reglas que aplica la API.', icon:SlidersHorizontal },
+  { key:'payments', label:'Pagos', title:'Operaciones de pagos', text:'Gestiona las pasarelas y revisa las liquidaciones de prueba.', icon:CreditCard },
   { key:'modules', label:'Módulos', title:'Módulos de la app', text:'Controla qué operaciones están habilitadas por rol.', icon:Settings2 },
   { key:'templates', label:'Checklists', title:'Checklists', text:'Crea y publica formularios para los informes de evaluación.', icon:ClipboardCheck },
   { key:'support', label:'Soporte', title:'Soporte al cliente', text:'Responde consultas vinculadas a evaluaciones.', icon:MessageSquare },
@@ -58,7 +60,8 @@ function App() {
   const selected = items.find(item => item.key === page) ?? items[0];
   const sections = {
     overview: <Overview />, users: <Directory profile={profile} />, companies: <Directory company profile={profile} />,
-    criteria: <Criteria />, modules: <Modules />, templates: <Templates />, support: <BookingSupport />, audit: <Audit />,
+    criteria: <Criteria />, payments: <PaymentOperations />, modules: <Modules />, templates: <Templates />,
+    support: <BookingSupport />, audit: <Audit />,
   };
   return <div className="shell">
     {nav && <button className="sidebar-backdrop" aria-label="Cerrar navegación" onClick={() => setNav(false)} />}

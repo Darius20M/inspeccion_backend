@@ -23,7 +23,7 @@ class CustomerPaymentMovement(BaseModel):
 
 
 class CustomerPaymentView(BaseModel):
-    mode: Literal["simulated", "paypal_sandbox"] = "simulated"
+    mode: Literal["simulated", "paypal_sandbox", "dlocal_go_sandbox"] = "simulated"
     reference: UUID
     status: Literal["authorized", "captured", "released", "refunded"]
     booking_id: UUID | None
@@ -31,7 +31,7 @@ class CustomerPaymentView(BaseModel):
     captured_minor: int
     currency: str
     timezone: str
-    method_brand: Literal["visa", "mastercard", "paypal"] | None
+    method_brand: Literal["visa", "mastercard", "amex", "card", "paypal"] | None
     method_last4: str | None
     paypal_usd_minor: int | None = None
     movements: list[CustomerPaymentMovement]

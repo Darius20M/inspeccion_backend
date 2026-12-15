@@ -121,6 +121,32 @@ Ejecuta `python -m alembic upgrade head` para aplicar la revisión `0037_paypal_
 
 Los pagos aparecen en Actividad como PayPal Sandbox. El PDF del simulador, su conciliación y sus liquidaciones se reservan para las tarjetas de prueba del simulador. La integración utiliza exclusivamente el host Sandbox de PayPal. [PayPal Sandbox](https://developer.paypal.com/tools/sandbox/) · [Orders v2](https://developer.paypal.com/docs/api/orders/v2/)
 
+### dLocal Go y selección de pasarela
+
+Aplica `0038_dlocal_go_sandbox` con `python -m alembic upgrade head` y ejecuta el proceso `python -m app.workers.dispatch_tasks`. Configura la API y el proceso de despacho con el mismo entorno.
+
+| Variable | Valor |
+| --- | --- |
+| `DLOCAL_GO_SANDBOX_ENABLED` | `true` |
+| `DLOCAL_GO_SANDBOX_API_KEY` | API Key de dLocal Go Sandbox |
+| `DLOCAL_GO_SANDBOX_SECRET_KEY` | Secret Key de la misma cuenta de prueba |
+| `DLOCAL_GO_SANDBOX_PUBLIC_ORIGIN` | Origen público HTTPS de la API. Para retorno local en `dev` se admite `http://127.0.0.1:8010` |
+| `DLOCAL_GO_SANDBOX_WEB_ORIGIN` | Origen de la app web, por ejemplo `http://localhost:8082` |
+| `DLOCAL_GO_SMARTFIELDS_KEY` | Clave pública de SmartFields de la cuenta Sandbox, separada de las credenciales de la API |
+| `DLOCAL_GO_CARD_ENCRYPTION_KEY` | Clave Fernet del servidor para cifrar los tokens persistentes de las tarjetas |
+
+dLocal Go abre su checkout alojado para las evaluaciones inmediatas en DOP. El backend verifica el identificador, importe, moneda y autorización antes de crear la solicitud. La captura al entregar la evaluación y la liberación al cancelar usan la pasarela de la orden original. Mantén las credenciales de cada pasarela activa mientras queden operaciones por resolver. El webhook de dLocal Go requiere HTTPS público y verifica la firma HMAC. La API de la pasarela confirma los cambios financieros.
+
+La sección **Pagos** del [panel administrativo](admin/README.md) permite elegir la pasarela principal para tarjetas y habilitar opciones Sandbox. También está disponible mediante `GET /api/v1/admin/payment-routing` y `PUT /api/v1/admin/payment-routing` con una sesión administrativa web con MFA. Envía `primary_card` con `simulated` o `dlocal_go_sandbox`, y `paypal_enabled` y `dlocal_go_enabled` para habilitar nuevas órdenes. La configuración afecta las cotizaciones nuevas. Se conservan las órdenes existentes y sus referencias.
+
+Al capturar una evaluación Sandbox, se registra en `GET /api/v1/admin/test-payment-settlements` el importe de prueba del evaluador o empresa. Aprueba mediante `POST /api/v1/admin/test-payment-settlements/{checkout_id}/approve` y registra una referencia de transferencia ficticia mediante `POST /api/v1/admin/test-payment-settlements/{checkout_id}/record-transfer` con `{"reference":"QA-001"}`. La billetera del evaluador independiente muestra el estado de la liquidación de prueba. Estas operaciones registran el estado en Chequeao y se mantienen fuera del saldo retirable.
+
+La integración de dLocal Go es exclusiva de Sandbox. Las pruebas de reembolso en órdenes preautorizadas siguen pendientes de confirmación del proveedor. [Autorización y captura](https://docs.dlocalgo.com/integration-api/accept-payments/authorization-and-capture.md) · [Notificaciones](https://docs.dlocalgo.com/integration-api/get-started/notifications.md)
+
+**Agregar tarjeta** abre SmartFields desde una sesión de registro de diez minutos. La API recibe un token de un solo uso, guarda el token persistente cifrado y devuelve únicamente la marca, la terminación y el vencimiento. La tarjeta guardada se puede elegir tanto en una solicitud inmediata como al autorizar una reserva desde Actividad. [Guardar tarjetas con SmartFields](https://docs.dlocalgo.com/integration-api/accept-payments/transparent-checkout/save-cards)
+
+Para usar solo las pasarelas Sandbox en desarrollo o QA, configura `PAYMENT_SIMULATION_ENABLED=false` y `SCHEDULED_HOSTED_PAYMENT_ENABLED=true`. En una cita programada, Chequeao guarda la solicitud en Actividad y abre la autorización 24 horas antes. El worker de despacho publica un aviso en la app y encola una notificación en los dispositivos con push habilitado. El cliente tiene hasta cuatro horas antes de la cita para autorizar. La cita continúa al flujo de asignación tras verificar la retención. El historial conserva el método de cada operación anterior.
+
 CardNET QA se habilita de forma explícita con `CARDNET_QA_ENABLED=true` y `CARDNET_QA_PUBLIC_ORIGIN` apuntando al origen HTTPS del backend. Para desarrollo local también se acepta un origen HTTP en loopback. Requiere la migración `0035_cardnet_qa_attempts` y solo está disponible en dev y QA. Los parámetros `CARDNET_QA_MERCHANT`, `CARDNET_QA_TERMINAL` y `CARDNET_QA_MERCHANT_TYPE` corresponden al comercio de certificación del formulario alojado.
 
 La prueba usa el total DOP de la cotización inmediata y abre el formulario en CardNET. Las rutas de inicio y verificación reciben solo el ID de la cotización. El backend guarda la sesión con su clave cifrada y verifica el resultado consultando a CardNET. Guarda el estado y el código de respuesta y descarta la clave al confirmar un resultado o al vencer la sesión. El regreso del navegador no cambia estados. La prueba está separada del simulador y la búsqueda de evaluador sigue usando el simulador hasta certificar la captura y la anulación de una preautorización del formulario alojado.

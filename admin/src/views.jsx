@@ -8,6 +8,9 @@ const activityLabels = {
   inspection_template_published: 'Checklist publicado', payout_criteria_updated: 'Criterio de desembolso actualizado',
   company_approved: 'Empresa aprobada', evaluator_approved: 'Evaluador aprobado', login: 'Inicio de sesión',
   checkout_provider_settled: 'Liquidación simulada registrada', inspection_started: 'Inspección iniciada',
+  payment_routing_updated: 'Configuración de pasarelas actualizada',
+  test_payment_settlement_approved: 'Liquidación de prueba aprobada',
+  test_settlement_transfer_recorded: 'Transferencia de prueba registrada',
   account_suspended: 'Cuenta suspendida', account_activated: 'Cuenta activada', logout: 'Sesión cerrada',
 };
 const eventLabel = action => activityLabels[action] || action.replaceAll('_', ' ').replace(/^./, char => char.toUpperCase());

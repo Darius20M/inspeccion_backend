@@ -16,6 +16,7 @@ from app.modules.users.models.user import User
 COPY = {
     "offer": ("Nueva solicitud de evaluación", "Abre Chequeao para revisar la oferta."),
     "scheduled_offer": ("Nueva solicitud programada", "Consulta el horario en tu agenda."),
+    "scheduled_payment_due": ("Autoriza el pago de tu evaluación", "Abre la reserva en Chequeao para completar la autorización."),
     "company_offer": ("Nueva solicitud para tu empresa", "Consulta la oferta en la bandeja de la empresa."),
     "company_assignment": ("Nueva cita para tu empresa", "Abre la bandeja para asignar un evaluador."),
     "company_update": ("Cambió el horario de una cita", "Consulta la actualización en la bandeja de la empresa."),

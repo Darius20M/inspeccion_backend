@@ -1,23 +1,21 @@
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import HttpUrl
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import now
 from app.integrations.payments import paypal_sandbox as gateway
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
+from app.modules.checkout.services import scheduled_payment
 from app.modules.payments.models.payment import PayPalSandboxOrder
+from app.modules.payments.services import hosted_checkout
 
 METHOD = "paypal_sandbox"
 RETURN_PATH = "/api/v1/payment/paypal-sandbox/return"
-APP_RETURN_PATH = "/paypal-retorno"
-PayPalClient = Literal["web", "native"]
 
 
 def usd_minor(amount: int, rate: Decimal) -> int:
@@ -35,31 +33,18 @@ def matches_amount(amount: dict, minor: int) -> bool:
         return False
 
 
-def valid_origin(origin: HttpUrl | None) -> str | None:
-    if (not origin or origin.path not in {None, "/"} or origin.username or origin.password
-        or origin.query or origin.fragment):
-        return None
-    local_dev = get_settings().app_env == "dev" and origin.host in {"localhost", "127.0.0.1", "[::1]"}
-    if origin.scheme == "http" and not local_dev:
-        return None
-    return str(origin).rstrip("/")
-
-
 def return_url() -> str | None:
-    origin = valid_origin(get_settings().paypal_sandbox_public_origin)
+    origin = hosted_checkout.valid_origin(get_settings().paypal_sandbox_public_origin)
     return origin + RETURN_PATH if origin and gateway.configured() else None
 
 
-def app_return_url(client: PayPalClient) -> str | None:
-    if client == "native":
-        return "chequeao://paypal-retorno"
-    origin = valid_origin(get_settings().paypal_sandbox_web_origin)
-    return origin + APP_RETURN_PATH if origin else None
+def app_return_url(client: hosted_checkout.HostedClient) -> str | None:
+    return hosted_checkout.app_return_url(client, get_settings().paypal_sandbox_web_origin)
 
 
 def available(quote: CheckoutQuote) -> bool:
     rate = get_settings().paypal_sandbox_dop_per_usd
-    return bool(return_url() and rate and quote.timing == "now" and quote.price["currency"] == "DOP"
+    return bool(return_url() and rate and quote.price["currency"] == "DOP"
                 and usd_minor(quote.price["total_minor"], rate) > 0)
 
 
@@ -83,14 +68,17 @@ def approval_url(links: list[dict]) -> str:
     raise gateway.unavailable()
 
 
-async def start(db: AsyncSession, quote: CheckoutQuote, client: PayPalClient = "web") -> PayPalSandboxOrder:
+async def start(db: AsyncSession, quote: CheckoutQuote, client: hosted_checkout.HostedClient = "web") -> PayPalSandboxOrder:
     target = return_url()
     if not available(quote) or not target:
         raise gateway.unavailable()
     if quote.expires_at <= now():
         raise HTTPException(409, detail={"code": "CHECKOUT_QUOTE_EXPIRED"})
-    if await db.get(Checkout, quote.id):
+    checkout = await db.get(Checkout, quote.id)
+    if checkout and checkout.status != scheduled_payment.STATUS:
         raise HTTPException(409, detail={"code": "CHECKOUT_QUOTE_USED"})
+    if not scheduled_payment.can_start(quote, checkout):
+        raise HTTPException(409, detail={"code": "SCHEDULE_PAYMENT_WINDOW_CLOSED"})
     order = await db.get(PayPalSandboxOrder, quote.id)
     if order is not None:
         return order

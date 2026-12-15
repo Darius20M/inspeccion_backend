@@ -53,8 +53,8 @@ const labels = {
   CUSTOMER: 'Cliente', EVALUATOR: 'Evaluador', PLATFORM_ADMIN: 'Administrador',
 };
 export const label = value => labels[value] || value || '—';
-export function Badge({ value }) {
-  return <span className={`badge ${['approved', 'active'].includes(value) ? 'positive' : value === 'pending' ? 'wait' : ['rejected','suspended'].includes(value) ? 'negative' : ''}`}>{label(value)}</span>;
+export function Badge({ value, labelText }) {
+  return <span className={`badge ${['approved', 'active'].includes(value) ? 'positive' : value === 'pending' ? 'wait' : ['rejected','suspended'].includes(value) ? 'negative' : ''}`}>{labelText || label(value)}</span>;
 }
 export const initials = (name = '') => name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase() || 'R';
 export function Avatar({ name, tone = 'sage' }) { return <span className={`avatar ${tone}`}>{initials(name)}</span>; }

@@ -181,7 +181,7 @@ class ProposalCheckoutInput(Input):
 
 
 class Confirmation(Input):
-    payment_method: Literal["sim_approved", "sim_mastercard", "sim_declined", "paypal_sandbox"] | TestCardCode
+    payment_method: Literal["sim_approved", "sim_mastercard", "sim_declined", "paypal_sandbox", "dlocal_go_sandbox", "pay_later"] | TestCardCode
     meeting_address: MeetingAddress | None = None
 
 
@@ -236,6 +236,10 @@ class CheckoutQuoteView(BaseModel):
     price_is_maximum: bool = False
     cardnet_qa_available: bool = False
     paypal_sandbox_available: bool = False
+    dlocal_go_sandbox_available: bool = False
+    simulated_payment_available: bool = False
+    scheduled_payment_available: bool = False
+    primary_card_provider: Literal["simulated", "dlocal_go_sandbox"] = "simulated"
     policy_version: int
     duration_minutes: int
     cancellation_window_minutes: int
@@ -244,7 +248,7 @@ class CheckoutQuoteView(BaseModel):
 
 
 class PaymentView(BaseModel):
-    mode: Literal["simulated", "paypal_sandbox"]
+    mode: Literal["simulated", "paypal_sandbox", "dlocal_go_sandbox"]
     status: str
     reference: UUID
     amount_minor: int
@@ -276,11 +280,11 @@ class CheckoutView(CheckoutQuoteView):
     location: Coordinates | None = None
     meeting_address: MeetingAddress | None = None
     vehicle_description: str | None = None
-    status: Literal["searching", "awaiting_assignment", "awaiting_customer", "assigned", "cancelled", "unfulfilled"]
+    status: Literal["searching", "awaiting_payment", "awaiting_assignment", "awaiting_customer", "assigned", "cancelled", "unfulfilled"]
     request_id: UUID | None
     booking_id: UUID | None
     assignment_deadline: datetime
-    payment: PaymentView
+    payment: PaymentView | None
     pending_evaluator: dict | None = None
     route: dict | None = None
     replacing: bool = False
@@ -310,6 +314,9 @@ class CustomerCheckoutFields(BaseModel):
     booking_id: UUID | None
     evaluator_name: str | None
     center: QuoteCenter | None
+    payment_opens_at: datetime | None = None
+    payment_deadline: datetime | None = None
+    payment_options: list[Literal["paypal_sandbox", "dlocal_go_sandbox"]] = Field(default_factory=list)
 
 
 class ScheduledCheckoutView(CustomerCheckoutFields):
@@ -317,7 +324,7 @@ class ScheduledCheckoutView(CustomerCheckoutFields):
 
 
 class ActivityPaymentView(BaseModel):
-    mode: Literal["simulated", "paypal_sandbox"] = "simulated"
+    mode: Literal["simulated", "paypal_sandbox", "dlocal_go_sandbox"] = "simulated"
     status: Literal["authorized", "captured", "released", "refunded"]
     amount_minor: int
     captured_minor: int

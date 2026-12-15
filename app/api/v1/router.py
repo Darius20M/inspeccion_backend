@@ -24,6 +24,9 @@ from app.modules.payments.routers.payment import router as payments
 from app.modules.payments.routers.cardnet_qa import router as cardnet_qa
 from app.modules.payments.routers.cardnet_vault import router as cardnet_vault
 from app.modules.payments.routers.paypal_sandbox import router as paypal_sandbox
+from app.modules.payments.routers.dlocal_go_sandbox import router as dlocal_go_sandbox
+from app.modules.payments.routers.dlocal_cards import router as dlocal_cards
+from app.modules.payments.routers.payment_operations import router as payment_operations
 from app.modules.platform.router import router as platform
 from app.modules.pricing.routers.rate import router as pricing
 from app.modules.proposals.routers.proposal import router as proposals
@@ -73,6 +76,9 @@ router.include_router(payments)
 router.include_router(cardnet_qa)
 router.include_router(cardnet_vault)
 router.include_router(paypal_sandbox)
+router.include_router(dlocal_go_sandbox)
+router.include_router(dlocal_cards)
+router.include_router(payment_operations)
 router.include_router(vehicles)
 router.include_router(vehicle_catalog)
 router.include_router(customer_workspace)

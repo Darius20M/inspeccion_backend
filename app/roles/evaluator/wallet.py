@@ -19,7 +19,7 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
-from app.modules.payments.models.payment import Payment
+from app.modules.payments.models.payment import ManualTestSettlement, Payment
 from app.modules.payments.models.withdrawal import PayoutAccount, Withdrawal, WithdrawalAllocation
 from app.modules.payments.services.balance import allocated_amount, provider_available
 from app.modules.platform.settings import payout_criteria
@@ -112,6 +112,7 @@ async def wallet(db: Database, identity: CurrentUser):
     provider, currency = await provider_for(db, user_id)
     total = 0
     available = 0
+    test_settlements = []
     if provider:
         total = await db.scalar(select(func.coalesce(func.sum(PaymentEntry.provider_minor), 0)).join(
             Payment, Payment.checkout_id == PaymentEntry.checkout_id,
@@ -120,11 +121,19 @@ async def wallet(db: Database, identity: CurrentUser):
             PaymentEntry.kind.in_(("capture", "refund")),
         ))
         available = await provider_available(db, provider.id, currency)
+        if get_settings().app_env != "prod":
+            rows = await db.scalars(select(ManualTestSettlement).where(
+                ManualTestSettlement.provider_id == provider.id,
+            ).order_by(ManualTestSettlement.created_at.desc(), ManualTestSettlement.checkout_id).limit(10))
+            test_settlements = [{"checkout_id": row.checkout_id, "amount_minor": row.amount_minor,
+                                 "currency": row.currency, "status": row.status, "created_at": row.created_at}
+                                for row in rows]
     return {
         "currency": currency, "earned_minor": int(total), "available_minor": max(0, available),
         "completed_evaluations": await completed_count(db, user_id), "required_evaluations": REQUIRED_EVALUATIONS,
         "fee_bps": FEE_BPS,
         "simulation_enabled": get_settings().app_env != "prod" and get_settings().payment_simulation_enabled,
+        "test_settlements": test_settlements,
     }
 
 

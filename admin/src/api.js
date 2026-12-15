@@ -20,6 +20,9 @@ const codes = {
   APP_KEY_MISSING: 'Falta configurar la clave pública de Revvy en el servidor local.',
   INVALID_APP_KEY: 'La clave de aplicación no coincide con la API configurada.',
   ORIGIN_NOT_ALLOWED: 'El origen del panel no está autorizado.',
+  PAYMENT_PRIMARY_UNAVAILABLE: 'Habilita y configura la opción antes de seleccionarla como pasarela principal.',
+  SETTLEMENT_APPROVAL_REQUIRED: 'Aprueba la liquidación antes de registrar su transferencia.',
+  SETTLEMENT_REFERENCE_CONFLICT: 'Esta referencia ya está registrada o la liquidación ya fue pagada.',
 };
 
 export function explain(error) {

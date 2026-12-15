@@ -5,14 +5,18 @@ from logging import getLogger
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete
 
 from app.db.session import get_engine
+from app.core.security import now
 from app.modules.bookings.services.journey import purge_stale_positions
 from app.modules.bookings.services.presence import purge_expired_presence
 from app.modules.checkout.services.fulfillment import purge_expired_quote_addresses, run_round
 from app.modules.dispatch.services.invitation import run_dispatch_round
 from app.modules.payments.services.cardnet_qa import expire_sessions
-from app.modules.payments.services.payment import process_paypal_release
+from app.modules.payments.services.payment import process_dlocal_release, process_paypal_release
+from app.modules.payments.models.payment import DLocalCardSetup
+from app.modules.payments.services.dlocal_saved_payment import reconcile_expired_attempt
 
 
 async def run() -> None:
@@ -28,6 +32,7 @@ async def run() -> None:
                         await purge_expired_presence(db)
                         await purge_expired_quote_addresses(db)
                         await expire_sessions(db)
+                        await db.execute(delete(DLocalCardSetup).where(DLocalCardSetup.expires_at <= now()))
                     next_cleanup = loop.time() + 30
                 async with AsyncSession(engine) as db, db.begin():
                     processed_checkout = await run_round(db)
@@ -35,6 +40,10 @@ async def run() -> None:
                     processed_proposal = await run_dispatch_round(db)
                 async with AsyncSession(engine) as db, db.begin():
                     await process_paypal_release(db)
+                async with AsyncSession(engine) as db, db.begin():
+                    await process_dlocal_release(db)
+                async with AsyncSession(engine) as db, db.begin():
+                    await reconcile_expired_attempt(db)
                 processed = processed_checkout or processed_proposal
             except SQLAlchemyError as error:
                 getLogger(__name__).warning("Dispatch unavailable (%s)", type(error).__name__)

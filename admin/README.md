@@ -22,6 +22,7 @@ Si la API configura `PRIVATE_ADMIN_USER_ID` para una cuenta ya verificada, esa c
 
 - **Usuarios y empresas** permite revisar perfiles y cambiar el acceso. Para conceder acceso administrativo a otra cuenta, esta debe estar activa, verificada y tener TOTP.
 - **Criterios** configura el mínimo en DOP y la antigüedad de conciliación para retiros del evaluador y liquidaciones simuladas. Los valores iniciales son cero.
+- **Pagos** selecciona la pasarela principal para nuevos pagos de prueba y activa las opciones Sandbox. En el mismo panel puedes aprobar liquidaciones de prueba y registrar una referencia ficticia de transferencia. El registro queda fuera del saldo retirable.
 - **Módulos** controla la búsqueda en vivo y las oportunidades nuevas del evaluador, la creación de reservas y la gestión de equipos. Los módulos están habilitados inicialmente. Las reservas y asignaciones que ya existen conservan su acceso.
 - **Checklists** publica versiones por tipo de servicio. **Auditoría** lista los eventos registrados por la API.
 - **Soporte** permite revisar consultas por estado y responder con el contexto de la cita. El cliente consulta la respuesta desde el detalle de esa misma evaluación.

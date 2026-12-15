@@ -4,9 +4,15 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 
 
-def require_simulator() -> None:
+def available(*, timing: str | None = None) -> bool:
     settings = get_settings()
-    if settings.app_env == "prod" or not settings.payment_simulation_enabled:
+    return (settings.app_env != "prod" and settings.payment_simulation_enabled
+            and (timing != "now" or settings.payment_simulation_immediate_enabled)
+            and (timing != "scheduled" or not settings.scheduled_hosted_payment_enabled))
+
+
+def require_simulator(*, timing: str | None = None) -> None:
+    if not available(timing=timing):
         raise HTTPException(503, detail={"code": "PAYMENT_SIMULATION_DISABLED"})
 
 

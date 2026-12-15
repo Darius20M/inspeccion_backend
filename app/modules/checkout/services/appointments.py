@@ -13,6 +13,7 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
+from app.modules.checkout.services import scheduled_payment
 from app.modules.checkout.schemas.checkout import (
     ActivityCheckoutDetailView, ActivityCheckoutView, ActivityPaymentView, ScheduledCheckoutOfferView, Timing,
 )
@@ -20,6 +21,7 @@ from app.modules.inspections.models.inspection import Inspection
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
 from app.modules.payments.models.payment import Payment
+from app.modules.payments.services import routing
 from app.modules.pricing.models.rate import Quote
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
@@ -91,7 +93,8 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
                               request_status, vehicle_category, payment, updated_at, departed_at, arrived_at, started_at,
                               payment_at, *, history: bool) -> ActivityCheckoutView:
     status = checkout.status
-    if status == "awaiting_assignment" or (status == "searching" and quote.timing == "scheduled"):
+    waiting_payment = status == scheduled_payment.STATUS
+    if waiting_payment or status == "awaiting_assignment" or (status == "searching" and quote.timing == "scheduled"):
         status = "pending"
     elif status == "assigned":
         if request_status == "cancelled":
@@ -120,6 +123,8 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
         journey_status=stage, journey_status_at=stage_at,
         evaluator_name=booking.evaluator_name if booking and evaluator_visible else None,
         center=center,
+        payment_opens_at=scheduled_payment.opens_at(quote) if waiting_payment else None,
+        payment_deadline=checkout.deadline if waiting_payment else None,
         updated_at=updated_at,
         payment_summary=ActivityPaymentView(mode=payment.mode, status=payment.status, amount_minor=payment.amount_minor,
                                             captured_minor=payment.captured_minor, currency=payment.currency,
@@ -141,6 +146,8 @@ async def customer_appointment_detail(db: AsyncSession, actor_id: UUID, checkout
         cancellation = CancellationView(at=request.cancelled_at.astimezone(UTC), by=request.cancelled_by_kind,
                                         reason=request.cancellation_reason)
     checkout, quote = row[:2]
+    if checkout.status == scheduled_payment.STATUS and scheduled_payment.window_open(quote):
+        summary.payment_options = routing.hosted_methods(quote, await routing.read_routing(db))
     direct_provider = next(iter(quote.details.get("location_options", [])), {}) if quote.channel == "direct" else {}
     return ActivityCheckoutDetailView(
         **summary.model_dump(), location=quote.details.get("location"),

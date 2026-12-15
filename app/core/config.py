@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     invitation_ttl_minutes: int = Field(default=10, ge=1, le=60)
     proposal_ttl_minutes: int = Field(default=15, ge=1, le=60)
     payment_simulation_enabled: bool = False
+    payment_simulation_immediate_enabled: bool = True
+    scheduled_hosted_payment_enabled: bool = False
     cardnet_qa_enabled: bool = False
     cardnet_qa_public_origin: HttpUrl | None = None
     cardnet_qa_merchant: str = Field(default="349000000", pattern=r"^\d{9,15}$")
@@ -69,6 +71,13 @@ class Settings(BaseSettings):
     paypal_sandbox_public_origin: HttpUrl | None = None
     paypal_sandbox_web_origin: HttpUrl | None = None
     paypal_sandbox_dop_per_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6)
+    dlocal_go_sandbox_enabled: bool = False
+    dlocal_go_sandbox_api_key: SecretStr | None = None
+    dlocal_go_sandbox_secret_key: SecretStr | None = None
+    dlocal_go_smartfields_key: SecretStr | None = None
+    dlocal_go_card_encryption_key: SecretStr | None = None
+    dlocal_go_sandbox_public_origin: HttpUrl | None = None
+    dlocal_go_sandbox_web_origin: HttpUrl | None = None
     santo_domingo_home_suv_base_minor: int | None = Field(default=None, gt=0)
     mapbox_access_token: SecretStr | None = None
     maps_api_key: SecretStr | None = None
