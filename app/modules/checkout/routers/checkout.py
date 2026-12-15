@@ -25,6 +25,8 @@ from app.modules.checkout.schemas.checkout import (
 from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, provider_slots, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.payments.services.test_cards import list_methods
+from app.modules.payments.services.cardnet_qa import available as cardnet_qa_available
+from app.modules.payments.services.paypal_sandbox import METHOD as PAYPAL_SANDBOX_METHOD, available as paypal_sandbox_available
 from app.modules.notifications.services.push import customer_booking_push, enqueue_push
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
@@ -107,13 +109,18 @@ async def list_provider_slots(provider_id: UUID, data: ProviderSlotsInput, db: D
 @router.post("/checkout-quotes", status_code=201, response_model=CheckoutQuoteView, dependencies=[Depends(require_module("customer_booking"))])
 async def preview_checkout(data: CheckoutInput, db: Database, identity: CurrentUser):
     quote, version = await search.preview(db, identity.user.id, data)
-    return fulfillment.quote_view(quote, version)
+    result = fulfillment.quote_view(quote, version)
+    result.cardnet_qa_available = cardnet_qa_available(quote)
+    result.paypal_sandbox_available = paypal_sandbox_available(quote)
+    return result
 
 
 @router.post("/checkout-quotes/{checkout_id}/confirm", status_code=201, response_model=CheckoutView, dependencies=[Depends(require_module("customer_booking"))])
 async def confirm_checkout(checkout_id: UUID, data: Confirmation, response: Response, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
     await require_customer(db, actor.id)
+    if data.payment_method == PAYPAL_SANDBOX_METHOD:
+        await limit(db, "paypal_sandbox_confirm", str(actor.id), 15, 60)
     result, created = await fulfillment.confirm(db, checkout_id, actor.id, data.payment_method,
                                                 meeting_address=data.meeting_address)
     if not created:

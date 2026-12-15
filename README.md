@@ -104,6 +104,29 @@ Verifica que `http://127.0.0.1:8009/health/ready` responda con HTTP 200 antes de
 
 En entornos con el simulador activo, el cliente puede consultar y añadir tarjetas de práctica en `/api/v1/me/payment-methods/test-cards`. El alta solo recibe el identificador del ejemplo y guarda su asociación con la cuenta. La revisión `0026_customer_test_cards` crea esa asociación. Las tarjetas de práctica quedan disponibles para las reservas simuladas del mismo cliente.
 
+### PayPal Sandbox
+
+En desarrollo y QA, PayPal Sandbox aparece como método para evaluaciones inmediatas a domicilio o en centro con cotización en DOP. Configura estas variables en la API y en el proceso de despacho mediante el entorno o un archivo local ignorado por Git.
+
+| Variable | Valor |
+| --- | --- |
+| `PAYPAL_SANDBOX_ENABLED` | `true` |
+| `PAYPAL_SANDBOX_CLIENT_ID` | Identificador de la aplicación REST Sandbox del comercio |
+| `PAYPAL_SANDBOX_CLIENT_SECRET` | Secreto Sandbox de la misma aplicación |
+| `PAYPAL_SANDBOX_PUBLIC_ORIGIN` | Origen HTTPS de la API. Para pruebas web en el equipo que ejecuta la API, `dev` también admite HTTP en loopback |
+| `PAYPAL_SANDBOX_WEB_ORIGIN` | Origen de la app web donde el cliente empezó el pago, por ejemplo `http://localhost:8082` en desarrollo |
+| `PAYPAL_SANDBOX_DOP_PER_USD` | Tasa de prueba, expresada como pesos dominicanos por dólar |
+
+Ejecuta `python -m alembic upgrade head` para aplicar la revisión `0037_paypal_sandbox` y ejecuta `python -m app.workers.dispatch_tasks` para procesar liberaciones y cargos de cancelación. PayPal recibe el importe en USD y la cotización conserva DOP. La tasa se fija al crear la orden. La aprobación ocurre en el sitio de PayPal con una cuenta personal Sandbox. El retorno reabre Chequeao y la sesión del cliente solicita automáticamente la verificación. La API consulta PayPal y registra la retención antes de iniciar la búsqueda. Al entregar la evaluación se captura el importe acordado. Si la solicitud termina sin servicio, el despacho procesa la liberación o el cargo de cancelación según las reglas de la cita.
+
+Los pagos aparecen en Actividad como PayPal Sandbox. El PDF del simulador, su conciliación y sus liquidaciones se reservan para las tarjetas de prueba del simulador. La integración utiliza exclusivamente el host Sandbox de PayPal. [PayPal Sandbox](https://developer.paypal.com/tools/sandbox/) · [Orders v2](https://developer.paypal.com/docs/api/orders/v2/)
+
+CardNET QA se habilita de forma explícita con `CARDNET_QA_ENABLED=true` y `CARDNET_QA_PUBLIC_ORIGIN` apuntando al origen HTTPS del backend. Para desarrollo local también se acepta un origen HTTP en loopback. Requiere la migración `0035_cardnet_qa_attempts` y solo está disponible en dev y QA. Los parámetros `CARDNET_QA_MERCHANT`, `CARDNET_QA_TERMINAL` y `CARDNET_QA_MERCHANT_TYPE` corresponden al comercio de certificación del formulario alojado.
+
+La prueba usa el total DOP de la cotización inmediata y abre el formulario en CardNET. Las rutas de inicio y verificación reciben solo el ID de la cotización. El backend guarda la sesión con su clave cifrada y verifica el resultado consultando a CardNET. Guarda el estado y el código de respuesta y descarta la clave al confirmar un resultado o al vencer la sesión. El regreso del navegador no cambia estados. La prueba está separada del simulador y la búsqueda de evaluador sigue usando el simulador hasta certificar la captura y la anulación de una preautorización del formulario alojado.
+
+Para registrar tarjetas en CardNET QA, aplica `0036_cardnet_qa_saved_cards` y configura `CARDNET_QA_VAULT_PUBLIC_KEY`, `CARDNET_QA_VAULT_PRIVATE_KEY` y una clave Fernet dedicada en `CARDNET_QA_VAULT_ENCRYPTION_KEY`. Las dos primeras deben ser credenciales de certificación de **Card On File**. El backend identifica al cliente con un perfil QA y correo ficticio. El formulario de CardNET registra la tarjeta y el backend importa el perfil al consultar a la pasarela. Guarda el token cifrado, la marca, los últimos cuatro, el vencimiento y la preferencia local. La aplicación recibe solo un ID interno y los datos de pantalla. Usa únicamente tarjetas ficticias.
+
 ## Configuración por entorno
 
 | Entorno | Archivos que lee la API | Plantilla |

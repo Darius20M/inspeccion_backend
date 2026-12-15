@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
@@ -49,17 +49,21 @@ async def customer_payment(checkout_id: UUID, db: Database, identity: CurrentUse
 
 @router.get("/me/activity-checkouts/{checkout_id}/payment/receipt", response_class=Response,
             responses={200: {"content": {"application/pdf": {}}}})
-async def customer_payment_receipt(checkout_id: UUID, db: Database, identity: CurrentUser):
+async def customer_payment_receipt(
+    checkout_id: UUID, db: Database, identity: CurrentUser, language: Literal["es", "en"] = "es",
+):
     await require_customer(db, identity.user.id)
     payment = await read_customer_payment(db, identity.user.id, checkout_id)
     charge = payment.charge
     if not payment.receipt_available or charge is None:
         raise HTTPException(409, detail={"code": "PAYMENT_RECEIPT_UNAVAILABLE"})
     await limit(db, "payment_receipt", str(identity.user.id), 12, 60)
-    contents = await run_in_threadpool(render_test_receipt, payment, charge)
+    contents = await run_in_threadpool(render_test_receipt, payment, charge, language)
+    filename = "chequeao-test-payment" if language == "en" else "chequeao-pago-prueba"
     return Response(contents, media_type="application/pdf", headers={
         "Cache-Control": "private, no-store",
-        "Content-Disposition": f'attachment; filename="chequeao-pago-prueba-{payment.reference}.pdf"',
+        "Content-Disposition": f'attachment; filename="{filename}-{payment.reference}.pdf"',
+        "Content-Language": language,
         "X-Content-Type-Options": "nosniff",
     })
 
@@ -67,7 +71,7 @@ async def customer_payment_receipt(checkout_id: UUID, db: Database, identity: Cu
 @router.get("/admin/simulated-payments/{checkout_id}")
 async def payment_detail(checkout_id: UUID, db: Database, identity: PlatformAdmin):
     payment = await db.get(Payment, checkout_id)
-    if payment is None:
+    if payment is None or payment.mode != "simulated":
         raise HTTPException(404, detail={"code": "PAYMENT_NOT_FOUND"})
     quote = await db.get(CheckoutQuote, checkout_id)
     rows = (await db.scalars(select(PaymentEntry).where(

@@ -1,5 +1,6 @@
 from decimal import Decimal
 from io import BytesIO
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from reportlab.lib.colors import HexColor
@@ -9,10 +10,16 @@ from reportlab.pdfgen.canvas import Canvas
 from app.modules.payments.schemas.payment import CustomerPaymentMovement, CustomerPaymentView
 
 
-def render_test_receipt(payment: CustomerPaymentView, charge: CustomerPaymentMovement) -> bytes:
+def render_test_receipt(
+    payment: CustomerPaymentView, charge: CustomerPaymentMovement, language: Literal["es", "en"] = "es",
+) -> bytes:
+    def text(spanish: str, english: str) -> str:
+        return english if language == "en" else spanish
+
+    title = text("Comprobante de pago de prueba", "Test payment receipt")
     output = BytesIO()
     pdf = Canvas(output, pagesize=A4)
-    pdf.setTitle("Comprobante de pago de prueba | CHEQUEAO")
+    pdf.setTitle(f"{title} | CHEQUEAO")
     pdf.setAuthor("Chequeao")
     width, height = A4
     left, right = 52, width - 52
@@ -25,32 +32,37 @@ def render_test_receipt(payment: CustomerPaymentView, charge: CustomerPaymentMov
     pdf.drawString(left, height - 54, "CHEQUEAO")
     pdf.setFillColor(HexColor("#FFFFFF"))
     pdf.setFont("Helvetica-Bold", 24)
-    pdf.drawString(left, height - 99, "Comprobante de pago de prueba")
+    pdf.drawString(left, height - 99, title)
 
     pdf.setFillColor(HexColor("#F5F3EF"))
     pdf.roundRect(left, height - 270, right - left, 90, 16, fill=1, stroke=0)
     pdf.setFillColor(muted)
     pdf.setFont("Helvetica", 12)
-    pdf.drawString(left + 18, height - 210,
-                   "Cargo de cancelación simulado" if charge.kind == "cancellation_fee" else "Cobro simulado")
+    charge_label = (text("Cargo de cancelación simulado", "Simulated cancellation fee") if charge.kind == "cancellation_fee"
+                    else text("Cobro simulado", "Simulated charge"))
+    pdf.drawString(left + 18, height - 210, charge_label)
     pdf.setFillColor(ink)
     pdf.setFont("Helvetica-Bold", 25)
     pdf.drawString(left + 18, height - 244, _amount(charge.amount_minor, payment.currency))
 
     brand = {"visa": "Visa", "mastercard": "Mastercard"}.get(payment.method_brand)
-    method = f"{brand} terminada en {payment.method_last4}" if brand and payment.method_last4 else "Tarjeta de prueba"
+    method = text("Tarjeta de prueba", "Test card")
+    if brand and payment.method_last4:
+        method = f"{brand} {text('terminada en', 'ending in')} {payment.method_last4}"
     timezone = ZoneInfo(payment.timezone)
+    date_format = text("%d/%m/%Y %H:%M %Z", "%m/%d/%Y %H:%M %Z")
+    status = text("Reembolsado", "Refunded") if payment.status == "refunded" else text("Cobrado", "Paid")
     fields = [
-        ("Estado", "Reembolsado" if payment.status == "refunded" else "Cobrado"),
-        ("Fecha del cobro", charge.created_at.astimezone(timezone).strftime("%d/%m/%Y %H:%M %Z")),
-        ("Método", method),
-        ("Referencia", str(payment.reference).upper()),
+        (text("Estado", "Status"), status),
+        (text("Fecha del cobro", "Charge date"), charge.created_at.astimezone(timezone).strftime(date_format)),
+        (text("Método", "Payment method"), method),
+        (text("Referencia", "Reference"), str(payment.reference).upper()),
     ]
     refunded = next((movement for movement in payment.movements if movement.kind == "refund"), None)
     if refunded is not None:
         fields.extend([
-            ("Importe reembolsado", _amount(refunded.amount_minor, payment.currency)),
-            ("Fecha del reembolso", refunded.created_at.astimezone(timezone).strftime("%d/%m/%Y %H:%M %Z")),
+            (text("Importe reembolsado", "Refunded amount"), _amount(refunded.amount_minor, payment.currency)),
+            (text("Fecha del reembolso", "Refund date"), refunded.created_at.astimezone(timezone).strftime(date_format)),
         ])
     y = height - 314
     for label, value in fields:
@@ -66,7 +78,7 @@ def render_test_receipt(payment: CustomerPaymentView, charge: CustomerPaymentMov
 
     pdf.setFillColor(muted)
     pdf.setFont("Helvetica", 10)
-    pdf.drawString(left, y - 19, "Documento de prueba. Sin valor fiscal.")
+    pdf.drawString(left, y - 19, text("Documento de prueba. Sin valor fiscal.", "Test document. Not valid for tax purposes."))
     pdf.save()
     return output.getvalue()
 

@@ -7,11 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
 from app.integrations.payments import client as simulation
+from app.integrations.payments import paypal_sandbox as paypal_gateway
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
 from app.modules.ledger.models.entry import PaymentEntry
-from app.modules.payments.models.payment import Payment, Settlement
+from app.modules.payments.models.payment import Payment, PayPalSandboxOrder, Settlement
 from app.modules.payments.services.balance import allocated_amount, provider_available
+from app.modules.payments.services import paypal_sandbox as paypal
 from app.modules.payments.services.test_cards import resolve_simulator_method, simulated_method_display
 from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
@@ -19,7 +21,7 @@ from app.modules.providers.models.provider import Provider
 
 def payment_view(payment: Payment) -> dict:
     return {
-        "mode": "simulated", "status": payment.status, "reference": payment.reference,
+        "mode": payment.mode, "status": payment.status, "reference": payment.reference,
         "amount_minor": payment.amount_minor, "captured_minor": payment.captured_minor,
         "currency": payment.currency,
         "reconciled_at": payment.reconciled_at.astimezone(UTC) if payment.reconciled_at else None,
@@ -39,12 +41,16 @@ def append_entry(
 
 
 async def authorize(db: AsyncSession, checkout: Checkout, method: str, quote: CheckoutQuote) -> Payment:
-    simulation.authorize(await resolve_simulator_method(db, quote.customer_id, method))
-    brand, last4 = simulated_method_display(method)
+    if method == paypal.METHOD:
+        await paypal.authorize(db, quote)
+        brand, last4 = "paypal", None
+    else:
+        simulation.authorize(await resolve_simulator_method(db, quote.customer_id, method))
+        brand, last4 = simulated_method_display(method)
     payment = Payment(
         checkout_id=checkout.id, status="authorized", amount_minor=quote.price["total_minor"],
         currency=quote.price["currency"], captured_minor=0, authorized_at=now(),
-        method_brand=brand, method_last4=last4,
+        method_brand=brand, method_last4=last4, mode=paypal.METHOD if method == paypal.METHOD else "simulated",
     )
     db.add(payment)
     await db.flush()
@@ -106,25 +112,41 @@ async def capture_request(db: AsyncSession, request_id: UUID) -> None:
     price = offer.details.get("price", quote.price) if offer else quote.price
     amount = price["total_minor"]
     validate_authorized_amount(payment, amount, price["currency"])
+    if payment.mode == paypal.METHOD:
+        order = await db.get_one(PayPalSandboxOrder, checkout.id, with_for_update=True)
+        await paypal.capture(order, amount)
     payment.status = "captured"
     payment.captured_minor = amount
-    append_entry(
-        db, payment, "capture", amount, processor=amount,
-        provider=price["provider_net_minor"], platform=price["platform_net_minor"],
-        processing=price["processing_minor"], tax=price["tax_minor"],
-    )
+    if payment.mode == paypal.METHOD:
+        append_entry(db, payment, "capture", amount)
+    else:
+        append_entry(
+            db, payment, "capture", amount, processor=amount,
+            provider=price["provider_net_minor"], platform=price["platform_net_minor"],
+            processing=price["processing_minor"], tax=price["tax_minor"],
+        )
     if amount < payment.amount_minor:
         append_entry(db, payment, "release", payment.amount_minor - amount)
 
 
-def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0) -> None:
+async def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0) -> None:
     if payment.status != "authorized":
         return
+    if payment.mode == paypal.METHOD:
+        order = await db.get_one(PayPalSandboxOrder, payment.checkout_id, with_for_update=True)
+        order.release_due_at = now()
+        order.release_fee_minor = cancellation_fee
+        return
+    apply_release(db, payment, cancellation_fee)
+
+
+def apply_release(db: AsyncSession, payment: Payment, cancellation_fee: int) -> None:
     if cancellation_fee:
         payment.status = "captured"
         payment.captured_minor = cancellation_fee
+        processor_amount = cancellation_fee if payment.mode == "simulated" else 0
         append_entry(db, payment, "cancellation_fee", cancellation_fee,
-                     processor=cancellation_fee, platform=cancellation_fee)
+                     processor=processor_amount, platform=processor_amount)
     else:
         payment.status = "released"
     remainder = payment.amount_minor - cancellation_fee
@@ -132,9 +154,39 @@ def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0) -> No
         append_entry(db, payment, "release", remainder)
 
 
+async def process_paypal_release(db: AsyncSession) -> None:
+    if not paypal_gateway.configured():
+        return
+    timestamp = now()
+    quote_id = await db.scalar(select(PayPalSandboxOrder.quote_id).where(
+        PayPalSandboxOrder.release_due_at <= timestamp,
+    ).order_by(PayPalSandboxOrder.release_due_at, PayPalSandboxOrder.quote_id).limit(1))
+    if quote_id is None or await db.get(CheckoutQuote, quote_id, with_for_update={"skip_locked": True}) is None:
+        return
+    payment = await db.get(Payment, quote_id, with_for_update=True)
+    order = await db.get(PayPalSandboxOrder, quote_id, with_for_update=True)
+    if order is None or order.release_due_at is None or order.release_due_at > timestamp:
+        return
+    try:
+        if payment is None or payment.mode != paypal.METHOD:
+            await paypal.void_orphan(order)
+        elif payment.status == "authorized":
+            fee = order.release_fee_minor or 0
+            if paypal.usd_minor(fee, order.dop_per_usd):
+                await paypal.capture(order, fee)
+            else:
+                await paypal.void(quote_id, order.authorization_id)
+                fee = 0
+            apply_release(db, payment, fee)
+    except HTTPException:
+        order.release_due_at = timestamp + timedelta(minutes=2)
+        return
+    order.release_due_at = None
+
+
 async def payment_for_admin(db: AsyncSession, checkout_id: UUID) -> Payment:
     payment = await db.get(Payment, checkout_id, with_for_update=True)
-    if payment is None:
+    if payment is None or payment.mode != "simulated":
         raise HTTPException(404, detail={"code": "PAYMENT_NOT_FOUND"})
     return payment
 
@@ -213,7 +265,7 @@ async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str, *, wa
         offer = await db.scalar(accepted_offer(checkout.id))
         price = offer.details.get("price", quote.price) if offer else quote.price
         fee = (price["total_minor"] * rules["cancellation_fee_bps"] + 5_000) // 10_000
-    release(db, payment, fee)
+    await release(db, payment, fee)
     checkout.status = "cancelled"
     checkout.next_action_at = None
     await db.execute(update(CheckoutOffer).where(

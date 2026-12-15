@@ -211,7 +211,7 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         for offer in queued:
             offer.status = "withdrawn"
         payment = await payments.require_authorization(db, checkout.id)
-        payments.release(db, payment)
+        await payments.release(db, payment)
         await finish_unfulfilled(db, checkout, quote)
         return
 
@@ -703,7 +703,7 @@ async def run_round(db: AsyncSession) -> bool:
         await finish_unfulfilled(db, checkout, quote)
     elif checkout.status == "awaiting_assignment":
         payment = await payments.require_authorization(db, checkout.id)
-        payments.release(db, payment)
+        await payments.release(db, payment)
         await finish_unfulfilled(db, checkout, quote)
     else:
         await advance(db, checkout, quote)

@@ -181,7 +181,7 @@ class ProposalCheckoutInput(Input):
 
 
 class Confirmation(Input):
-    payment_method: Literal["sim_approved", "sim_mastercard", "sim_declined"] | TestCardCode
+    payment_method: Literal["sim_approved", "sim_mastercard", "sim_declined", "paypal_sandbox"] | TestCardCode
     meeting_address: MeetingAddress | None = None
 
 
@@ -234,6 +234,8 @@ class CheckoutQuoteView(BaseModel):
     expires_at: datetime
     price: CustomerPrice
     price_is_maximum: bool = False
+    cardnet_qa_available: bool = False
+    paypal_sandbox_available: bool = False
     policy_version: int
     duration_minutes: int
     cancellation_window_minutes: int
@@ -242,7 +244,7 @@ class CheckoutQuoteView(BaseModel):
 
 
 class PaymentView(BaseModel):
-    mode: Literal["simulated"]
+    mode: Literal["simulated", "paypal_sandbox"]
     status: str
     reference: UUID
     amount_minor: int
@@ -315,7 +317,7 @@ class ScheduledCheckoutView(CustomerCheckoutFields):
 
 
 class ActivityPaymentView(BaseModel):
-    mode: Literal["simulated"] = "simulated"
+    mode: Literal["simulated", "paypal_sandbox"] = "simulated"
     status: Literal["authorized", "captured", "released", "refunded"]
     amount_minor: int
     captured_minor: int

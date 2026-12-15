@@ -11,6 +11,8 @@ from app.modules.bookings.services.journey import purge_stale_positions
 from app.modules.bookings.services.presence import purge_expired_presence
 from app.modules.checkout.services.fulfillment import purge_expired_quote_addresses, run_round
 from app.modules.dispatch.services.invitation import run_dispatch_round
+from app.modules.payments.services.cardnet_qa import expire_sessions
+from app.modules.payments.services.payment import process_paypal_release
 
 
 async def run() -> None:
@@ -25,11 +27,14 @@ async def run() -> None:
                         await purge_stale_positions(db)
                         await purge_expired_presence(db)
                         await purge_expired_quote_addresses(db)
+                        await expire_sessions(db)
                     next_cleanup = loop.time() + 30
                 async with AsyncSession(engine) as db, db.begin():
                     processed_checkout = await run_round(db)
                 async with AsyncSession(engine) as db, db.begin():
                     processed_proposal = await run_dispatch_round(db)
+                async with AsyncSession(engine) as db, db.begin():
+                    await process_paypal_release(db)
                 processed = processed_checkout or processed_proposal
             except SQLAlchemyError as error:
                 getLogger(__name__).warning("Dispatch unavailable (%s)", type(error).__name__)

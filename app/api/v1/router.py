@@ -21,6 +21,9 @@ from app.modules.inspections.routers.rating import router as ratings
 from app.modules.markets.routers.market import router as markets
 from app.modules.notifications.routers.push import router as push_devices
 from app.modules.payments.routers.payment import router as payments
+from app.modules.payments.routers.cardnet_qa import router as cardnet_qa
+from app.modules.payments.routers.cardnet_vault import router as cardnet_vault
+from app.modules.payments.routers.paypal_sandbox import router as paypal_sandbox
 from app.modules.platform.router import router as platform
 from app.modules.pricing.routers.rate import router as pricing
 from app.modules.proposals.routers.proposal import router as proposals
@@ -67,6 +70,9 @@ router.include_router(ratings)
 router.include_router(evidence)
 router.include_router(checkout)
 router.include_router(payments)
+router.include_router(cardnet_qa)
+router.include_router(cardnet_vault)
+router.include_router(paypal_sandbox)
 router.include_router(vehicles)
 router.include_router(vehicle_catalog)
 router.include_router(customer_workspace)

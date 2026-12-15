@@ -121,7 +121,7 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
         evaluator_name=booking.evaluator_name if booking and evaluator_visible else None,
         center=center,
         updated_at=updated_at,
-        payment_summary=ActivityPaymentView(status=payment.status, amount_minor=payment.amount_minor,
+        payment_summary=ActivityPaymentView(mode=payment.mode, status=payment.status, amount_minor=payment.amount_minor,
                                             captured_minor=payment.captured_minor, currency=payment.currency,
                                             occurred_at=payment_at) if payment else None,
     )

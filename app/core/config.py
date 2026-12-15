@@ -1,4 +1,5 @@
 import os
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -54,6 +55,20 @@ class Settings(BaseSettings):
     invitation_ttl_minutes: int = Field(default=10, ge=1, le=60)
     proposal_ttl_minutes: int = Field(default=15, ge=1, le=60)
     payment_simulation_enabled: bool = False
+    cardnet_qa_enabled: bool = False
+    cardnet_qa_public_origin: HttpUrl | None = None
+    cardnet_qa_merchant: str = Field(default="349000000", pattern=r"^\d{9,15}$")
+    cardnet_qa_terminal: str = Field(default="58585858", pattern=r"^\d{8}$")
+    cardnet_qa_merchant_type: str = Field(default="7997", pattern=r"^\d{4}$")
+    cardnet_qa_vault_public_key: SecretStr | None = None
+    cardnet_qa_vault_private_key: SecretStr | None = None
+    cardnet_qa_vault_encryption_key: SecretStr | None = None
+    paypal_sandbox_enabled: bool = False
+    paypal_sandbox_client_id: SecretStr | None = None
+    paypal_sandbox_client_secret: SecretStr | None = None
+    paypal_sandbox_public_origin: HttpUrl | None = None
+    paypal_sandbox_web_origin: HttpUrl | None = None
+    paypal_sandbox_dop_per_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6)
     santo_domingo_home_suv_base_minor: int | None = Field(default=None, gt=0)
     mapbox_access_token: SecretStr | None = None
     maps_api_key: SecretStr | None = None
