@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState } from 'react';
 import { CreditCard, X } from 'lucide-react';
 import { api, explain, query } from './api';
+import { CancellationOperations } from './cancellations';
 import { Alert, Badge, Box, Button, Confirm, dateTime, Empty, Pager, Resource, Success, useResource } from './ui';
 
 const SIMULATED = 'simulated';
@@ -14,6 +15,7 @@ export function PaymentOperations() {
   return <>
     <Resource state={routing}>{value => <RoutingForm key={JSON.stringify(value)} value={value} onSaved={routing.reload} />}</Resource>
     <Settlements />
+    <CancellationOperations />
   </>;
 }
 

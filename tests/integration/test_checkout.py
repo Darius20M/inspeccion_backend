@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.security import now
 from app.modules.availability.models.availability import Availability
 from app.modules.calendar.models.calendar_block import CalendarBlock
+from app.modules.bookings.models.booking import Booking
 from app.modules.catalog.models.service_type import VehicleClass
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
@@ -63,6 +64,68 @@ def open_home_checkout(client, slot, customer, payment="sim_approved", *, meetin
             "location": location or LOCATION, "vehicle_description": "Toyota RAV4 2021"}
     quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
     return expect(confirm(client, quote["id"], customer, payment, meeting_address=meeting_address), 201)
+
+
+@pytest.mark.parametrize("waive", [False, True])
+def test_customer_cancellation_uses_accepted_policy_and_verified_arrival(live_home_market, monkeypatch, waive):
+    client, run, actors, slot, reviewers = live_home_market
+    monkeypatch.setenv("CANCELLATION_FEES_TEST_ENABLED", "true")
+    get_settings.cache_clear()
+    publish(client, actors, slot, "home", cancellation={"cap_minor": 60_000})
+    customer = actors["customer"]
+    destination = {"latitude": 18.492645, "longitude": -69.931728}
+    name, evaluator = next(iter(reviewers.items()))
+    expect(call(client, "/evaluator/search/start", LOCATION, auth=evaluator))
+    data = {**slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now", "location": destination}
+    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    quote_id = quote["id"]
+    assert quote["cancellation_terms"]["grace_minutes"] == 5
+    assert confirm(client, quote_id, customer).json()["code"] == "CANCELLATION_POLICY_ACCEPTANCE_REQUIRED"
+    consent = f"/checkout-quotes/{quote_id}/cancellation-acceptance"
+    body = {"policy_id": quote["cancellation_policy_id"]}
+    assert call(client, consent, body, method="PUT", auth=actors["outsider"]).status_code == 404
+    assert call(client, consent, body, method="PUT", auth=customer).status_code == 204
+    expect(confirm(client, quote_id, customer), 201)
+    search_state = expect(call(client, "/evaluator/search", method="GET", auth=evaluator))
+    offer = inbox(client, reviewers)[name]
+    accepted = expect(call(client, f"/evaluator/requests/{offer['id']}/accept",
+                           {"search_id": search_state["search_id"]}, auth=evaluator))
+    booking_id = UUID(accepted["booking_id"])
+    path = f"/bookings/{booking_id}"
+    cancel_path = path + "/cancel-live"
+    preview_path = path + "/cancellation-preview"
+    assert call(client, preview_path, method="GET", auth=evaluator).status_code == 404
+    assert expect(call(client, preview_path, method="GET", auth=customer))["stage"] == "grace"
+    assert call(client, cancel_path, {}, auth=evaluator).json()["code"] == "CANCELLATION_REASON_REQUIRED"
+
+    async def end_grace(db):
+        booking = await db.get_one(Booking, booking_id)
+        booking.confirmed_at -= timedelta(minutes=6)
+    run(end_grace)
+    first = expect(call(client, preview_path, method="GET", auth=customer))
+    assert first["stage"] == "assigned" and first["fee_minor"] > 0
+    expect(call(client, path + "/journey/location", {**destination, "accuracy_meters": 8}, method="PUT", auth=evaluator))
+    assert call(client, cancel_path, {"accepted_fee_minor": first["fee_minor"]}, auth=customer).json()["code"] == "CANCELLATION_AMOUNT_CHANGED"
+    assert expect(call(client, path + "/journey", method="GET", auth=customer))["status"] == "arrived"
+    arrival = expect(call(client, preview_path, method="GET", auth=customer))
+    assert arrival["stage"] == "arrived" and arrival["fee_minor"] == 60_000
+    if waive:
+        endpoint = f"/admin/checkouts/{quote_id}/cancellation-waiver"
+        assert call(client, endpoint, {"reason": "Incumplimiento validado"}, auth=customer).status_code == 403
+        assert call(client, endpoint, {"reason": "Incumplimiento validado"}, auth=actors["admin"]).status_code == 204
+        arrival = expect(call(client, preview_path, method="GET", auth=customer))
+        assert arrival["stage"] == "waived" and arrival["fee_minor"] == 0
+    for _ in range(2):
+        assert expect(call(client, cancel_path, {"accepted_fee_minor": arrival["fee_minor"]}, auth=customer))["status"] == "cancelled"
+    async def ledger(db):
+        return {entry.kind: (entry.amount_minor, entry.provider_minor, entry.platform_minor) for entry in await db.scalars(
+            select(PaymentEntry).where(PaymentEntry.checkout_id == UUID(quote_id)))}
+    entries = run(ledger)
+    assert entries["release"][0] == arrival["release_minor"]
+    if waive:
+        assert "cancellation_fee" not in entries
+    else:
+        assert entries["cancellation_fee"] == (60_000, 48_000, 12_000)
 
 
 @pytest.mark.parametrize("routing_available", [True, False])
@@ -160,7 +223,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
         assert pool.submit(socket.receive_json).result(timeout=7) == initial
         assert expect(call(client, booking_path + "/cancel-live", {}, auth=customer))["status"] == "cancelled"
         assert pool.submit(socket.receive_json).result(timeout=7) == {
-            "type": "customer_snapshot", "flow": None, "reservations": [], "published_reports": [],
+            "type": "customer_snapshot", "flow": None, "reservations": [], "published_reports": [], "payment_reminders": [],
         }
 
     with client.websocket_connect("/api/v1/customer/realtime") as replay:
@@ -581,6 +644,22 @@ def test_live_dispatch_resumes_after_evaluator_cancels(live_home_market, modalit
     flow = expect(call(client, "/customer/active-state", method="GET", auth=customer))["flow"]
     assert flow["checkout_id"] == checkout_id and flow["replacing"] and flow["booking_id"] is None
     assert not inbox(client, reviewers)
+
+    async def cancelled_assignment(db):
+        booking = await db.get_one(Booking, UUID(original))
+        block = await db.get_one(CalendarBlock, booking.calendar_block_id)
+        return block.evaluator_id, booking.request_id
+
+    evaluator_id, request_id = run(cancelled_assignment)
+    review_path = f"/admin/evaluators/{evaluator_id}/cancellation-history"
+    assert call(client, review_path, method="GET", auth=customer).status_code == 403
+    history = expect(call(client, review_path, method="GET", auth=actors["admin"]))
+    [incident] = history["cancellations"]
+    assert history["recommendation"] == "insufficient_sample" and incident["reason"] == "Imprevisto"
+    assert call(client, f"/admin/inspection-requests/{request_id}/cancellation-review",
+                {"excused": True, "reason": "Emergencia validada"}, method="PUT", auth=actors["admin"]).status_code == 204
+    reviewed = expect(call(client, review_path, method="GET", auth=actors["admin"]))["cancellations"][0]
+    assert reviewed["review"]["excused"] and not reviewed["counts"]
 
     if replacement_online:
         expect(call(client, "/evaluator/search/start", LOCATION, auth=reviewers[second]))

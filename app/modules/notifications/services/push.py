@@ -32,6 +32,7 @@ COPY = {
     "report": ("Tu informe está disponible", "Abre Chequeao para consultar el resultado."),
     "rescheduled": ("Cambió el horario de una cita", "Consulta el nuevo horario en tu agenda."),
     "booking_updated": ("Tu cita cambió de horario", "Consulta el nuevo horario de tu evaluación."),
+    "booking_cancelled": ("Se canceló tu evaluación", "El evaluador canceló la cita. No se aplicará ningún cargo por la cancelación."),
 }
 
 

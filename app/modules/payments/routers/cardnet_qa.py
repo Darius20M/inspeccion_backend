@@ -11,6 +11,7 @@ from app.integrations.payments.cardnet_qa import HOSTED_CHECKOUT
 from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.checkout.services.cancellation import require_acceptance
 from app.modules.checkout.services.fulfillment import owned_quote
 from app.modules.payments.models.payment import CardnetQAAttempt
 from app.modules.payments.services import cardnet_qa as qa
@@ -48,6 +49,7 @@ async def start_cardnet_qa(quote_id: UUID, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
     await require_customer(db, actor.id)
     quote = await owned_quote(db, quote_id, actor.id, lock=True)
+    require_acceptance(quote)
     await limit(db, "cardnet_qa_start", str(actor.id), 8, 60)
     return attempt_view(await qa.create_attempt(db, quote))
 

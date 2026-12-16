@@ -43,14 +43,16 @@ async def purge_expired_presence(db: AsyncSession) -> None:
     await db.execute(delete(EvaluatorPresence).where(EvaluatorPresence.expires_at <= now()))
 
 
-async def nearby_presence(db: AsyncSession, actor_id: UUID, data: SearchInput) -> list[Coordinates]:
+async def nearby_presence(db: AsyncSession, actor_id: UUID, data: SearchInput, *,
+                          offered_providers: set[UUID] | None = None) -> list[Coordinates]:
     await require_customer(db, actor_id)
     if data.modality != "home" or data.timing != "now":
         return []
     _, rules = await search.find_policy(db, data)
     slot = search.service_slot(data, rules)
     matches = await search.load_candidates(db, data, slot, rules, automatic=True)
-    providers = [match.basis.provider_id for match in matches if match.company_id is None]
+    providers = [match.basis.provider_id for match in matches if match.company_id is None
+                 and (offered_providers is None or match.basis.provider_id in offered_providers)]
     if not providers:
         return []
     timestamp = now()

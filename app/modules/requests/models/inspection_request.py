@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, false
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -21,6 +22,7 @@ class InspectionRequest(Base):
     cancelled_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     cancelled_by_kind: Mapped[str | None] = mapped_column(String(9))
     cancellation_reason: Mapped[str | None] = mapped_column(String(250))
+    cancellation_review: Mapped[dict | None] = mapped_column(JSONB)
 
     __table_args__ = (
         CheckConstraint(

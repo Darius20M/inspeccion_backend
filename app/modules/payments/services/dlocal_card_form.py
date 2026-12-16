@@ -1,5 +1,8 @@
 import json
+
 from fastapi.responses import HTMLResponse
+
+from app.modules.payments.services.card_issuers import DOMINICAN_ISSUER_ALIASES
 
 SDK = "https://checkout-sbx.dlocalgo.com/js/dgo-smartfields-savecard-bundled.js"
 
@@ -70,6 +73,19 @@ country.addEventListener('change', () => {
   location.replace(target.href);
 });
 let numberField;
+let cardAppearance;
+let numberComplete = false;
+function identifyIssuer(metadata) {
+  if (metadata?.country !== 'DO' || typeof metadata.issuer !== 'string') return;
+  const name = metadata.issuer.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z]+/g, ' ').trim().replace(/ (?:s a|sa)$/, '')
+    .replace(/ banco de servicios multiples$/, '');
+  if (!Object.hasOwn(config.issuerAliases, name)) return;
+  const issuer = config.issuerAliases[name];
+  const category = typeof metadata.category === 'string' ? metadata.category.trim().toUpperCase() : undefined;
+  const cardTier = issuer === 'banreservas' && category === 'GOLD' ? 'gold' : undefined;
+  return {issuer, card_tier:cardTier};
+}
 function showError(message) {
   alert.textContent = message;
   alert.hidden = false;
@@ -81,12 +97,19 @@ async function load() {
     return;
   }
   try {
-    await window.dlocalGoSaveCard.initialize(config.key, config.country);
-    const fields = window.dlocalGoSaveCard.fields();
+    const sdk = window.dlocalGoSaveCard;
+    await sdk.initialize(config.key, config.country);
+    sdk.onCardBinChange?.(metadata => { cardAppearance = identifyIssuer(metadata); });
+    const fields = sdk.fields();
     const style = {base:{
       fontSize:'16px', lineHeight:'25px', color:config.ink, '::placeholder':{color:config.muted}, iconColor:config.muted,
     }};
     numberField = fields.create('pan', {style, placeholder:'1234 1234 1234 1234'});
+    numberField.on('brand', () => { cardAppearance = undefined; });
+    numberField.on('change', ({empty, complete}) => {
+      if (empty || (numberComplete && !complete)) cardAppearance = undefined;
+      numberComplete = complete;
+    });
     numberField.mount(document.getElementById('card-number'));
     fields.create('expiration', {style, placeholder:'MM/AA'}).mount(document.getElementById('card-expiry'));
     fields.create('cvv', {style, placeholder:'CVV'}).mount(document.getElementById('card-cvv'));
@@ -105,10 +128,11 @@ form.addEventListener('submit', async event => {
   alert.hidden = true;
   const data = Object.fromEntries(new FormData(form));
   data.cardholder_document = data.cardholder_document.replace(/[-\\s]/g, '');
+  const appearance = cardAppearance;
   try {
     const name = `${data.cardholder_first_name.trim()} ${data.cardholder_last_name.trim()}`;
     const {token} = await window.dlocalGoSaveCard.createCardToken(numberField, {name});
-    const response = await fetch(location.pathname, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...data, token, setup_code:setupCode})});
+    const response = await fetch(location.pathname, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...data, token, ...appearance, setup_code:setupCode})});
     if (!response.ok) {
       const issue = await response.json().catch(() => null);
       const code = issue?.detail?.code ?? issue?.code;
@@ -139,7 +163,8 @@ void load();
 def render(nonce: str, key: str, theme: str, origin: str | None, country: str) -> HTMLResponse:
     dark = theme == "dark"
     config = {"key": key, "webOrigin": origin, "country": country, "ink": "#fff" if dark else "#181a1f",
-              "muted": "#c4c6ce" if dark else "#575a64"}
+              "muted": "#c4c6ce" if dark else "#575a64",
+              "issuerAliases": {alias: issuer for issuer, aliases in DOMINICAN_ISSUER_ALIASES.items() for alias in aliases}}
     html = (PAGE.replace("NONCE", nonce).replace("THEME", theme).replace('src="SDK"', f'src="{SDK}"')
             .replace("const config = CONFIG;",
                     "const config = " + json.dumps(config).replace("<", "\\u003c") + ";"))

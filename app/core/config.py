@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     payment_simulation_enabled: bool = False
     payment_simulation_immediate_enabled: bool = True
     scheduled_hosted_payment_enabled: bool = False
+    cancellation_fees_test_enabled: bool = False
     cardnet_qa_enabled: bool = False
     cardnet_qa_public_origin: HttpUrl | None = None
     cardnet_qa_merchant: str = Field(default="349000000", pattern=r"^\d{9,15}$")
@@ -77,6 +78,7 @@ class Settings(BaseSettings):
     dlocal_go_smartfields_key: SecretStr | None = None
     dlocal_go_card_encryption_key: SecretStr | None = None
     dlocal_go_sandbox_public_origin: HttpUrl | None = None
+    dlocal_go_sandbox_native_card_origin: HttpUrl | None = None
     dlocal_go_sandbox_web_origin: HttpUrl | None = None
     santo_domingo_home_suv_base_minor: int | None = Field(default=None, gt=0)
     mapbox_access_token: SecretStr | None = None

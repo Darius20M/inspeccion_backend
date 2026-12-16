@@ -10,6 +10,7 @@ from app.core.security import now
 from app.integrations.payments import client as simulation
 from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
+from app.modules.auth.repositories.authentication import audit
 from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
 from app.modules.bookings.services.presence import nearby_centers, nearby_presence
 from app.modules.bookings.models.booking import Booking
@@ -17,19 +18,21 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.markets.models.market import Market
 from app.modules.catalog.routers.service_type import PageLimit
-from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
+from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.schemas.checkout import (
-    Acceptance, CheckoutCancellation, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
+    Acceptance, CancellationAcceptance, CancellationPreview, CheckoutCancellation, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
     ActivityCheckoutDetailView, ActivityCheckoutView, PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
     ProviderSlotsInput, ProviderSlotsView, ScheduledCheckoutOfferView, ScheduledCheckoutView,
 )
-from app.modules.checkout.services import alternatives, appointments, fulfillment, policy, provider_slots, scheduled_payment, search
+from app.modules.checkout.services import alternatives, appointments, cancellation, cancellation_review, fulfillment, policy, provider_slots, scheduled_payment, search
 from app.modules.checkout.services.proposal import preview_proposal
 from app.modules.payments.services.test_cards import list_methods
 from app.modules.payments.services.cardnet_qa import available as cardnet_qa_available
 from app.modules.payments.services.paypal_sandbox import METHOD as PAYPAL_SANDBOX_METHOD, available as paypal_sandbox_available
 from app.modules.payments.services import dlocal_cards, dlocal_go_sandbox as dlocal
+from app.modules.payments.models.payment import Payment
+from app.modules.payments.services import payment as payments
 from app.modules.payments.services.routing import hosted_methods, read_routing
 from app.modules.notifications.services.push import customer_booking_push, enqueue_push
 from app.modules.pricing.schemas.rate import Modality
@@ -144,6 +147,20 @@ async def confirm_checkout(checkout_id: UUID, data: Confirmation, response: Resp
     return result
 
 
+@router.put("/checkout-quotes/{checkout_id}/cancellation-acceptance", status_code=204)
+async def accept_cancellation_terms(checkout_id: UUID, data: CancellationAcceptance, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    quote = await fulfillment.owned_quote(db, checkout_id, actor.id, lock=True)
+    if quote.policy_id != data.policy_id:
+        raise HTTPException(409, detail={"code": "CANCELLATION_POLICY_CHANGED"})
+    if cancellation.accepted(quote):
+        return
+    if not cancellation.terms_for_quote(quote) or quote.expires_at <= now() or await db.get(Checkout, checkout_id):
+        raise HTTPException(409, detail={"code": "CANCELLATION_POLICY_CHANGED"})
+    quote.details = {**quote.details, "cancellation_acceptance": {"policy_id": str(quote.policy_id), "at": now().isoformat()}}
+    audit(db, "cancellation_policy_accepted", actor.id, checkout_id)
+
+
 @router.get("/checkouts/{checkout_id}", response_model=CheckoutView)
 async def get_checkout(checkout_id: UUID, db: Database, identity: CurrentUser):
     quote = await fulfillment.owned_quote(db, checkout_id, identity.user.id)
@@ -164,11 +181,23 @@ async def get_checkout_availability(checkout_id: UUID, db: Database, identity: C
     criteria = SearchInput.model_validate({key: quote.details[key] for key in (
         "market_id", "service_type_id", "vehicle_class_id", "modality", "timing", "location",
     )})
+    offered = None
+    if quote.channel == "automatic":
+        timestamp = now()
+        offers = await fulfillment.offer_rows(db, checkout_id, CheckoutOffer.notified_at.is_not(None))
+        active = [offer for offer in offers if offer.status == "offered" and offer.expires_at is not None
+                  and offer.expires_at > timestamp]
+        offered = {offer.provider_id for offer in active}
+        radius_index = max((offer.radius_index for offer in offers), default=0)
+        radii = quote.details["rules"]["radii_km"]
+        result["search"] = {"radius_meters": radii[radius_index] * 1000 if radius_index < len(radii) else None,
+                            "expanded": radius_index > 0, "awaiting_response": bool(active)}
     if criteria.modality == "center":
         result["centers"] = (await fulfillment.available_center_locations(db, checkout_id)
                              if quote.channel == "automatic" else await nearby_centers(db, criteria))
     else:
-        result["evaluators"] = await nearby_presence(db, identity.user.id, criteria)
+        if offered is None or offered:
+            result["evaluators"] = await nearby_presence(db, identity.user.id, criteria, offered_providers=offered)
     return result
 
 
@@ -259,7 +288,55 @@ async def cancel_checkout(
 ):
     actor = await confirm_current_session(db, identity)
     return await fulfillment.cancel_owned(db, checkout_id, actor.id, data.reason if data else None,
-                                          pending_only=data.pending_only if data else False)
+                                          pending_only=data.pending_only if data else False,
+                                          accepted_fee_minor=data.accepted_fee_minor if data else None)
+
+
+@router.get("/checkouts/{checkout_id}/cancellation-preview", response_model=CancellationPreview)
+async def preview_checkout_cancellation(checkout_id: UUID, db: Database, identity: CurrentUser):
+    quote = await fulfillment.owned_quote(db, checkout_id, identity.user.id)
+    checkout = await db.get(Checkout, checkout_id)
+    if checkout is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
+    return await cancellation.preview(db, quote, checkout, await db.get(Payment, checkout_id))
+
+
+@router.post("/admin/checkouts/{checkout_id}/cancellation-waiver", status_code=204)
+async def waive_checkout_cancellation(checkout_id: UUID, data: CancelRequest, db: Database, identity: PlatformAdmin):
+    actor = await confirm_current_session(db, identity)
+    reason = (data.reason or "").strip()
+    if not reason:
+        raise HTTPException(422, detail={"code": "CANCELLATION_REASON_REQUIRED"})
+    quote = await db.get(CheckoutQuote, checkout_id, with_for_update=True)
+    checkout = await db.get(Checkout, checkout_id, with_for_update=True)
+    if quote is None or checkout is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
+    payment = await db.get(Payment, checkout_id, with_for_update=True)
+    if quote.details.get("cancellation_waiver"):
+        return
+    if checkout.status == "cancelled" and payment and payment.status == "captured":
+        charge = (payment.cancellation_details or {}).get("fee_minor", 0)
+        if not charge or payment.mode != "simulated":
+            raise HTTPException(409, detail={"code": "CANCELLATION_REFUND_REVIEW_REQUIRED"})
+        await payments.refund(db, checkout_id)
+    if checkout.status == "cancelled" and payment and payment.status == "authorized":
+        # A provider may have completed an operation whose response was lost. Reconcile it before changing the amount.
+        raise HTTPException(409, detail={"code": "CANCELLATION_REFUND_REVIEW_REQUIRED"})
+    quote.details = {**quote.details, "cancellation_waiver": {"reason": reason, "at": now().isoformat()}}
+    audit(db, "cancellation_fee_waived", actor.id, checkout_id)
+
+
+@router.get("/admin/evaluators/{evaluator_id}/cancellation-history")
+async def evaluator_cancellation_history(evaluator_id: UUID, db: Database, identity: PlatformAdmin):
+    return await cancellation_review.evaluator_history(db, evaluator_id)
+
+
+@router.put("/admin/inspection-requests/{request_id}/cancellation-review", status_code=204)
+async def review_provider_cancellation(
+    request_id: UUID, data: cancellation_review.ReviewDecision, db: Database, identity: PlatformAdmin,
+):
+    actor = await confirm_current_session(db, identity)
+    await cancellation_review.record_review(db, request_id, actor.id, data)
 
 
 @router.get("/me/checkout-offers")

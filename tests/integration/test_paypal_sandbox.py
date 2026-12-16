@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -21,7 +22,7 @@ dispatch_market = checkout.dispatch_market
 live_home_market = checkout.live_home_market
 
 
-@pytest.mark.parametrize("finish", ["capture", "cancel"])
+@pytest.mark.parametrize("finish", ["capture", "cancel", "cancellation_fee"])
 def test_paypal_sandbox_checkout(live_home_market, monkeypatch, finish):
     client, run, actors, slot, reviewers = live_home_market
     for key, value in {
@@ -34,12 +35,19 @@ def test_paypal_sandbox_checkout(live_home_market, monkeypatch, finish):
     get_settings.cache_clear()
 
     customer = actors["customer"]
+    if finish == "cancellation_fee":
+        monkeypatch.setenv("CANCELLATION_FEES_TEST_ENABLED", "true")
+        get_settings.cache_clear()
+        checkout.publish(client, actors, slot, "home", cancellation={"cap_minor": 60_000})
     quote = expect(call(client, "/checkout-quotes", {
         **slot, "starts_at": None, "modality": "home", "channel": "automatic", "timing": "now",
         "location": checkout.LOCATION, "vehicle_description": "Toyota RAV4 2021",
     }, auth=customer), 201)
     assert quote["paypal_sandbox_available"]
     quote_id = UUID(quote["id"])
+    if finish == "cancellation_fee":
+        assert call(client, f"/checkout-quotes/{quote_id}/cancellation-acceptance",
+                    {"policy_id": quote["cancellation_policy_id"]}, method="PUT", auth=customer).status_code == 204
     approved = False
     amount = None
     captured_usd_minor = 0
@@ -87,6 +95,8 @@ def test_paypal_sandbox_checkout(live_home_market, monkeypatch, finish):
             if not void_available:
                 raise gateway.unavailable()
             return {}
+        if path == "/v2/payments/authorizations/HOLD-TEST" and method == "GET":
+            return {"id": "HOLD-TEST", "status": "CREATED", "amount": amount}
         pytest.fail(f"Unexpected gateway call: {method} {path}")
 
     monkeypatch.setattr(gateway, "request", sandbox_request)
@@ -118,7 +128,7 @@ def test_paypal_sandbox_checkout(live_home_market, monkeypatch, finish):
     assert confirm().status_code == 503
     assert call(client, checkout_path, auth=customer, method="GET").status_code == 404
     hold_available = True
-    if finish == "capture":
+    if finish != "cancel":
         evaluator_token = next(iter(reviewers.values()))
         expect(call(client, "/evaluator/search/start", checkout.LOCATION, auth=evaluator_token))
     confirmed = expect(confirm(), 201)
@@ -126,21 +136,35 @@ def test_paypal_sandbox_checkout(live_home_market, monkeypatch, finish):
     assert confirmed["payment"]["mode"] == "paypal_sandbox"
     assert expect(confirm()) == confirmed
 
-    if finish == "capture":
+    if finish != "cancel":
         available = checkout.inbox(client, reviewers)
         evaluator, offer = next(iter(available.items()))
-        expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=reviewers[evaluator]))
+        booking = expect(call(client, f"/checkout-offers/{offer['id']}/accept", auth=reviewers[evaluator]))
 
-        async def capture(db):
-            assigned = await db.get_one(Checkout, quote_id)
-            assert assigned.status == "assigned" and assigned.request_id is not None
-            await payment.capture_request(db, assigned.request_id)
+        if finish == "cancellation_fee":
+            from app.modules.checkout.services import cancellation
+            monkeypatch.setattr(cancellation, "now", lambda: now() + timedelta(minutes=6))
+            journey = f"/bookings/{booking['booking_id']}"
+            fee = expect(call(client, journey + "/cancellation-preview", method="GET", auth=customer))["fee_minor"]
+            assert 0 < fee < quote["price"]["total_minor"]
+            expect(call(client, journey + "/cancel-live", {"accepted_fee_minor": fee}, auth=customer))
+            run(payment.process_paypal_release)
+            run(payment.process_paypal_release)
+            [settlement] = expect(call(client, "/admin/test-payment-settlements", method="GET", auth=actors["admin"]))
+            assert settlement["status"] == "pending" and settlement["amount_minor"] == (fee * 8 + 5) // 10
+            kind = "cancellation_fee"
+        else:
+            async def capture(db):
+                assigned = await db.get_one(Checkout, quote_id)
+                assert assigned.status == "assigned" and assigned.request_id is not None
+                await payment.capture_request(db, assigned.request_id)
 
-        run(capture)
+            run(capture)
+            kind = "capture"
         assert paths.count(("POST", capture_path)) == 1
 
         async def verify_ledger(db):
-            entry = await db.get_one(PaymentEntry, (quote_id, "capture"))
+            entry = await db.get_one(PaymentEntry, (quote_id, kind))
             assert entry.amount_minor > 0 and entry.provider_minor == entry.processor_minor == 0
 
         run(verify_ledger)

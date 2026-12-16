@@ -26,7 +26,7 @@ from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, Checko
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
 from app.modules.checkout.schemas.checkout import CheckoutQuoteView, Rules, SearchInput
-from app.modules.checkout.services import search
+from app.modules.checkout.services import cancellation, search
 from app.modules.companies.models.company import Company
 from app.modules.dispatch.services.invitation import close_dispatch, require_collecting
 from app.modules.proposals.services.proposal import proposal_record, require_active
@@ -62,13 +62,15 @@ def unavailable() -> HTTPException:
 def quote_view(quote: CheckoutQuote, version: int) -> CheckoutQuoteView:
     rules = quote.details["rules"]
     open_search = quote.channel == "automatic" and not quote.details.get("center_id")
+    terms = cancellation.terms_for_quote(quote)
     return CheckoutQuoteView(
         id=quote.id, channel=quote.channel, timing=quote.timing, starts_at=quote.starts_at.astimezone(UTC),
         expires_at=quote.expires_at.astimezone(UTC), policy_version=version, price=quote.price,
         price_is_maximum=quote.details.get("price_is_maximum", False),
         map_areas=quote.details.get("map_areas", []), duration_minutes=quote.details["duration_minutes"],
         cancellation_window_minutes=rules["cancellation_window_minutes"],
-        cancellation_fee_bps=rules["cancellation_fee_bps"],
+        cancellation_fee_bps=0 if rules.get("cancellation") else rules["cancellation_fee_bps"],
+        cancellation_policy_id=quote.policy_id if terms else None, cancellation_terms=terms,
         location_options=[] if open_search else quote.details["location_options"],
     )
 
@@ -397,6 +399,7 @@ async def confirm(
     existing = await db.get(Checkout, checkout_id, with_for_update=True)
     if existing is not None and (existing.status != scheduled_payment.STATUS or method == scheduled_payment.METHOD):
         return await checkout_view(db, existing, quote), False
+    cancellation.require_acceptance(quote)
     if method == scheduled_payment.METHOD:
         policy = await routing.read_routing(db)
         if not scheduled_payment.enabled(quote) or not routing.hosted_methods(quote, policy):
@@ -598,6 +601,7 @@ async def locked_checkout(db: AsyncSession, checkout_id: UUID) -> tuple[Checkout
 
 async def cancel_owned(
     db: AsyncSession, checkout_id: UUID, actor_id: UUID, reason: str | None = None, *, pending_only: bool = False,
+    accepted_fee_minor: int | None = None,
 ) -> dict:
     quote = await owned_quote(db, checkout_id, actor_id)
     checkout, request = await locked_checkout(db, checkout_id)
@@ -618,7 +622,7 @@ async def cancel_owned(
         cancel_inspection(db, request, quote.starts_at, actor_id, "customer", reason, block=block, force=realtime_wait)
     else:
         realtime_wait = False
-    await payments.cancel_checkout(db, checkout, "customer", waive_fee=realtime_wait)
+    await payments.cancel_checkout(db, checkout, "customer", waive_fee=realtime_wait, accepted_fee_minor=accepted_fee_minor)
     if realtime_wait:
         await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     await db.flush()
@@ -636,6 +640,9 @@ async def replace_live_assignment(db: AsyncSession, request: InspectionRequest, 
         return False
     winner = await db.scalar(accepted_offer(checkout.id))
     if winner is None:
+        return False
+    payment = await payments.require_authorization(db, checkout.id)
+    if not await payments.valid_for_replacement(db, payment):
         return False
 
     timestamp = now()
@@ -659,7 +666,6 @@ async def replace_live_assignment(db: AsyncSession, request: InspectionRequest, 
     quote.starts_at = starts_at
     checkout.request_id = None
     checkout.status = "searching"
-    payment = await payments.require_authorization(db, checkout.id)
     payment.provider_id = None
     if journey is None:
         journey = BookingJourney(booking_id=booking.id)
@@ -667,6 +673,7 @@ async def replace_live_assignment(db: AsyncSession, request: InspectionRequest, 
     journey.replacement_checkout_id = checkout.id
     journey.latitude = journey.longitude = None
     journey.received_at = None
+    journey.travel_start_distance_m = None
     await db.flush()
     await advance(db, checkout, quote)
     if checkout.status == "searching":
@@ -691,6 +698,8 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
             checkout.status == "awaiting_customer" and quote.details.get("center_customer_confirmation")
         ))):
         raise unavailable()
+    if cancellation.terms_for_quote(quote) and not (reason or "").strip():
+        raise HTTPException(422, detail={"code": "CANCELLATION_REASON_REQUIRED"})
     booking = await db.scalar(select(Booking).where(Booking.request_id == request.id))
     block = await db.get(CalendarBlock, booking.calendar_block_id)
     immediate = quote.channel == "automatic" and quote.timing == "now"
@@ -701,13 +710,17 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     if immediate and await replace_live_assignment(db, request, booking, await db.get(BookingJourney, booking.id)):
         await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
         return {"status": "withdrawn"}
+    payment = await payments.require_authorization(db, checkout.id)
     offer.status = "withdrawn"
+    if not await payments.valid_for_replacement(db, payment):
+        await payments.release(db, payment)
+        await finish_unfulfilled(db, checkout, quote)
+        return {"status": "withdrawn"}
     checkout.request_id = None
     checkout.status = "searching"
     # A fresh search window is allowed only within the original appointment and price.
     checkout.deadline = (quote.starts_at if quote.timing == "scheduled"
                          else min(quote.starts_at, now() + timedelta(minutes=quote.details["rules"]["search_minutes"])))
-    payment = await payments.require_authorization(db, checkout.id)
     payment.provider_id = None
     await db.flush()
     await advance(db, checkout, quote)

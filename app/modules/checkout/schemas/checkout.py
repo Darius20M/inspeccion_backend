@@ -38,6 +38,34 @@ class Weights(Input):
         return self
 
 
+class CancellationTerms(Input):
+    grace_minutes: Annotated[int, Field(ge=5, le=60)] = 5
+    assigned_bps: Annotated[int, Field(ge=0, le=1000)] = 1000
+    en_route_bps: Annotated[int, Field(ge=0, le=2000)] = 2000
+    arrived_bps: Annotated[int, Field(ge=0, le=3000)] = 3000
+    started_bps: Annotated[int, Field(ge=0, le=5000)] = 5000
+    scheduled_window_minutes: Annotated[int, Field(ge=15, le=1440)] = 60
+    scheduled_bps: Annotated[int, Field(ge=0, le=1000)] = 1000
+    cap_minor: Annotated[int, Field(gt=0, le=MAX_BASE_MINOR, strict=True)]
+    provider_share_bps: Bps = 8000
+
+
+class CancellationAcceptance(Input):
+    policy_id: UUID
+
+
+class CancellationPreview(BaseModel):
+    fee_minor: int
+    release_minor: int
+    currency: str
+    stage: str
+    held_minor: int = 0
+    grace_remaining_minutes: int | None = None
+    home: bool | None = None
+    scheduled: bool | None = None
+    terms: CancellationTerms | None = None
+
+
 class Rules(Input):
     base_minor: Annotated[int, Field(ge=1, le=MAX_BASE_MINOR, strict=True)]
     variation_bps: Bps
@@ -52,6 +80,7 @@ class Rules(Input):
     processing_fixed_minor: Amount
     cancellation_window_minutes: Annotated[int, Field(ge=0, le=10_080)]
     cancellation_fee_bps: Bps
+    cancellation: CancellationTerms | None = None
     duration_minutes: Annotated[int, Field(ge=5, le=480)]
     now_lead_minutes: Annotated[int, Field(ge=1, le=120)]
     search_minutes: Annotated[int, Field(ge=1, le=180)]
@@ -191,6 +220,7 @@ class Acceptance(Input):
 
 class CheckoutCancellation(CancelRequest):
     pending_only: bool = False
+    accepted_fee_minor: Amount | None = None
 
 
 class SimulationReconciliation(Input):
@@ -244,6 +274,8 @@ class CheckoutQuoteView(BaseModel):
     duration_minutes: int
     cancellation_window_minutes: int
     cancellation_fee_bps: int
+    cancellation_policy_id: UUID | None = None
+    cancellation_terms: CancellationTerms | None = None
     location_options: list[LocationOption]
 
 

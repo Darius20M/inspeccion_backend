@@ -171,7 +171,13 @@ async def capture(order: PayPalSandboxOrder, amount: int) -> None:
 
 async def void(quote_id: UUID, authorization_id: str) -> None:
     auth_id = gateway_id(authorization_id)
-    await gateway.request("POST", f"/v2/payments/authorizations/{auth_id}/void", quote_id=quote_id, operation="void")
+    path = f"/v2/payments/authorizations/{auth_id}"
+    try:
+        await gateway.request("POST", f"{path}/void", quote_id=quote_id, operation="void")
+    except HTTPException:
+        hold = await gateway.request("GET", path)
+        if hold.get("id") != auth_id or hold.get("status") not in {"VOIDED", "EXPIRED", "DENIED"}:
+            raise
 
 
 async def void_orphan(order: PayPalSandboxOrder) -> None:

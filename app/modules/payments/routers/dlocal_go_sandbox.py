@@ -17,6 +17,7 @@ from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.checkout.services import scheduled_payment
+from app.modules.checkout.services.cancellation import require_acceptance
 from app.modules.checkout.services.fulfillment import owned_quote
 from app.modules.payments.models.payment import DLocalAbandonedOrder, DLocalGoSandboxOrder, DLocalSavedCardAttempt, Payment
 from app.modules.payments.services import dlocal_go_sandbox as dlocal
@@ -91,6 +92,7 @@ async def start_order(quote_id: UUID, db: Database, identity: CurrentUser, clien
     await require_customer(db, actor.id)
     await limit(db, "dlocal_go_start", str(actor.id), 8, 60)
     quote = await owned_quote(db, quote_id, actor.id, lock=True)
+    require_acceptance(quote)
     await db.get(User, actor.id, with_for_update=True)
     if await db.get(DLocalGoSandboxOrder, quote.id) is None:
         await require_new_provider(db, dlocal.METHOD)

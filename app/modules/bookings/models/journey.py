@@ -16,6 +16,9 @@ class BookingJourney(Base):
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     arrived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    travel_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    travel_start_distance_m: Mapped[int | None]
+    arrival_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     replacement_checkout_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("checkouts.id", name="fk_journey_replacement_checkout", ondelete="SET NULL"), index=True,
     )

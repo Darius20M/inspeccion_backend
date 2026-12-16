@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Numeric, String, UniqueConstraint, Uuid
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -88,6 +89,7 @@ class Payment(Base):
     method_brand: Mapped[str | None] = mapped_column(String(16))
     method_last4: Mapped[str | None] = mapped_column(String(4))
     authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancellation_details: Mapped[dict | None] = mapped_column(JSONB)
     reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
@@ -131,6 +133,8 @@ class DLocalSavedCard(Base):
     brand: Mapped[str] = mapped_column(String(20))
     last4: Mapped[str] = mapped_column(String(4))
     holder_name: Mapped[str | None] = mapped_column(String(257))
+    issuer: Mapped[str | None] = mapped_column(String(24))
+    card_tier: Mapped[str | None] = mapped_column(String(12))
     expiry_month: Mapped[int]
     expiry_year: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

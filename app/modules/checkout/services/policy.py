@@ -36,7 +36,7 @@ async def publish(
     if not market or not await db.get(ServiceType, service_id) or not await db.get(VehicleClass, vehicle_id):
         raise HTTPException(404, detail={"code": "CHECKOUT_CATALOG_NOT_FOUND"})
     current = await current_policy(db, market_id, service_id, vehicle_id, modality)
-    data = rules.model_dump(mode="json")
+    data = rules.model_dump(mode="json", exclude_none=True)
     data["required_capabilities"] = sorted(rules.required_capabilities)
     data["required_technician_capabilities"] = sorted(rules.required_technician_capabilities)
     if current and current.rules == data:

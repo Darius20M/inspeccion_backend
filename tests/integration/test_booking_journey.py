@@ -1,6 +1,6 @@
 import os
 from datetime import datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import update
@@ -12,6 +12,7 @@ from app.modules.bookings.routers import journey as routes
 from app.modules.bookings.services import journey
 from app.modules.bookings.services import presence
 from app.modules.centers.models.center import Center
+from app.modules.checkout.models.checkout import CheckoutOffer
 from app.modules.inspections.services import inspection
 from app.modules.markets.models.market import Market
 from app.roles.evaluator import service as evaluator_search
@@ -322,8 +323,32 @@ def test_online_areas_are_rounded_revocable_and_expire(dispatch_market, monkeypa
     assert expect(call(client, "/checkout-availability", criteria, auth=customer)) == regions
     opened = checkout.open_home_checkout(client, slot, customer)
     radar_path = f"/checkouts/{opened['id']}/availability"
-    assert expect(call(client, radar_path, method="GET", auth=customer)) == {"evaluators": regions, "centers": []}
+    assert expect(call(client, radar_path, method="GET", auth=customer)) == {
+        "evaluators": regions, "centers": [],
+        "search": {"radius_meters": 10_000, "expanded": False, "awaiting_response": True},
+    }
     assert call(client, radar_path, method="GET", auth=actors["outsider"]).status_code == 404
+
+    async def next_radius(db):
+        await db.execute(update(CheckoutOffer).where(
+            CheckoutOffer.checkout_id == UUID(opened["id"]), CheckoutOffer.status == "offered",
+        ).values(radius_index=1))
+
+    run(next_radius)
+    assert expect(call(client, radar_path, method="GET", auth=customer))["search"] == {
+        "radius_meters": 20_000, "expanded": True, "awaiting_response": True,
+    }
+
+    async def expire_offer(db):
+        await db.execute(update(CheckoutOffer).where(
+            CheckoutOffer.checkout_id == UUID(opened["id"]), CheckoutOffer.status == "offered",
+        ).values(status="expired"))
+
+    run(expire_offer)
+    assert expect(call(client, radar_path, method="GET", auth=customer)) == {
+        "evaluators": [], "centers": [],
+        "search": {"radius_meters": 20_000, "expanded": True, "awaiting_response": False},
+    }
     moved = {"latitude": 18.4863, "longitude": -69.8864}
     expect(call(client, "/evaluator/search/location", {**moved, "search_id": state["search_id"]},
                 method="PUT", auth=evaluator))

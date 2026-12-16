@@ -18,12 +18,15 @@ from app.modules.bookings.schemas.journey import (
 from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, stop_sharing
 from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
 from app.modules.bookings.services.presence import nearby_presence, publish_presence, remove_presence
-from app.modules.checkout.schemas.checkout import SearchInput
+from app.modules.checkout.schemas.checkout import CancellationPreview, SearchInput
+from app.modules.checkout.models.checkout import CheckoutQuote
+from app.modules.checkout.services import cancellation
 from app.modules.checkout.services.fulfillment import replace_live_assignment
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.payments.services import payment as payments
+from app.modules.payments.models.payment import Payment
 from app.modules.notifications.services.push import enqueue_push
 from sqlalchemy import select, text, tuple_, update
 
@@ -112,6 +115,7 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
     await record_arrival(db, journey, row, timestamp)
     row.received_at = timestamp
     row.latitude = row.longitude = None
+    row.travel_start_distance_m = None
     return journey.view(timestamp)
 
 
@@ -182,6 +186,18 @@ async def send_booking_message(booking_id: UUID, data: ChatMessageCreate, db: Da
     return row
 
 
+@router.get("/bookings/{booking_id}/cancellation-preview", response_model=CancellationPreview)
+async def preview_booking_cancellation(booking_id: UUID, db: Database, identity: CurrentUser):
+    journey = await read_journey(db, booking_id, identity.user.id)
+    if not journey.customer:
+        raise HTTPException(404, detail={"code": "BOOKING_NOT_FOUND"})
+    checkout = await payments.request_checkout(db, journey.record.request.id)
+    if checkout is None:
+        return CancellationPreview(fee_minor=0, release_minor=0, currency=journey.record.quote.currency, stage="free")
+    quote = await db.get_one(CheckoutQuote, checkout.id)
+    return await cancellation.preview(db, quote, checkout, await db.get(Payment, checkout.id), legacy_live=True)
+
+
 @router.post("/bookings/{booking_id}/cancel-live", response_model=JourneyView)
 async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
@@ -191,11 +207,16 @@ async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: D
     if journey.inspection and journey.inspection.status == "submitted":
         raise HTTPException(409, detail={"code": "BOOKING_ALREADY_COMPLETED"})
     kind = "customer" if journey.customer else "evaluator"
+    if kind == "evaluator" and not (data.reason or "").strip():
+        raise HTTPException(422, detail={"code": "CANCELLATION_REASON_REQUIRED"})
     cancel_inspection(db, journey.record.request, journey.record.quote.starts_at, actor.id, kind,
                       data.reason, journey.record.block, force=True)
     if not (kind == "evaluator" and journey.inspection is None and await replace_live_assignment(
         db, journey.record.request, journey.record.booking, journey.state,
     )):
-        await payments.cancel_request_payment(db, journey.record.request.id, kind, waive_fee=True)
+        await payments.cancel_request_payment(db, journey.record.request.id, kind, legacy_live=True,
+                                              accepted_fee_minor=data.accepted_fee_minor)
+        if kind == "evaluator":
+            await enqueue_push(db, {journey.record.quote.customer_id}, "booking_cancelled", booking_id)
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     return journey.view(now())

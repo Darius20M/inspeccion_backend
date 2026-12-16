@@ -10,6 +10,7 @@ from app.api.dependencies import Database
 from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.checkout.services.cancellation import require_acceptance
 from app.modules.checkout.services.fulfillment import owned_quote
 from app.modules.payments.models.payment import PayPalSandboxOrder
 from app.modules.payments.services import paypal_sandbox
@@ -36,6 +37,7 @@ async def start_order(quote_id: UUID, db: Database, identity: CurrentUser, clien
     await require_customer(db, actor.id)
     await limit(db, "paypal_sandbox_start", str(actor.id), 8, 60)
     quote = await owned_quote(db, quote_id, actor.id, lock=True)
+    require_acceptance(quote)
     await db.get(User, actor.id, with_for_update=True)
     await dlocal.require_idle(db, quote)
     if await db.get(PayPalSandboxOrder, quote_id) is None:

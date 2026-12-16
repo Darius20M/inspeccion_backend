@@ -32,6 +32,7 @@ FIX_TTL = timedelta(seconds=45)
 SHARING_LEAD = timedelta(minutes=90)
 MIN_FIX_INTERVAL = timedelta(seconds=3)
 ARRIVAL_METERS = 150
+MIN_VERIFIED_PROGRESS_METERS = 200
 
 
 def coordinates(point: Point) -> Coordinates:
@@ -243,8 +244,18 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
         journey.state = row
     first_fix = row.departed_at is None
     row.departed_at = row.departed_at or at
+    distance = great_circle_meters(point, destination)
+    if journey.home and row.travel_verified_at is None:
+        if row.travel_start_distance_m is None:
+            row.travel_start_distance_m = max(0, int(distance - fix.accuracy_meters))
+        elif row.travel_start_distance_m - distance >= MIN_VERIFIED_PROGRESS_METERS + fix.accuracy_meters:
+            row.travel_verified_at = at
+            row.travel_start_distance_m = None
     row.received_at = at
-    if great_circle_meters(point, destination) + fix.accuracy_meters <= ARRIVAL_METERS:
+    if distance + fix.accuracy_meters <= ARRIVAL_METERS:
+        if journey.home:
+            row.arrival_verified_at = at
+            row.travel_start_distance_m = None
         await record_arrival(db, journey, row, at)
     elif first_fix:
         await notify_progress(db)
@@ -260,6 +271,7 @@ def stop_sharing(journey: Journey) -> None:
         journey.state.latitude = journey.state.longitude = None
         if journey.home:
             journey.state.received_at = None
+            journey.state.travel_start_distance_m = None
 
 
 async def purge_stale_positions(db: AsyncSession) -> None:

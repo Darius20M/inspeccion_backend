@@ -23,6 +23,8 @@ const codes = {
   PAYMENT_PRIMARY_UNAVAILABLE: 'Habilita y configura la opción antes de seleccionarla como pasarela principal.',
   SETTLEMENT_APPROVAL_REQUIRED: 'Aprueba la liquidación antes de registrar su transferencia.',
   SETTLEMENT_REFERENCE_CONFLICT: 'Esta referencia ya está registrada o la liquidación ya fue pagada.',
+  CANCELLATION_REFUND_REVIEW_REQUIRED: 'Consulta el estado de la captura con la pasarela antes de registrar un reembolso.',
+  CANCELLATION_REASON_REQUIRED: 'Indica el motivo de la exención.',
 };
 
 export function explain(error) {

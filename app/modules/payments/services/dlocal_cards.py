@@ -15,6 +15,7 @@ from app.integrations.payments import dlocal_go_sandbox as gateway
 from app.modules.auth.schemas.authentication import Input
 from app.modules.payments.models.payment import DLocalCardSetup, DLocalSavedCard
 from app.modules.payments.services import dlocal_go_sandbox as dlocal
+from app.modules.payments.services.card_issuers import CardIssuer, CardTier
 from app.modules.users.models.user import User
 
 BRANDS = {"VI": ("visa", "Visa"), "VD": ("visa", "Visa"), "MC": ("mastercard", "Mastercard"),
@@ -63,7 +64,9 @@ def method(card: DLocalSavedCard) -> dict:
     _, label = next((entry for entry in BRANDS.values() if entry[0] == card.brand), ("card", "Tarjeta"))
     return {"id": str(card.id), "label": label, "brand": card.brand, "last4": card.last4,
             "expiry_month": card.expiry_month, "expiry_year": card.expiry_year, "live": True,
-            **({"holder_name": card.holder_name} if card.holder_name else {})}
+            **({"holder_name": card.holder_name} if card.holder_name else {}),
+            **({"issuer": card.issuer} if card.issuer else {}),
+            **({"card_tier": card.card_tier} if card.card_tier else {})}
 
 
 async def methods(db: AsyncSession, user_id: UUID) -> list[dict]:
@@ -107,7 +110,8 @@ async def setup(db: AsyncSession, code: str, *, lock: bool = False) -> tuple[DLo
     return row, user
 
 
-async def finish(db: AsyncSession, code: str, data: CardEnrollment) -> dict:
+async def finish(db: AsyncSession, code: str, data: CardEnrollment, *, issuer: CardIssuer | None = None,
+                 card_tier: CardTier | None = None) -> dict:
     row, user = await setup(db, code, lock=True)
     if row.card_id:
         return method(await db.get_one(DLocalSavedCard, row.card_id))
@@ -137,5 +141,9 @@ async def finish(db: AsyncSession, code: str, data: CardEnrollment) -> dict:
         db.add(card)
         await db.flush()
     card.holder_name = " ".join(f"{data.cardholder_first_name} {data.cardholder_last_name}".split())
+    if issuer and card.issuer is None:
+        card.issuer = issuer
+    if issuer == card.issuer == "banreservas" and card_tier == "gold" and card.brand in {"visa", "mastercard"}:
+        card.card_tier = card_tier
     row.card_id = card.id
     return method(card)

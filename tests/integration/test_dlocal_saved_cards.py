@@ -1,5 +1,6 @@
 from uuid import UUID
 
+import pytest
 from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
@@ -16,7 +17,12 @@ dispatch_market = checkout.dispatch_market
 live_home_market = checkout.live_home_market
 
 
-def test_card_setup_and_saved_payment(live_home_market, monkeypatch):
+@pytest.mark.parametrize(("issuer", "requested_tier", "saved_tier"), [
+    ("banreservas", "gold", "gold"),
+    ("bhd", "gold", None),
+    (None, None, None),
+])
+def test_card_setup_and_saved_payment(live_home_market, monkeypatch, issuer, requested_tier, saved_tier):
     client, run, actors, slot, _ = live_home_market
     customer, outsider = actors["customer"], actors["outsider"]
     for key, value in {
@@ -24,6 +30,7 @@ def test_card_setup_and_saved_payment(live_home_market, monkeypatch):
         "DLOCAL_GO_SANDBOX_API_KEY": "sandbox-key", "DLOCAL_GO_SANDBOX_SECRET_KEY": "sandbox-secret",
         "DLOCAL_GO_SMARTFIELDS_KEY": "public-sdk-key", "DLOCAL_GO_CARD_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "DLOCAL_GO_SANDBOX_PUBLIC_ORIGIN": "https://api.example.com",
+        "DLOCAL_GO_SANDBOX_NATIVE_CARD_ORIGIN": "https://preview.example.com",
         "DLOCAL_GO_SANDBOX_WEB_ORIGIN": "https://app.example.com",
     }.items():
         monkeypatch.setenv(key, value)
@@ -37,7 +44,7 @@ def test_card_setup_and_saved_payment(live_home_market, monkeypatch):
             posts.append(path)
         if path == "/v1/cards":
             assert data["token"] == "CV-one-time-test" and data["cardholder_last_name"] == "Prueba"
-            assert data["country"] == "DO" and not {"number", "cvv", "setup_code"} & data.keys()
+            assert data["country"] == "DO" and not {"number", "cvv", "setup_code", "issuer", "card_tier", "bin"} & data.keys()
             return {"card_token": "CID-private-test-token", "brand": "VI", "last4": "4242",
                     "expiration_month": "12", "expiration_year": "2032"}
         if method == "POST" and path == "/v1/payments":
@@ -49,20 +56,32 @@ def test_card_setup_and_saved_payment(live_home_market, monkeypatch):
 
     monkeypatch.setattr(gateway, "request", provider)
     init = expect(call(client, "/me/payment-methods/cards/start", auth=customer))
-    form, code = init["capture_url"].removeprefix("https://api.example.com").split("#")
+    assert init["capture_url"].startswith("https://api.example.com/api/v1/payment/card-setup?")
+    native = expect(call(client, "/me/payment-methods/cards/start?client=native", auth=customer))
+    assert native["capture_url"].startswith("https://preview.example.com/api/v1/payment/card-setup?")
+    form, code = native["capture_url"].removeprefix("https://preview.example.com").split("#")
     page = client.get(form)
     assert page.status_code == 200 and "public-sdk-key" in page.text and "sandbox-secret" not in page.text
     form = form.split("?")[0]
-    headers = {"Origin": "https://api.example.com"}
+    headers = {"Origin": "https://preview.example.com"}
     data = {"setup_code": code, "country": "DO", "token": "CV-one-time-test", "cardholder_first_name": "Tarjeta",
             "cardholder_last_name": "Prueba", "cardholder_document_type": "CIE", "cardholder_document": "00100000009",
             "cardholder_email": "qa@example.com"}
+    assert client.post(form, json=data, headers={"Origin": "https://unapproved.example.com"}).status_code == 503
     assert client.post(form, json={**data, "number": "4242424242424242"}, headers=headers).status_code == 422
+    assert client.post(form, json={**data, "bin": "424242"}, headers=headers).status_code == 422
+    assert client.post(form, json={**data, "issuer": "unrecognized"}, headers=headers).status_code == 422
+    if issuer:
+        data["issuer"] = issuer
+    if requested_tier:
+        data["card_tier"] = requested_tier
     card_id = expect(client.post(form, json=data, headers=headers))["id"]
     assert expect(client.post(form, json=data, headers=headers))["id"] == card_id
     [card] = expect(call(client, "/me/payment-methods", auth=customer, method="GET"))
     assert (card["id"], card["label"], card["last4"], card["live"]) == (card_id, "Visa", "4242", True)
     assert card["holder_name"] == "Tarjeta Prueba"
+    assert card.get("issuer") == issuer
+    assert card.get("card_tier") == saved_tier
     assert "CID-private-test-token" not in str(card)
     assert expect(call(client, "/me/payment-methods", auth=outsider, method="GET")) == []
 

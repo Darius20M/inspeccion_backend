@@ -89,3 +89,4 @@ class ChatMessageView(BaseModel):
 
 class BookingCancellation(Input):
     reason: Annotated[str, Field(max_length=250)] | None = None
+    accepted_fee_minor: Annotated[int, Field(ge=0, strict=True)] | None = None

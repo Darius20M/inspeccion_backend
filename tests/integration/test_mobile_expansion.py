@@ -283,7 +283,7 @@ def test_live_push_follows_latest_booking_and_expires_without_duplicates(live_ho
     def cancel(booking_id, handle):
         path = f"/bookings/{booking_id}/cancel-live"
         for _ in range(2):
-            result = expect(call(client, path, {}, auth=reviewers[handle]))
+            result = expect(call(client, path, {"reason": "No puedo continuar con la cita"}, auth=reviewers[handle]))
             assert result["status"] == "cancelled"
 
     def tick_worker(*, expired=False):
@@ -306,6 +306,15 @@ def test_live_push_follows_latest_booking_and_expires_without_duplicates(live_ho
     run(drain)
     assert replacement != original
     assert [message["data"]["kind"] for message in sent] == ["live_replacing", "live_booking"]
+
+    private_message = "Estoy en la entrada, no incluir en el aviso"
+    expect(call(client, f"/bookings/{replacement}/messages", {"body": private_message}, auth=reviewers[second]), 201)
+    run(drain)
+    chat_push = sent.pop()
+    assert chat_push["to"] == "ExpoPushToken[customer]"
+    assert chat_push["data"] == {"kind": "customer_message", "target": replacement,
+                                 "recipient": sent[-1]["data"]["recipient"]}
+    assert private_message not in json.dumps(chat_push)
 
     cancel(replacement, second)
     tick_worker(expired=True)

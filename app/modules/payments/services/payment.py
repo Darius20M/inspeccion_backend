@@ -11,6 +11,7 @@ from app.integrations.payments import dlocal_go_sandbox as dlocal_gateway
 from app.integrations.payments import paypal_sandbox as paypal_gateway
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
+from app.modules.checkout.services import cancellation
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import (DLocalGoSandboxOrder, DLocalSavedCard, DLocalSavedCardAttempt,
                                                  ManualTestSettlement, Payment, PayPalSandboxOrder, Settlement)
@@ -73,6 +74,25 @@ async def require_authorization(db: AsyncSession, checkout_id: UUID) -> Payment:
     if payment is None or payment.status != "authorized":
         raise HTTPException(409, detail={"code": "PAYMENT_AUTHORIZATION_REQUIRED"})
     return payment
+
+
+async def valid_for_replacement(db: AsyncSession, payment: Payment) -> bool:
+    if payment.mode == "simulated":
+        return True
+    try:
+        if payment.mode == dlocal.METHOD:
+            dlocal_order = await db.get(DLocalGoSandboxOrder, payment.checkout_id)
+            return bool(dlocal_order and not dlocal_order.cancel_requested_at
+                        and dlocal.held(await dlocal.read(dlocal_order), dlocal_order))
+        order = await db.get(PayPalSandboxOrder, payment.checkout_id)
+        if order is None or not order.authorization_id:
+            return False
+        hold = await paypal_gateway.request("GET", f"/v2/payments/authorizations/{paypal.gateway_id(order.authorization_id)}")
+        return hold.get("id") == order.authorization_id and hold.get("status") == "CREATED" and paypal.matches_amount(
+            hold.get("amount"), order.usd_minor,
+        )
+    except HTTPException:
+        return False
 
 
 async def request_checkout(db: AsyncSession, request_id: UUID, *, lock: bool = False) -> Checkout | None:
@@ -147,7 +167,7 @@ async def capture_request(db: AsyncSession, request_id: UUID) -> None:
         append_entry(db, payment, "release", payment.amount_minor - amount)
 
 
-async def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0) -> None:
+async def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0, *, provider_fee: int = 0) -> None:
     if payment.status != "authorized":
         return
     if payment.mode == paypal.METHOD:
@@ -160,16 +180,22 @@ async def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0)
         dlocal_order.release_due_at = now()
         dlocal_order.release_fee_minor = cancellation_fee
         return
-    apply_release(db, payment, cancellation_fee)
+    apply_release(db, payment, cancellation_fee, provider_fee=provider_fee)
 
 
-def apply_release(db: AsyncSession, payment: Payment, cancellation_fee: int) -> None:
+def apply_release(db: AsyncSession, payment: Payment, cancellation_fee: int, *, provider_fee: int = 0) -> None:
     if cancellation_fee:
         payment.status = "captured"
         payment.captured_minor = cancellation_fee
         processor_amount = cancellation_fee if payment.mode == "simulated" else 0
-        append_entry(db, payment, "cancellation_fee", cancellation_fee,
-                     processor=processor_amount, platform=processor_amount)
+        if payment.mode == "simulated":
+            append_entry(db, payment, "cancellation_fee", cancellation_fee, processor=processor_amount,
+                         provider=provider_fee, platform=processor_amount - provider_fee)
+        else:
+            append_entry(db, payment, "cancellation_fee", cancellation_fee)
+            if payment.provider_id and provider_fee:
+                db.add(ManualTestSettlement(checkout_id=payment.checkout_id, provider_id=payment.provider_id,
+                                            amount_minor=provider_fee, currency=payment.currency, created_at=now()))
     else:
         payment.status = "released"
     remainder = payment.amount_minor - cancellation_fee
@@ -190,9 +216,6 @@ async def process_paypal_release(db: AsyncSession) -> None:
     order = await db.get(PayPalSandboxOrder, quote_id, with_for_update=True)
     if order is None or order.release_due_at is None or order.release_due_at > timestamp:
         return
-    if payment is None and order.cancel_requested_at:
-        await dlocal.cancel_pending(db, order)
-        return
     try:
         if payment is None or payment.mode != paypal.METHOD:
             await paypal.void_orphan(order)
@@ -203,7 +226,7 @@ async def process_paypal_release(db: AsyncSession) -> None:
             else:
                 await paypal.void(quote_id, order.authorization_id)
                 fee = 0
-            apply_release(db, payment, fee)
+            apply_release(db, payment, fee, provider_fee=(payment.cancellation_details or {}).get("provider_minor", 0) if fee else 0)
     except HTTPException:
         order.release_due_at = timestamp + timedelta(minutes=2)
         return
@@ -227,7 +250,8 @@ async def process_dlocal_release(db: AsyncSession) -> None:
         managed = payment is not None and payment.mode == dlocal.METHOD and payment.status == "authorized"
         await dlocal.reschedule_release(order, managed)
         if managed and order.release_due_at is None:
-            apply_release(db, payment, order.release_fee_minor or 0)
+            fee = order.release_fee_minor or 0
+            apply_release(db, payment, fee, provider_fee=(payment.cancellation_details or {}).get("provider_minor", 0) if fee else 0)
     except HTTPException:
         order.release_due_at = timestamp + timedelta(minutes=2)
 
@@ -301,19 +325,23 @@ async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: U
     return settlement
 
 
-async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str, *, waive_fee: bool = False) -> None:
+async def cancel_checkout(
+    db: AsyncSession, checkout: Checkout, kind: str, *, waive_fee: bool = False, legacy_live: bool = False,
+    accepted_fee_minor: int | None = None,
+) -> None:
     if checkout.status in {"cancelled", "unfulfilled"}:
         return
     payment = await require_authorization(db, checkout.id)
     quote = await db.get(CheckoutQuote, checkout.id)
-    rules = quote.details["rules"]
-    remaining = (quote.starts_at - now()).total_seconds()
-    fee = 0
-    if not waive_fee and kind == "customer" and checkout.status == "assigned" and remaining <= rules["cancellation_window_minutes"] * 60:
-        offer = await db.scalar(accepted_offer(checkout.id))
-        price = offer.details.get("price", quote.price) if offer else quote.price
-        fee = (price["total_minor"] * rules["cancellation_fee_bps"] + 5_000) // 10_000
-    await release(db, payment, fee)
+    result = await cancellation.preview(db, quote, checkout, payment, waive=waive_fee or kind != "customer",
+                                        legacy_live=legacy_live)
+    if kind == "customer":
+        cancellation.require_confirmed_amount(result, accepted_fee_minor, legacy=result.stage == "legacy")
+    terms = cancellation.terms_for_quote(quote)
+    share = cancellation.proportion(result.fee_minor, terms.provider_share_bps) if terms and payment.provider_id else 0
+    if quote.details["rules"].get("cancellation"):
+        payment.cancellation_details = {**result.model_dump(), "provider_minor": share, "policy_id": str(quote.policy_id)}
+    await release(db, payment, result.fee_minor, provider_fee=share)
     checkout.status = "cancelled"
     checkout.next_action_at = None
     await db.execute(update(CheckoutOffer).where(
@@ -321,7 +349,11 @@ async def cancel_checkout(db: AsyncSession, checkout: Checkout, kind: str, *, wa
     ).values(status="withdrawn"))
 
 
-async def cancel_request_payment(db: AsyncSession, request_id: UUID, kind: str, *, waive_fee: bool = False) -> None:
+async def cancel_request_payment(
+    db: AsyncSession, request_id: UUID, kind: str, *, waive_fee: bool = False, legacy_live: bool = False,
+    accepted_fee_minor: int | None = None,
+) -> None:
     checkout = await request_checkout(db, request_id, lock=True)
     if checkout is not None:
-        await cancel_checkout(db, checkout, kind, waive_fee=waive_fee)
+        await cancel_checkout(db, checkout, kind, waive_fee=waive_fee, legacy_live=legacy_live,
+                              accepted_fee_minor=accepted_fee_minor)
