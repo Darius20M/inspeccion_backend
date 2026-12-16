@@ -106,6 +106,19 @@ class DLocalGoSandboxOrder(Base):
     amount_minor: Mapped[int] = mapped_column(BigInteger)
     release_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     release_fee_minor: Mapped[int | None] = mapped_column(BigInteger)
+    merchant_reference: Mapped[str | None] = mapped_column(String(80))
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DLocalAbandonedOrder(Base):
+    __tablename__ = "dlocal_abandoned_orders"
+
+    order_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    quote_id: Mapped[UUID] = mapped_column(ForeignKey("checkout_quotes.id"))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    merchant_reference: Mapped[str | None] = mapped_column(String(80))
+    reconcile_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class DLocalSavedCard(Base):
@@ -117,6 +130,7 @@ class DLocalSavedCard(Base):
     token_digest: Mapped[str] = mapped_column(String(64), unique=True)
     brand: Mapped[str] = mapped_column(String(20))
     last4: Mapped[str] = mapped_column(String(4))
+    holder_name: Mapped[str | None] = mapped_column(String(257))
     expiry_month: Mapped[int]
     expiry_year: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

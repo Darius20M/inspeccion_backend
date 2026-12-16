@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.api.dependencies import Database
 from app.core.config import get_settings
 from app.modules.auth.repositories.authentication import limit
+from app.modules.auth.schemas.authentication import Input
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.checkout.services.fulfillment import owned_quote
@@ -29,6 +30,18 @@ class SavedOrderView(BaseModel):
 
 class SaveCardInput(dlocal_cards.CardEnrollment):
     setup_code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class CardholderInput(Input):
+    holder_name: dlocal_cards.NAME
+
+
+@router.patch("/me/payment-methods/cards/{card_id}/holder", dependencies=[Depends(auth_ip_budget)])
+async def set_saved_card_holder(card_id: UUID, data: CardholderInput, db: Database, identity: CurrentUser):
+    actor = await confirm_current_session(db, identity)
+    await require_customer(db, actor.id)
+    await limit(db, "dlocal_card_holder", str(actor.id), 10, 60)
+    return await dlocal_cards.record_holder(db, actor.id, card_id, data.holder_name)
 
 
 @router.post("/me/payment-methods/cards/start", dependencies=[Depends(auth_ip_budget)])

@@ -4,6 +4,7 @@ from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
 from app.integrations.payments import dlocal_go_sandbox as gateway
+from app.modules.payments.models.payment import DLocalSavedCard
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
 from tests.integration.test_catalog_pricing import expect
@@ -16,7 +17,7 @@ live_home_market = checkout.live_home_market
 
 
 def test_card_setup_and_saved_payment(live_home_market, monkeypatch):
-    client, _, actors, slot, _ = live_home_market
+    client, run, actors, slot, _ = live_home_market
     customer, outsider = actors["customer"], actors["outsider"]
     for key, value in {
         "PAYMENT_SIMULATION_ENABLED": "false", "DLOCAL_GO_SANDBOX_ENABLED": "true",
@@ -61,8 +62,22 @@ def test_card_setup_and_saved_payment(live_home_market, monkeypatch):
     assert expect(client.post(form, json=data, headers=headers))["id"] == card_id
     [card] = expect(call(client, "/me/payment-methods", auth=customer, method="GET"))
     assert (card["id"], card["label"], card["last4"], card["live"]) == (card_id, "Visa", "4242", True)
+    assert card["holder_name"] == "Tarjeta Prueba"
     assert "CID-private-test-token" not in str(card)
     assert expect(call(client, "/me/payment-methods", auth=outsider, method="GET")) == []
+
+    async def simulate_legacy_card(db):
+        stored_card = await db.get_one(DLocalSavedCard, UUID(card_id))
+        stored_card.holder_name = None
+
+    run(simulate_legacy_card)
+    holder_path = f"/me/payment-methods/cards/{card_id}/holder"
+    holder = {"holder_name": "  Tarjeta  Prueba  "}
+    assert call(client, holder_path, holder, auth=outsider, method="PATCH").status_code == 404
+    assert call(client, holder_path, {"holder_name": "   "}, auth=customer, method="PATCH").status_code == 422
+    assert expect(call(client, holder_path, holder, auth=customer, method="PATCH")) == card
+    assert expect(call(client, holder_path, holder, auth=customer, method="PATCH")) == card
+    assert expect(call(client, "/me/payment-methods", auth=customer, method="GET")) == [card]
 
     def quote(account):
         return expect(call(client, "/checkout-quotes", {**slot, "starts_at": None, "modality": "home", "channel": "automatic",

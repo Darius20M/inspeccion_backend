@@ -190,6 +190,9 @@ async def process_paypal_release(db: AsyncSession) -> None:
     order = await db.get(PayPalSandboxOrder, quote_id, with_for_update=True)
     if order is None or order.release_due_at is None or order.release_due_at > timestamp:
         return
+    if payment is None and order.cancel_requested_at:
+        await dlocal.cancel_pending(db, order)
+        return
     try:
         if payment is None or payment.mode != paypal.METHOD:
             await paypal.void_orphan(order)

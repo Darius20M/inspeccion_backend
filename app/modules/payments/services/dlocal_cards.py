@@ -62,7 +62,8 @@ def usable(card: DLocalSavedCard) -> bool:
 def method(card: DLocalSavedCard) -> dict:
     _, label = next((entry for entry in BRANDS.values() if entry[0] == card.brand), ("card", "Tarjeta"))
     return {"id": str(card.id), "label": label, "brand": card.brand, "last4": card.last4,
-            "expiry_month": card.expiry_month, "expiry_year": card.expiry_year, "live": True}
+            "expiry_month": card.expiry_month, "expiry_year": card.expiry_year, "live": True,
+            **({"holder_name": card.holder_name} if card.holder_name else {})}
 
 
 async def methods(db: AsyncSession, user_id: UUID) -> list[dict]:
@@ -71,6 +72,19 @@ async def methods(db: AsyncSession, user_id: UUID) -> list[dict]:
     rows = await db.scalars(select(DLocalSavedCard).where(DLocalSavedCard.customer_id == user_id)
                             .order_by(DLocalSavedCard.created_at.desc(), DLocalSavedCard.id))
     return [method(row) for row in rows if usable(row)]
+
+
+async def record_holder(db: AsyncSession, user_id: UUID, card_id: UUID, holder_name: str) -> dict:
+    card = await db.scalar(select(DLocalSavedCard).where(
+        DLocalSavedCard.id == card_id, DLocalSavedCard.customer_id == user_id,
+    ).with_for_update())
+    if card is None:
+        raise HTTPException(404, detail={"code": "PAYMENT_METHOD_NOT_FOUND"})
+    name = " ".join(holder_name.split())
+    if card.holder_name is not None and card.holder_name != name:
+        raise HTTPException(409, detail={"code": "CARD_HOLDER_ALREADY_SET"})
+    card.holder_name = name
+    return method(card)
 
 
 async def start(db: AsyncSession, user: User) -> str:
@@ -122,5 +136,6 @@ async def finish(db: AsyncSession, code: str, data: CardEnrollment) -> dict:
                               expiry_year=year, created_at=now())
         db.add(card)
         await db.flush()
+    card.holder_name = " ".join(f"{data.cardholder_first_name} {data.cardholder_last_name}".split())
     row.card_id = card.id
     return method(card)

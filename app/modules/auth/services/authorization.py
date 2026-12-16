@@ -65,6 +65,10 @@ async def auth_ip_budget(
         scope, quota = "refresh_ip", settings.refresh_ip_limit
     elif name == "password_change":
         scope, quota = "password_change_ip", settings.login_ip_limit
+    elif name in {"customer_realtime_ticket", "realtime_ticket"}:
+        scope = "realtime_ticket_ip"
+    elif name == "cancel_order":
+        scope = "card_payment_cancel_ip"
     elif name in {"quote_inspection", "preview_proposal", "preview_checkout"}:
         scope, quota = "quote_ip", settings.quote_ip_limit
     elif name == "list_provider_slots":

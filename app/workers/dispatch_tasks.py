@@ -13,10 +13,11 @@ from app.modules.bookings.services.journey import purge_stale_positions
 from app.modules.bookings.services.presence import purge_expired_presence
 from app.modules.checkout.services.fulfillment import purge_expired_quote_addresses, run_round
 from app.modules.dispatch.services.invitation import run_dispatch_round
-from app.modules.payments.services.cardnet_qa import expire_sessions
-from app.modules.payments.services.payment import process_dlocal_release, process_paypal_release
 from app.modules.payments.models.payment import DLocalCardSetup
+from app.modules.payments.services.cardnet_qa import expire_sessions
+from app.modules.payments.services.dlocal_go_sandbox import reconcile_abandoned
 from app.modules.payments.services.dlocal_saved_payment import reconcile_expired_attempt
+from app.modules.payments.services.payment import process_dlocal_release, process_paypal_release
 
 
 async def run() -> None:
@@ -44,6 +45,8 @@ async def run() -> None:
                     await process_dlocal_release(db)
                 async with AsyncSession(engine) as db, db.begin():
                     await reconcile_expired_attempt(db)
+                async with AsyncSession(engine) as db, db.begin():
+                    await reconcile_abandoned(db)
                 processed = processed_checkout or processed_proposal
             except SQLAlchemyError as error:
                 getLogger(__name__).warning("Dispatch unavailable (%s)", type(error).__name__)
