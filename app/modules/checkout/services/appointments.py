@@ -22,6 +22,7 @@ from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import routing
+from app.modules.payments.services.customer_payment import pending_payment_operation
 from app.modules.pricing.models.rate import Quote
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
@@ -85,13 +86,13 @@ def customer_appointment_rows(timing: Timing | None):
     ).add_columns(
         CheckoutOffer, VehicleModel.photo_key, InspectionRequest.status, VehicleClass.code, Payment,
         checkout_activity_at().label("updated_at"), BookingJourney.departed_at, BookingJourney.arrived_at,
-        Inspection.started_at, payment_at.label("payment_at"),
+        Inspection.started_at, payment_at.label("payment_at"), pending_payment_operation(),
     )
 
 
 def customer_appointment_view(checkout, quote, market, service, booking, inspection_status, center, offer, photo_key,
                               request_status, vehicle_category, payment, updated_at, departed_at, arrived_at, started_at,
-                              payment_at, *, history: bool) -> ActivityCheckoutView:
+                              payment_at, pending_operation, *, history: bool) -> ActivityCheckoutView:
     status = checkout.status
     waiting_payment = status == scheduled_payment.STATUS
     if waiting_payment or status == "awaiting_assignment" or (status == "searching" and quote.timing == "scheduled"):
@@ -128,7 +129,7 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
         updated_at=updated_at,
         payment_summary=ActivityPaymentView(mode=payment.mode, status=payment.status, amount_minor=payment.amount_minor,
                                             captured_minor=payment.captured_minor, currency=payment.currency,
-                                            occurred_at=payment_at) if payment else None,
+                                            occurred_at=payment_at, pending_operation=pending_operation) if payment else None,
     )
 
 

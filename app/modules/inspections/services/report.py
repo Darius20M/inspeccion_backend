@@ -29,6 +29,7 @@ from app.modules.inspections.services.inspection import (
     get_latest_report,
     require_inspection,
 )
+from app.modules.notifications.services.push import enqueue_push
 from app.modules.requests.repositories.inspection_request import request_records
 from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import photo_key, unavailable_storage
@@ -241,7 +242,7 @@ async def render_pending_report(db: AsyncSession) -> bool:
     inspection = await db.get(Inspection, report.inspection_id)
     template = await db.get(InspectionTemplate, inspection.template_id)
     reservation = (await db.execute(request_records().where(Booking.id == inspection.booking_id))).one()
-    request, _, _, booking, _ = reservation
+    request, quote, _, booking, _ = reservation
     photos = (await db.scalars(select(Evidence).where(
         Evidence.inspection_id == inspection.id, Evidence.status == "verified",
     ).order_by(Evidence.verified_at, Evidence.id))).all()
@@ -262,4 +263,5 @@ async def render_pending_report(db: AsyncSession) -> bool:
         report.sha256 = digest
         report.ready_at = now()
         audit(db, "inspection_report_ready", None, report.id)
+        await enqueue_push(db, {quote.customer_id}, "report", booking.id)
     return True

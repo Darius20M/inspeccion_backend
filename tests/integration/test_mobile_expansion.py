@@ -191,8 +191,10 @@ def test_scheduled_mobile_lifecycle_routes_push_and_delivers_report(dispatch_mar
     assert expect(call(client, "/me/active-reservations", auth=customer, method="GET")) == []
     assert expect(call(client, journey_path, auth=customer, method="GET"))["status"] == "completed"
     run(drain)
-    assert notifications("customer", "report") == [booking_id]
+    assert notifications("customer", "report") == []
     assert run(report.render_pending_report)
+    run(drain)
+    assert notifications("customer", "report") == [booking_id]
     pdf = call(client, inspection_path + "/report/file", auth=customer, method="GET")
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
     assert call(client, inspection_path + "/report/file", auth=actors["outsider"], method="GET").status_code == 404

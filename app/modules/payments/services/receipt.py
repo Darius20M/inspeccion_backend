@@ -38,17 +38,18 @@ def render_test_receipt(
     pdf.roundRect(left, height - 270, right - left, 90, 16, fill=1, stroke=0)
     pdf.setFillColor(muted)
     pdf.setFont("Helvetica", 12)
-    charge_label = (text("Cargo de cancelación simulado", "Simulated cancellation fee") if charge.kind == "cancellation_fee"
-                    else text("Cobro simulado", "Simulated charge"))
+    charge_label = (text("Cargo por cancelación", "Cancellation fee") if charge.kind == "cancellation_fee"
+                    else text("Cobro de la evaluación", "Inspection charge"))
     pdf.drawString(left + 18, height - 210, charge_label)
     pdf.setFillColor(ink)
     pdf.setFont("Helvetica-Bold", 25)
     pdf.drawString(left + 18, height - 244, _amount(charge.amount_minor, payment.currency))
 
-    brand = {"visa": "Visa", "mastercard": "Mastercard"}.get(payment.method_brand)
-    method = text("Tarjeta de prueba", "Test card")
-    if brand and payment.method_last4:
-        method = f"{brand} {text('terminada en', 'ending in')} {payment.method_last4}"
+    method = {"visa": "Visa", "mastercard": "Mastercard", "amex": "American Express", "paypal": "PayPal"}.get(
+        payment.method_brand, text("Tarjeta de prueba", "Test card"),
+    )
+    if payment.method_last4:
+        method = f"{method} {text('terminada en', 'ending in')} {payment.method_last4}"
     timezone = ZoneInfo(payment.timezone)
     date_format = text("%d/%m/%Y %H:%M %Z", "%m/%d/%Y %H:%M %Z")
     status = text("Reembolsado", "Refunded") if payment.status == "refunded" else text("Cobrado", "Paid")

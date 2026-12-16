@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_v
 from app.modules.auth.schemas.authentication import Input
 from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.eligibility.schemas.coverage import Coordinates
-from app.modules.payments.schemas.payment import TestCardCode
+from app.modules.payments.schemas.payment import PendingPaymentOperation, TestCardCode
 from app.modules.pricing.models.rate import MAX_BASE_MINOR, MAX_TRAVEL_PER_KM_MINOR
 from app.modules.pricing.schemas.rate import Modality, QuoteCenter
 from app.modules.requests.schemas.inspection_request import CancellationView, CancelRequest
@@ -362,6 +362,7 @@ class ActivityPaymentView(BaseModel):
     captured_minor: int
     currency: str
     occurred_at: datetime | None = None
+    pending_operation: PendingPaymentOperation | None = None
 
 
 class ActivityCheckoutView(CustomerCheckoutFields):

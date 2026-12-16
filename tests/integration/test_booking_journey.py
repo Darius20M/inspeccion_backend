@@ -13,13 +13,14 @@ from app.modules.bookings.services import journey
 from app.modules.bookings.services import presence
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import CheckoutOffer
-from app.modules.inspections.services import inspection
+from app.modules.inspections.services import inspection, report
 from app.modules.markets.models.market import Market
 from app.roles.evaluator import service as evaluator_search
 from app.roles.evaluator.schemas import DrivingRoute as EvaluatorRoute
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
 from tests.integration.test_catalog_pricing import expect
+from tests.integration.test_inspections import fake_storage
 
 pytestmark = checkout.pytestmark
 runtime = checkout.runtime
@@ -41,7 +42,7 @@ def path_booking(booking):
 
 
 @pytest.mark.parametrize("modality", ["home", "center"])
-def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, modality):
+def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, modality, fake_storage):
     client, run, actors, slot, reviewers = dispatch_market
     customer = actors["customer"]
     outsider = actors["outsider"]
@@ -243,6 +244,14 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     final = expect(call(client, endpoint, method="GET", auth=customer))
     assert final["status"] == "completed" and final["destination"] is None and final["position"] is None
     assert final["inspection_progress"] is None
+    monkeypatch.setattr(report, "now", lambda: current)
+    assert run(report.render_pending_report)
+    pdf = call(client, draft_path + "/report/file", auth=customer, method="GET")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    payment_path = f"/me/activity-checkouts/{quote['id']}/payment"
+    detail = expect(call(client, payment_path, auth=customer, method="GET"))
+    assert detail["receipt_available"] and detail["pending_operation"] is None
+    assert call(client, payment_path + "/receipt", auth=customer, method="GET").content.startswith(b"%PDF-")
     if modality == "home":
         assert call(client, messages, {"body": "Gracias"}, auth=evaluator).json()["code"] == "BOOKING_CHAT_CLOSED"
 

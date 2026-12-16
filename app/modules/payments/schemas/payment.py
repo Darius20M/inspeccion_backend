@@ -14,6 +14,7 @@ class AddTestCard(Input):
 
 
 CustomerMovementKind = Literal["authorization", "capture", "release", "cancellation_fee", "refund"]
+PendingPaymentOperation = Literal["release", "cancellation_fee"]
 
 
 class CustomerPaymentMovement(BaseModel):
@@ -34,6 +35,7 @@ class CustomerPaymentView(BaseModel):
     method_brand: Literal["visa", "mastercard", "amex", "card", "paypal"] | None
     method_last4: str | None
     paypal_usd_minor: int | None = None
+    pending_operation: PendingPaymentOperation | None = None
     movements: list[CustomerPaymentMovement]
 
     @property
@@ -43,4 +45,4 @@ class CustomerPaymentView(BaseModel):
     @computed_field
     @property
     def receipt_available(self) -> bool:
-        return self.mode == "simulated" and self.status in {"captured", "refunded"} and self.charge is not None
+        return self.status in {"captured", "refunded"} and self.charge is not None

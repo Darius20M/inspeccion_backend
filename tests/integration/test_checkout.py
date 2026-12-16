@@ -24,7 +24,7 @@ from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.services import inspection
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
-from app.modules.payments.models.payment import Payment
+from app.modules.payments.models.payment import DLocalGoSandboxOrder, Payment, PayPalSandboxOrder
 from app.modules.payments.services import payment
 from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.providers.models.provider import Provider
@@ -571,6 +571,55 @@ def test_automatic_now_exhausts_rounds_and_releases_hold(dispatch_market):
     assert (history["id"], history["status"], history["timing"]) == (quote["id"], "unfulfilled", "now")
     detail = expect(call(client, f"/me/activity-checkouts/{quote['id']}", auth=actors["customer"], method="GET"))
     assert detail["status"] == "unfulfilled" and detail["booking_id"] is None and detail["center"] is None
+
+
+@pytest.mark.parametrize(("mode", "fee", "operation"), [
+    ("dlocal_go_sandbox", 0, "release"),
+    ("paypal_sandbox", 5000, "cancellation_fee"),
+])
+def test_activity_keeps_pending_gateway_operation_until_confirmation(live_home_market, mode, fee, operation):
+    client, run, actors, slot, _ = live_home_market
+    customer = actors["customer"]
+    confirmed = open_home_checkout(client, slot, customer)
+    checkout_id = UUID(confirmed["id"])
+    resource = f"/me/activity-checkouts/{checkout_id}"
+
+    async def use_hosted_order(db):
+        row = await db.get(Payment, checkout_id)
+        row.mode = mode
+        order = {"quote_id": checkout_id, "order_id": "hosted-test", "approval_url": "https://example.test/",
+                 "release_due_at": now() + timedelta(minutes=5)}
+        if mode == "paypal_sandbox":
+            db.add(PayPalSandboxOrder(**order, dop_per_usd=60, usd_minor=5000))
+        else:
+            db.add(DLocalGoSandboxOrder(**order, amount_minor=row.amount_minor))
+
+    async def schedule_release(db):
+        await payment.release(db, await db.get_one(Payment, checkout_id), fee)
+
+    async def confirm_release(db):
+        payment.apply_release(db, await db.get_one(Payment, checkout_id), fee)
+
+    def read_payment():
+        detail = expect(call(client, resource + "/payment", auth=customer, method="GET"))
+        activity = expect(call(client, resource, auth=customer, method="GET"))["payment_summary"]
+        assert detail["pending_operation"] == activity["pending_operation"]
+        return detail
+
+    run(use_hosted_order)
+    assert read_payment()["pending_operation"] is None
+    run(schedule_release)
+    pending = read_payment()
+    assert pending["status"] == "authorized" and pending["pending_operation"] == operation
+    assert not pending["receipt_available"]
+    run(confirm_release)
+    final = read_payment()
+    assert final["status"] == ("captured" if fee else "released") and final["pending_operation"] is None
+    assert final["captured_minor"] == fee and final["receipt_available"] == bool(fee)
+    receipt = call(client, resource + "/payment/receipt", auth=customer, method="GET")
+    assert receipt.status_code == (200 if fee else 409)
+    if fee:
+        assert receipt.content.startswith(b"%PDF-")
 
 
 @pytest.mark.parametrize(("modality", "replacement_online"), [("home", True), ("home", False), ("center", True)])
