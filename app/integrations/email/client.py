@@ -6,11 +6,18 @@ from fastapi import HTTPException
 
 from app.core.config import get_settings
 from app.core.security import cipher
+from app.integrations.email.brevo import deliver_with_brevo
 
 
 def validate_delivery_settings() -> None:
     settings = get_settings()
-    if not settings.smtp_host or not settings.smtp_from or bool(settings.smtp_user) != bool(settings.smtp_password):
+    if settings.email_transport == "brevo":
+        configured = bool(settings.brevo_sender_email and settings.brevo_api_key)
+    else:
+        configured = bool(settings.smtp_host and settings.smtp_from) and (
+            bool(settings.smtp_user) == bool(settings.smtp_password)
+        )
+    if not configured:
         raise HTTPException(503, detail={"code": "EMAIL_NOT_CONFIGURED"})
     cipher("mail_encryption_key")
 
@@ -18,6 +25,10 @@ def validate_delivery_settings() -> None:
 def deliver(recipient: str, subject: str, body: str) -> None:
     settings = get_settings()
     validate_delivery_settings()
+    if settings.email_transport == "brevo":
+        deliver_with_brevo(settings, recipient, subject, body)
+        return
+
     message = EmailMessage()
     message["From"] = settings.smtp_from
     message["To"] = recipient

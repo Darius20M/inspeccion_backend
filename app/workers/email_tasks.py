@@ -1,4 +1,4 @@
-"""Deliver encrypted auth outbox messages using the configured SMTP relay."""
+"""Deliver encrypted auth outbox messages using the configured email transport."""
 import asyncio
 import sys
 from datetime import timedelta

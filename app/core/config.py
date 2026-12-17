@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, HttpUrl, SecretStr
+from pydantic import EmailStr, Field, HttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     mfa_challenge_seconds: int = Field(default=300, ge=30, le=900)
     mfa_setup_seconds: int = Field(default=600, ge=60, le=900)
     totp_issuer: str = "Inspección Vehicular"
+    email_transport: Literal["smtp", "brevo"] = "smtp"
+    brevo_api_key: SecretStr | None = None
+    brevo_sender_email: EmailStr | None = None
+    brevo_sender_name: str = "Revvy"
     smtp_host: str | None = None
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_security: Literal["starttls", "ssl"] = "starttls"
