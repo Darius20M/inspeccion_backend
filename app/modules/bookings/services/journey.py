@@ -16,6 +16,7 @@ from app.modules.bookings.schemas.journey import JourneyFix, JourneyInspectionPr
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.eligibility.schemas.coverage import Coordinates
+from app.modules.inspections.twin import progress
 from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.markets.models.market import Market
 from app.modules.notifications.services.push import enqueue_push
@@ -195,10 +196,7 @@ async def read_journey(
             and inspection and inspection.status == "draft"):
         fields = await db.scalar(select(InspectionTemplate.fields).where(InspectionTemplate.id == inspection.template_id))
         if fields:
-            journey.inspection_progress = JourneyInspectionProgress(
-                recorded=sum(field["key"] in inspection.answers for field in fields),
-                total=len(fields),
-            )
+            journey.inspection_progress = JourneyInspectionProgress(**progress(inspection, fields))
     if checkout:
         offer = await db.scalar(select(CheckoutOffer).where(
             CheckoutOffer.checkout_id == checkout.id, CheckoutOffer.status == "accepted",

@@ -9,11 +9,13 @@ from pydantic import (
     StringConstraints,
     field_validator,
     model_validator,
+    model_serializer,
 )
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.inspections.models.inspection import MAX_EVIDENCE
+from app.modules.inspections.twin import System
 from app.modules.vehicles.schemas.intelligence import (
     VehicleCheckResult, VehicleDetails, VehicleFinding, VehicleIntelligence, VehicleVin,
 )
@@ -31,6 +33,15 @@ class ChecklistField(Input):
     label: Label
     kind: Literal["check", "text", "integer"]
     required: bool = True
+    system: System | None = None
+    zones: list[System] | None = Field(default=None, min_length=1, max_length=8)
+
+    @field_validator("zones")
+    @classmethod
+    def unique_zones(cls, zones):
+        if zones and len(zones) != len(set(zones)):
+            raise ValueError("Duplicate zone")
+        return zones
 
 
 class TemplateInput(Input):
@@ -55,9 +66,23 @@ class TemplateView(TemplateInput):
 class Answer(Input):
     value: Observation | StrictInt
     note: Observation | None = None
+    severity: Literal["minor", "moderate", "critical"] | None = None
+    recommendation: Observation | None = None
+    evidence_ids: list[UUID] = Field(default_factory=list, max_length=MAX_EVIDENCE)
+
+    @model_validator(mode="after")
+    def unique_photos(self):
+        if len(set(self.evidence_ids)) != len(self.evidence_ids):
+            raise ValueError("Duplicate evidence")
+        return self
+
+    @model_serializer(mode="wrap")
+    def compact(self, handler):
+        return {k: v for k, v in handler(self).items() if k in ("note", "value") or v}
 
 
 class DraftUpdate(Input):
+    live_field: FieldKey | None = None
     revision: Revision
     answers: Annotated[dict[FieldKey, Answer | None], Field(max_length=48)] = Field(default_factory=dict)
     notes: Notes | None = None
@@ -67,7 +92,7 @@ class DraftUpdate(Input):
 
     @model_validator(mode="after")
     def require_changes(self):
-        if not self.answers and not self.smart_checks and not {"notes", "vin", "odometer_km"}.intersection(self.model_fields_set):
+        if not self.answers and not self.smart_checks and not {"notes", "vin", "odometer_km", "live_field"}.intersection(self.model_fields_set):
             raise ValueError("Draft update must include a change")
         return self
 
@@ -77,6 +102,9 @@ class SubmitInspection(Input):
 
 
 class InspectionView(BaseModel):
+    model_key: str | None = None
+    mapping_version: int = 1
+    live_field: str | None = None
     id: UUID
     booking_id: UUID
     status: Literal["draft", "submitted"]
@@ -103,6 +131,7 @@ class ActiveInspectionView(BaseModel):
 
 
 class ActiveReservationView(BaseModel):
+    inspection_revision: int | None = None
     request_id: UUID
     booking_id: UUID
     vehicle_class: str

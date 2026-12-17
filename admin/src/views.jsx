@@ -243,6 +243,8 @@ function TemplateService({ items, serviceId, onService }) {
   </div>;
 }
 
+const twinSystems = {engine:'Motor',steering:'Dirección y suspensión',transmission:'Transmisión',interior:'Interior',
+  safety:'Seguridad',electrical:'Eléctrico',body:'Carrocería',general:'General'};
 function TemplateEditor({ initial, onCancel, onConfirm }) {
   const [fields, setFields] = useState(initial?.fields || [{ key: 'frenos', label: 'Frenos', kind: 'check', required: true }]);
   const [error, setError] = useState('');
@@ -250,17 +252,31 @@ function TemplateEditor({ initial, onCancel, onConfirm }) {
   return <form className="config-form editor" onSubmit={event => {
     event.preventDefault();
     if (new Set(fields.map(item => item.key)).size !== fields.length) { setError('Las claves de los puntos deben ser únicas.'); return; }
+    if(fields.some(f=>!f.system || !f.zones?.length)) {setError('Asigna un sistema y al menos una zona a cada punto.'); return;}
     const form = new FormData(event.currentTarget);
     onConfirm({ title: form.get('title'), required_photos: Number(form.get('photos')), fields });
   }}>
     <div className="form-grid"><label>Título<input name="title" defaultValue={initial?.title || ''} required maxLength="120" /></label>
       <label>Fotos requeridas<input name="photos" type="number" min="0" max="20" defaultValue={initial?.required_photos ?? 0} required /></label></div>
+    <section aria-label="Vista previa del gemelo"><strong>Gemelo 3D · {fields.length} puntos</strong>
+      <p>{Object.entries(twinSystems).map(([id,name])=>[name,fields.filter(f=>f.system===id).length])
+        .filter(([,n])=>n).map(([name,n])=>name+' ('+n+')').join(' · ')}</p>
+      {fields.some(f=>!f.system) && <p>Faltan asignaciones. Usa General para puntos sin ubicación física.</p>}
+    </section>
     {fields.map((item, index) => <div className="template-field" key={index}>
       <label>Punto<input value={item.label} required maxLength="120" onChange={event => update(index,{ label:event.target.value })} /></label>
       <label>Clave<input value={item.key} required pattern="[a-z][a-z0-9_]{0,39}" onChange={event => update(index,{ key:event.target.value })} /></label>
       <label>Tipo<select value={item.kind} onChange={event => update(index,{kind:event.target.value})}>
         <option value="check">Estado</option><option value="text">Texto</option><option value="integer">Número</option></select></label>
       <label className="check-label"><input type="checkbox" checked={item.required} onChange={event => update(index,{required:event.target.checked})} /> Obligatorio</label>
+      <label>Sistema<select value={item.system || ''} required onChange={event=>update(index,{system:event.target.value,zones:[event.target.value]})}>
+        <option value="">Asignar…</option>{Object.entries(twinSystems).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+      </select></label>
+      <details style={{gridColumn:'1 / -1'}}><summary>Zonas visibles · {item.zones?.map(k=>twinSystems[k]).join(', ') || 'Sin asignar'}</summary>
+        {Object.entries(twinSystems).map(([id,name])=><label key={id} className="check-label">
+          <input type="checkbox" checked={item.zones?.includes(id) || false} onChange={event=>update(index,
+            {zones:event.target.checked?[...(item.zones||[]),id]:(item.zones||[]).filter(k=>k!==id)})}/>{name}</label>)}
+      </details>
       <Button type="button" disabled={fields.length <= 1} onClick={() => setFields(current => current.filter((_,i) => i !== index))}>Quitar</Button>
     </div>)}
     {error && <Alert>{error}</Alert>}

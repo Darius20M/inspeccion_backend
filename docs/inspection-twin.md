@@ -1,0 +1,9 @@
+# Datos del gemelo digital
+
+La revisión `0048_inspection_twin` agrega `twin_model`, `progress_at` y `live_field` a `inspections`. Las referencias de carrocerías conocidas se rellenan para borradores. El historial conserva la plantilla y las respuestas originales. En registros anteriores sin referencia, el visor utiliza la correspondencia V1 conocida o el esquema general. En una copia aislada se comprobó la reversión a `0047_evaluator_verification` y la reaplicación. Una reversión elimina estos tres campos. Las notas, resultados, recomendaciones y asociaciones de fotos conservadas en las respuestas JSON no se eliminan en esa migración.
+
+`GET /api/v1/bookings/{booking_id}/journey` incluye `inspection_progress` durante la inspección para el cliente autorizado. Conserva `recorded` y `total` y agrega `revision`, `updated_at`, `mapping_version`, `model_key`, `systems` y `active_system`. Cada sistema contiene `key`, `recorded`, `total` y `zones`. Los controles compuestos pueden aparecer en varias zonas y se contabilizan una vez. El evento de actualización usa la instantánea existente del canal de cliente y su campo `inspection_revision`. La app vuelve a consultar el avance canónico. La API de avance solo entrega conteos y metadatos.
+
+El evaluador asignado puede enviar `live_field` al actualizar un borrador. La señal admite una clave de la plantilla o `null` para retirarla. Las respuestas pueden incluir `severity`, `recommendation` y `evidence_ids`. Gravedad y recomendación aplican a anomalías. Las evidencias deben estar verificadas y pertenecer a la misma inspección. El cliente obtiene fotos y hallazgos al entregarse el informe mediante los permisos existentes. El PDF incluye las anotaciones y las referencias a las fotos.
+
+La publicación de plantillas acepta `system` y `zones`. El servidor valida zonas y claves duplicadas y aplica la correspondencia V1 a las plantillas antiguas. El panel exige seleccionar ambos campos para las nuevas versiones.

@@ -220,7 +220,18 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     with ThreadPoolExecutor(max_workers=1) as pool, client.websocket_connect("/api/v1/customer/realtime") as socket:
         socket.send_json({"type": "authenticate", "ticket": ticket})
         assert pool.submit(socket.receive_json).result(timeout=7) == initial
-        submitted = expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"]))
+        finding = {"value": "fail", "note": "Observación <literal>", "severity": "critical",
+                   "recommendation": "Revisar", "evidence_ids": [grant["evidence_id"]]}
+        for invalid in ([str(uuid4())], [grant["evidence_id"]] * 2):
+            assert call(client, endpoint, {"revision": 2, "answers": {"brakes": {**finding, "evidence_ids": invalid}}},
+                        method="PATCH", auth=actor["team"]).status_code == 422
+        updated = expect(call(client, endpoint, {"revision": 2, "live_field": "brakes",
+                         "answers": {"brakes": finding}}, method="PATCH", auth=actor["team"]))
+        snapshot = pool.submit(socket.receive_json).result(timeout=7)
+        assert snapshot["reservations"][0]["inspection_revision"] == updated["revision"] == 3
+        assert "critical" not in str(snapshot) and grant["evidence_id"] not in str(snapshot)
+        assert call(client, evidence, method="DELETE", auth=actor["team"]).status_code == 409
+        submitted = expect(call(client, endpoint + "/submit", {"revision": 3}, auth=actor["team"]))
         delivered = pool.submit(socket.receive_json).result(timeout=7)
     assert delivered["reservations"] == []
     assert delivered["published_reports"] == [{
@@ -230,9 +241,9 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert expect(call(client, active_state, method="GET", auth=actor["outsider"]))["published_reports"] == []
     customer_report = expect(call(client, f"/bookings/{booking['id']}/inspection", method="GET", auth=actor["customer"]))
     assert customer_report == submitted
-    assert customer_report["answers"]["brakes"] == {"value": "pass", "note": "Observación <literal>"}
+    assert customer_report["answers"]["brakes"] == finding
     assert submitted["status"] == "submitted" and submitted["report_status"] == "pending"
-    assert expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"])) == submitted
+    assert expect(call(client, endpoint + "/submit", {"revision": 3}, auth=actor["team"])) == submitted
     assert call(client, endpoint, {"revision": 3, "notes": "alteración"},
                 method="PATCH", auth=actor["team"]).status_code == 409
     assert call(client, endpoint, {"revision": 3, "vin": None, "odometer_km": None},
@@ -286,7 +297,8 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     fake_storage[report_object] = binary
     pdf = PdfReader(BytesIO(binary))
     text = "".join(page.extract_text() for page in pdf.pages)
-    assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text
+    assert "Gravedad: Crítica" in text and "Evidencias: Foto 1" in text and "Revisar" in text
+    assert "Frenos: Requiere atención" in text and "Kilometraje: 42100" in text and "<literal>" in text
     assert "VIN: JM3KFACM9L0123456" in text and "Kilometraje observado: 42100 km" in text
     assert "Inteligencia vehicular" in text and "Mazda CX-5 2020" in text
     assert any(page.images for page in pdf.pages)

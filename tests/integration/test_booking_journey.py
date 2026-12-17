@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -20,7 +21,7 @@ from app.roles.evaluator.schemas import DrivingRoute as EvaluatorRoute
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
 from tests.integration.test_catalog_pricing import expect
-from tests.integration.test_inspections import fake_storage
+from tests.integration.test_inspections import fake_storage, sample_photo, start_payload
 
 pytestmark = checkout.pytestmark
 runtime = checkout.runtime
@@ -206,6 +207,8 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     expect(call(client, f"/admin/service-types/{slot['service_type_id']}/inspection-templates",
                 {"title": "Revisión básica", "fields": [
                     {"key": "motor", "label": "Motor", "kind": "check"},
+                    *[{"key": key, "label": key.title(), "kind": "check", "required": False, "system": "engine"}
+                      for key in ("aceite", "radiador", "soporte_motor", "catalizador")],
                     {"key": "luces", "label": "Luces", "kind": "check", "required": False},
                 ]}, auth=actors["admin"]))
     monkeypatch.setattr(inspection, "now", lambda: current)
@@ -217,27 +220,43 @@ def test_request_accept_drive_arrive_and_complete(dispatch_market, monkeypatch, 
     assert expect(call(client, endpoint, method="GET", auth=evaluator))["can_start_inspection"]
     work = expect(call(client, f"/bookings/{booking_id}/inspection/start", auth=evaluator), 201)
     started = expect(call(client, endpoint, method="GET", auth=customer))
-    assert started["status"] == "in_progress" and started["inspection_progress"] == {"recorded": 0, "total": 2}
+    assert started["status"] == "in_progress" and started["inspection_progress"].items() >= {"recorded": 0, "total": 6}.items()
     activity_progress("in_progress", current.isoformat())
     draft_path = f"/inspections/{work['id']}"
     work = expect(call(client, draft_path, {
-        "revision": work["revision"], "answers": {"motor": {"value": "pass"}}, "notes": "Observación del borrador",
+        "revision": work["revision"], "live_field": "motor",
+        "answers": {"motor": {"value": "fail", "severity": "critical"},
+                    "aceite": {"value": "pass"}, "radiador": {"value": "pass"}}, "notes": "Observación del borrador",
     }, method="PATCH", auth=evaluator))
     progress = expect(call(client, endpoint, method="GET", auth=customer))
-    assert progress["inspection_progress"] == {"recorded": 1, "total": 2}
-    assert "Observación del borrador" not in str(progress)
+    assert progress["inspection_progress"].items() >= {"recorded": 3, "total": 6}.items()
+    group = next(g for g in progress["inspection_progress"]["systems"] if g["key"] == "engine")
+    assert (group["recorded"], group["total"]) == (3, 5)
+    assert progress["inspection_progress"]["active_system"] == "engine"
+    assert progress["inspection_progress"]["revision"] == work["revision"]
+    assert "Observación del borrador" not in str(progress) and "critical" not in str(progress)
     assert expect(call(client, endpoint, method="GET", auth=evaluator))["inspection_progress"] is None
     assert call(client, endpoint, method="GET", auth=outsider).status_code == 404
     work = expect(call(client, draft_path, {
         "revision": work["revision"], "answers": {"motor": None},
     }, method="PATCH", auth=evaluator))
-    assert expect(call(client, endpoint, method="GET", auth=customer))["inspection_progress"]["recorded"] == 0
-    work = expect(call(client, draft_path, {
-        "revision": work["revision"], "answers": {"motor": {"value": "pass"}, "luces": {"value": "not_applicable"}},
-    }, method="PATCH", auth=evaluator))
     assert expect(call(client, endpoint, method="GET", auth=customer))["inspection_progress"]["recorded"] == 2
+    photo = sample_photo()
+    grant = expect(call(client, draft_path + "/evidence/upload-url", start_payload(photo, uuid4()), auth=evaluator))
+    fake_storage[urlsplit(grant["upload_url"]).path.lstrip("/")] = photo
+    photo_path = f"{draft_path}/evidence/{grant['evidence_id']}"
+    expect(call(client, photo_path + "/confirm", auth=evaluator))
+    assert call(client, photo_path + "/download", method="GET", auth=customer).status_code == 404
+    work = expect(call(client, draft_path, {
+        "revision": work["revision"], "answers": {
+            "motor": {"value": "fail", "severity": "critical", "evidence_ids": [grant["evidence_id"]]},
+            "luces": {"value": "not_applicable"}},
+    }, method="PATCH", auth=evaluator))
+    assert expect(call(client, endpoint, method="GET", auth=customer))["inspection_progress"]["recorded"] == 4
     submitted = expect(call(client, f"/inspections/{work['id']}/submit", {"revision": work["revision"]}, auth=evaluator))
     assert submitted["status"] == "submitted"
+    assert submitted["answers"]["motor"]["severity"] == "critical"
+    assert expect(call(client, photo_path + "/download", method="GET", auth=customer))["download_url"]
     payment = expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["payment"]
     assert payment["mode"] == "simulated" and payment["status"] == "captured"
     assert payment["captured_minor"] == payment["amount_minor"]

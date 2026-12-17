@@ -202,6 +202,15 @@ def build_report(
         add_line(f'{field["label"]}: {value}')
         if answer and answer.get("note"):
             add_line(f'Observación: {answer["note"]}')
+        if answer:
+            severity = {"minor": "Leve", "moderate": "Moderada", "critical": "Crítica"}.get(answer.get("severity"))
+            if severity:
+                add_line(f"Gravedad: {severity}")
+            if answer.get("recommendation"):
+                add_line(f'Recomendación: {answer["recommendation"]}')
+            refs = [str(n) for n, photo in enumerate(photos, 1) if str(photo.id) in answer.get("evidence_ids", [])]
+            if refs:
+                add_line("Evidencias: " + ", ".join("Foto " + n for n in refs))
     if inspection.notes:
         story.append(Paragraph("Observaciones generales", styles["Heading2"]))
         add_line(inspection.notes)

@@ -244,3 +244,7 @@ La semilla proviene de los [datos de FuelEconomy.gov](https://www.fueleconomy.go
 3. Solicitudes independientes, propuestas y selección con bloqueo temporal.
 4. Contratación automática y directa, y pagos simulados.
 5. Integración del procesador real y operación del piloto.
+
+## Gemelo digital de inspecciones
+
+Consulta la [documentación de gemelo digital de inspecciones](docs/inspection-twin.md).
