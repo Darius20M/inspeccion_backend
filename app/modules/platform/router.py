@@ -33,9 +33,10 @@ class Toggle(Input):
 @router.get("/admin/directory/users")
 async def directory_users(
     db: Database, identity: PlatformAdmin, role: Literal["customer", "evaluator", "admin"] | None = None,
-    q: Search = "", offset: Offset = 0, limit: Limit = 20,
+    q: Search = "", offset: Offset = 0, limit: Limit = 20, verification_queue: bool = False,
 ):
-    query = select(User, EvaluatorProfile.status).outerjoin(EvaluatorProfile, EvaluatorProfile.user_id == User.id)
+    query = select(User, EvaluatorProfile.status, EvaluatorProfile.verification_required,
+                   EvaluatorProfile.verification_submitted_at).outerjoin(EvaluatorProfile, EvaluatorProfile.user_id == User.id)
     if role == "evaluator":
         query = query.where(EvaluatorProfile.user_id.is_not(None))
     elif role:
@@ -45,19 +46,22 @@ async def directory_users(
         ).exists())
     if q := q.strip():
         query = query.where(or_(User.full_name.icontains(q, autoescape=True), User.email.icontains(q, autoescape=True)))
+    if verification_queue:
+        query = query.where(EvaluatorProfile.status == "pending", EvaluatorProfile.verification_submitted_at.is_not(None))
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     rows = (await db.execute(query.order_by(func.lower(User.full_name), User.id).offset(offset).limit(limit))).all()
     roles_by_user = {}
     if rows:
         for assignment in (await db.scalars(select(UserRole).where(
-            UserRole.user_id.in_([user.id for user, _ in rows]), UserRole.status == "active",
+            UserRole.user_id.in_([row[0].id for row in rows]), UserRole.status == "active",
         ).order_by(UserRole.role))).all():
             roles_by_user.setdefault(assignment.user_id, []).append(assignment.role)
     return {"total": total, "items": [{
         "id": user.id, "full_name": user.full_name, "email": user.email, "active": user.active,
-        "verified": user.email_verified_at is not None, "totp": user.mfa_method == "totp",
+        "verified": user.email_verified_at is not None, "totp": user.mfa_method == "totp", "phone": user.phone,
         "evaluator_status": evaluator_status, "roles": roles_by_user.get(user.id, []),
-    } for user, evaluator_status in rows]}
+        "verification_required": bool(required), "verification_submitted_at": submitted_at,
+    } for user, evaluator_status, required, submitted_at in rows]}
 
 
 @router.get("/admin/directory/companies")

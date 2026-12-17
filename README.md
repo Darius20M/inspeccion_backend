@@ -191,6 +191,7 @@ Para seleccionar QA o producción, establece `APP_ENV=qa` o `APP_ENV=prod` en el
 | `PAYMENT_SIMULATION_ENABLED` | Activa el simulador de pagos en dev y QA. Producción lo bloquea. |
 | `OBJECT_STORAGE_*`, `STORAGE_URL_TTL_SECONDS` | R2 para fotos del catálogo, evidencias e informes. La vigencia configurable aplica a evidencias e informes. |
 | `OTP_SECRET`, `MAIL_ENCRYPTION_KEY`, `TOTP_ENCRYPTION_KEY` | HMAC de OTP, cifrado de correo pendiente y cifrado de secretos del autenticador. |
+| `EVALUATOR_DOCUMENT_ENCRYPTION_KEY` | Clave Fernet estable y exclusiva para los documentos de identidad de evaluadores. |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TIMEOUT` | Transporte para verificación por correo, MFA por correo, recuperación e invitaciones. |
 
 Las variables comentadas en `.env.example` documentan valores para ajustar sesiones y preparar Redis, push y pagos.

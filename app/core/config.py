@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     otp_secret: SecretStr | None = Field(default=None, min_length=48)
     mail_encryption_key: SecretStr | None = None
     totp_encryption_key: SecretStr | None = None
+    evaluator_document_encryption_key: SecretStr | None = None
     private_admin_user_id: UUID | None = None
     private_admin_gateway_key: SecretStr | None = Field(default=None, min_length=48)
     access_token_minutes: int = Field(default=15, ge=1, le=60)

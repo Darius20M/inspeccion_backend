@@ -42,6 +42,7 @@ from app.roles.customer.router import router as customer_workspace
 from app.roles.customer.profile import router as customer_profile
 from app.roles.evaluator.profile import router as evaluator_profile
 from app.roles.evaluator.router import router as evaluator_workspace
+from app.roles.evaluator.verification import router as evaluator_verification
 from app.roles.evaluator.wallet import router as evaluator_wallet
 
 router = APIRouter(prefix="/api/v1")
@@ -86,4 +87,5 @@ router.include_router(customer_profile)
 router.include_router(push_devices)
 router.include_router(evaluator_workspace)
 router.include_router(evaluator_profile)
+router.include_router(evaluator_verification)
 router.include_router(evaluator_wallet)

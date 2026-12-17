@@ -214,7 +214,7 @@ def test_legal_and_social_callback_are_versioned_and_single_use(runtime, monkeyp
     publication = expect(call(client, "/auth/legal", method="GET"))["publication"]
     assert publication["version"] == "v1"
     registration = {"email": "legal-customer@example.com", "full_name": "Cliente Legal", "account_type": "customer",
-                    "password1": PASSWORD, "password2": PASSWORD}
+                    "password1": PASSWORD, "password2": PASSWORD, "phone": "+18092345678"}
     assert call(client, "/auth/register", registration).json()["code"] == "LEGAL_CONSENT_REQUIRED"
     assert call(client, "/auth/register", {**registration, "legal_version": "v1"}).status_code == 202
     for key, value in {"SOCIAL_CALLBACK_ORIGIN": "https://api.example.com", "GOOGLE_CLIENT_ID": "client-one",

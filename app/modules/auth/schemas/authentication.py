@@ -6,6 +6,8 @@ from pydantic import (
     BaseModel, ConfigDict, EmailStr, Field, StringConstraints, ValidationInfo, field_validator, model_validator,
 )
 
+from app.modules.users.phone import normalize_phone
+
 Password = Annotated[str, StringConstraints(min_length=12, max_length=128)]
 ExistingPassword = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 OTP = Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
@@ -44,9 +46,15 @@ class PasswordPair(Input):
 
 class Register(EmailInput, PasswordPair):
     full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    phone: Annotated[str, StringConstraints(max_length=32)]
     account_type: Literal["customer", "evaluator", "company"]
     company: CompanyRegistration | None = None
     legal_version: LegalVersion | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def format_phone(cls, value: str) -> str:
+        return normalize_phone(value)
 
     @model_validator(mode="after")
     def check_registration(self):
@@ -177,8 +185,10 @@ class Profile(BaseModel):
     id: UUID
     full_name: str
     email: str
+    phone: str | None
     email_verified_at: datetime
     roles: list[RoleView]
     evaluator_status: Literal["pending", "approved", "rejected", "suspended"] | None
+    evaluator_verification_required: bool
     memberships: list[MembershipView]
     mfa: MfaStatus

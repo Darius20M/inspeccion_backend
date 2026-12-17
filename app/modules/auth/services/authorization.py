@@ -130,10 +130,11 @@ async def profile(db: Database, identity: Principal) -> dict:
     )).all()
     evaluator = await db.get(EvaluatorProfile, user.id)
     return {
-        "id": user.id, "full_name": user.full_name, "email": user.email,
+        "id": user.id, "full_name": user.full_name, "email": user.email, "phone": user.phone,
         "email_verified_at": user.email_verified_at,
         "roles": [{"role": role.role, "status": role.status} for role in roles],
         "evaluator_status": evaluator.status if evaluator else None,
+        "evaluator_verification_required": bool(evaluator and evaluator.verification_required),
         "memberships": [{"company_id": member.company_id, "role": member.role, "active": member.active,
                          "company_status": status} for member, status in memberships],
         "mfa": {"enabled": user.mfa_method is not None, "method": user.mfa_method},

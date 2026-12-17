@@ -13,6 +13,7 @@ from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.pricing.services.quote import require_customer
 from app.modules.storage.services.profile_photo import MAX_PROFILE_PHOTO_LENGTH, sanitize_profile_photo
 from app.modules.users.models.user import CustomerProfile, User
+from app.modules.users.phone import set_contact_phone
 
 router = APIRouter(prefix="/customer/profile", tags=["customer profile"], dependencies=[Depends(auth_ip_budget)])
 
@@ -41,7 +42,7 @@ class ProfileView(BaseModel):
 
 
 def view(user: User, details: CustomerProfile | None) -> ProfileView:
-    return ProfileView(full_name=user.full_name, phone=details.phone if details else None,
+    return ProfileView(full_name=user.full_name, phone=user.phone or (details.phone if details else None),
                        city=details.city if details else None, photo=details.photo if details else None)
 
 
@@ -62,7 +63,8 @@ async def save_profile(data: ProfileInput, db: Database, identity: CurrentUser):
         details = CustomerProfile(user_id=user.id)
         db.add(details)
     user.full_name = data.full_name
-    details.phone = data.phone
+    if "phone" in data.model_fields_set and data.phone != view(user, details).phone:
+        await set_contact_phone(db, user, data.phone)
     details.city = data.city or None
     if "photo" in data.model_fields_set:
         details.photo = photo

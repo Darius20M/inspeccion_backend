@@ -180,10 +180,15 @@ async def update_member(
 
 
 async def review_evaluator(db: AsyncSession, actor_id: UUID, user_id: UUID, status: str) -> None:
-    await db.get(User, user_id, with_for_update=True)
+    user = await db.get(User, user_id, with_for_update=True)
     evaluator = await db.get(EvaluatorProfile, user_id)
     if not evaluator:
         raise HTTPException(404, detail={"code": "EVALUATOR_NOT_FOUND"})
+    if (status == "approved" and evaluator.verification_required
+            and (not user.email_verified_at or not evaluator.verification_submitted_at)):
+        raise HTTPException(409, detail={"code": "EVALUATOR_DOCUMENTS_REQUIRED"})
+    if status == "rejected":
+        evaluator.verification_submitted_at = None
     evaluator.status = status
     role = await db.get(UserRole, (user_id, "EVALUATOR"))
     if role:

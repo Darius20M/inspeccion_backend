@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Banknote, Building2, ClipboardCheck, History, ScanLine, Search, Settings2, SlidersHorizontal, Users } from 'lucide-react';
 import { api, explain, query } from './api';
+import { EvaluatorVerificationReview } from './evaluator-verification';
 import { Alert, Avatar, Badge, Box, Button, Confirm, dateTime, Empty, integer, label, Pager, Resource, TextAction, useResource } from './ui';
 
 const activityLabels = {
   admin_access_granted: 'Acceso administrativo concedido', admin_access_revoked: 'Acceso administrativo retirado',
   inspection_template_published: 'Checklist publicado', payout_criteria_updated: 'Criterio de desembolso actualizado',
+  evaluator_verification_submitted: 'Documentos de evaluador recibidos',
   company_approved: 'Empresa aprobada', evaluator_approved: 'Evaluador aprobado', login: 'Inicio de sesión',
   checkout_provider_settled: 'Liquidación simulada registrada', inspection_started: 'Inspección iniciada',
   payment_routing_updated: 'Configuración de pasarelas actualizada',
@@ -69,19 +71,22 @@ export function Directory({ company = false, profile }) {
   const [filter, setFilter] = useState('');
   const [offset, setOffset] = useState(0);
   const [confirm, setConfirm] = useState(null);
+  const [verification, setVerification] = useState(null);
   useEffect(() => {
     const timer = setTimeout(() => { setSearch(text.trim()); setOffset(0); }, 230);
     return () => clearTimeout(timer);
   }, [text]);
   const filters = company ? [['','Todas'],['pending','Pendientes'],['approved','Aprobadas'],['suspended','Suspendidas'],['rejected','Rechazadas']]
-    : [['','Todos'],['evaluator','Evaluadores'],['customer','Clientes'],['admin','Administradores']];
+    : [['','Todos'],['evaluator','Evaluadores'],['verification','Por verificar'],['customer','Clientes'],['admin','Administradores']];
   const directory = useResource('/admin/directory/' + (company ? 'companies' : 'users') +
-    query({ q: search, [company ? 'status' : 'role']: filter, limit: size, offset }));
+    query({ q: search, [company ? 'status' : 'role']: filter === 'verification' ? 'evaluator' : filter,
+      verification_queue: filter === 'verification' ? true : undefined, limit: size, offset }));
 
   function review(event, row) {
     const selection = event.target.value;
     event.target.value = '';
     if (!selection) return;
+    if (selection === 'documents') { setVerification(row); return; }
     const who = company ? row.brand_name : row.full_name;
     if (selection.startsWith('access:')) {
       const enabled = selection.endsWith('grant');
@@ -121,12 +126,16 @@ export function Directory({ company = false, profile }) {
               <div><strong>{name}</strong><small>{company ? row.legal_name : row.email}</small></div></div></td>
             <td>{company ? row.country_code : <div className="badges">{row.roles.map(role => <Badge key={role} value={role} />)}</div>}</td>
             <td><Badge value={company ? row.status : row.active ? 'active' : 'suspended'} />
-              {evaluator && <div className="cell-detail">Perfil {label(evaluator).toLowerCase()}</div>}</td>
+              {evaluator && <div className="cell-detail">Perfil {label(evaluator).toLowerCase()}</div>}
+              {row.verification_required && evaluator === 'pending' &&
+                <div className="cell-detail">{row.verification_submitted_at ? 'Documentos recibidos' : 'Faltan documentos'}</div>}</td>
             {!company && <td><span className="cell-detail">{row.totp ? 'Autenticador' : row.verified ? 'Correo verificado' : 'Sin verificar'}</span></td>}
             <td>{!company && row.id === profile.id ? <span className="cell-detail">Tu cuenta</span> :
               <select aria-label={'Acciones de ' + name} defaultValue="" onChange={event => review(event,row)}>
                 <option value="">Acciones</option>
-                {(company || evaluator) && reviewStates.filter(state => state !== (company ? row.status : evaluator)).map(state => <option key={state} value={state}>{label(state)}</option>)}
+                {row.verification_submitted_at && <option value="documents">Revisar documentos</option>}
+                {(company || evaluator) && reviewStates.filter(state => state !== (company ? row.status : evaluator)
+                  && (!row.verification_required || state === 'suspended')).map(state => <option key={state} value={state}>{label(state)}</option>)}
                 {!company && !admin && <option value={'account:' + (row.active ? 'disable' : 'enable')}>{row.active ? 'Suspender cuenta' : 'Activar cuenta'}</option>}
                 {!company && <option value={'access:' + (admin ? 'revoke' : 'grant')}
                   disabled={!admin && !(row.active && row.verified && row.totp)}>{admin ? 'Retirar acceso admin' : 'Conceder acceso admin'}</option>}
@@ -137,6 +146,8 @@ export function Directory({ company = false, profile }) {
       <Pager offset={offset} size={size} total={data.total} onChange={setOffset} />
     </>}</Resource>
     {confirm && <Confirm value={confirm} onClose={() => setConfirm(null)} onDone={() => { setConfirm(null); directory.reload(); }} />}
+    {verification && <EvaluatorVerificationReview evaluator={verification} onClose={() => setVerification(null)}
+      onDone={() => { setVerification(null); directory.reload(); }} />}
   </Box>;
 }
 

@@ -46,7 +46,9 @@ def test_customer_profile_uses_private_role_and_account_identity(marketplace):
     assert expect(read(other)) == {"full_name": "outsider", "phone": None, "city": None, "photo": None}
     account = expect(call(client, "/me", auth=owner, method="GET"))
     assert account["full_name"] == saved["full_name"]
-    assert all(field not in account for field in ("phone", "city", "photo"))
+    assert account["phone"] == saved["phone"] == "+18095550123"
+    assert all(field not in account for field in ("city", "photo"))
+    assert save(payload, other).json()["code"] == "PHONE_ALREADY_USED"
 
     updated = expect(save({**payload, "city": "", "phone": None}))
     assert updated["city"] is None and updated["phone"] is None and updated["photo"] == saved["photo"]

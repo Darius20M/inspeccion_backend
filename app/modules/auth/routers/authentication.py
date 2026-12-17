@@ -22,6 +22,7 @@ from app.modules.auth.services.authentication import (
 from app.modules.auth.services.authorization import (
     CurrentUser, auth_ip_budget, is_private_admin, is_private_admin_gateway, profile,
 )
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.users.models.user import UserRole
 
 auth = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(auth_ip_budget)])
@@ -104,6 +105,9 @@ async def create_customer_profile(db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     role = await db.get(UserRole, (user.id, "CUSTOMER"))
     if role is None:
+        evaluator = await db.get(EvaluatorProfile, user.id)
+        if evaluator and evaluator.verification_required and evaluator.status != "approved":
+            raise HTTPException(403, detail={"code": "EVALUATOR_VERIFICATION_REQUIRED"})
         role = UserRole(user_id=user.id, role="CUSTOMER", status="active")
         db.add(role)
         audit(db, "customer_profile_created", user.id)

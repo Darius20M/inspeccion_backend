@@ -2,6 +2,7 @@ import asyncio
 import os
 import re
 from datetime import timedelta
+from itertools import count
 from uuid import uuid4
 
 import pyotp
@@ -28,6 +29,7 @@ from app.workers import email_tasks
 
 PASSWORD = "A long test password!"
 APP_KEY = "test-app-key-" + "a" * 40
+phone_sequence = count()
 pytestmark = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="Set TEST_DATABASE_URL for PostgreSQL tests")
 
 
@@ -47,6 +49,7 @@ def runtime(monkeypatch):
         "APP_ENV": "dev", "APP_KEY": APP_KEY, "JWT_SECRET": "j" * 64, "OTP_SECRET": "o" * 64,
         "TOTP_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "MAIL_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "EVALUATOR_DOCUMENT_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "robot@example.com",
         "SMTP_USER": "test-worker", "SMTP_PASSWORD": "test-worker-password",
         "AUTH_ALLOWED_ORIGINS": '["https://testserver"]',
@@ -94,7 +97,7 @@ def call(client, path, data=None, *, auth=None, method="POST", extra=None):
 
 def register(client, email, account_type="customer", **extra):
     payload = {"email": email, "full_name": "Test User", "account_type": account_type,
-               "password1": PASSWORD, "password2": PASSWORD, **extra}
+               "password1": PASSWORD, "password2": PASSWORD, "phone": f"+1650555{next(phone_sequence):04d}", **extra}
     response = call(client, "/auth/register", payload)
     assert response.status_code == 202, response.text
     return response
@@ -143,8 +146,9 @@ def test_registration_otp_and_roles(runtime):
     assert call(client, "/auth/email-verification/confirm", {**registration_payload, "password": PASSWORD}).status_code == 401
     auth = login(client, evaluator)["access_token"]
     result = call(client, "/me", method="GET", auth=auth).json()
-    assert result["roles"] == [{"role": "CUSTOMER", "status": "active"}, {"role": "EVALUATOR", "status": "pending"}]
+    assert result["roles"] == [{"role": "EVALUATOR", "status": "pending"}]
     assert result["evaluator_status"] == "pending"
+    assert result["evaluator_verification_required"] is True
 
     owner = "owner@example.com"
     verified(client, messages, owner, account_type="company", company={

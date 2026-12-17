@@ -11,6 +11,7 @@ from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.storage.services.profile_photo import MAX_PROFILE_PHOTO_LENGTH, sanitize_profile_photo
+from app.modules.users.phone import set_contact_phone
 
 router = APIRouter(prefix="/evaluator/profile", tags=["evaluator profile"], dependencies=[Depends(auth_ip_budget)])
 
@@ -44,8 +45,11 @@ class WorkspaceShortcuts(Input):
         return value
 
 
-def personal_details(row: EvaluatorProfile) -> dict | None:
-    return {key: value for key, value in (row.personal_details or {}).items() if key != SHORTCUTS_KEY} or None
+def personal_details(row: EvaluatorProfile, phone: str | None) -> dict | None:
+    details = {key: value for key, value in (row.personal_details or {}).items() if key != SHORTCUTS_KEY}
+    if details:
+        details["phone"] = phone or details.get("phone", "")
+    return details or None
 
 
 async def profile(db: Database, user_id: UUID, *, lock: bool = False) -> EvaluatorProfile:
@@ -58,19 +62,23 @@ async def profile(db: Database, user_id: UUID, *, lock: bool = False) -> Evaluat
 @router.get("", response_model=ProfileResponse, response_model_exclude_unset=True)
 async def read_profile(db: Database, identity: CurrentUser):
     row = await profile(db, identity.user.id)
-    return {"details": personal_details(row)}
+    return {"details": personal_details(row, identity.user.phone)}
 
 
 @router.put("", response_model=PersonalDetails, response_model_exclude_unset=True)
 async def save_profile(data: PersonalDetails, db: Database, identity: CurrentUser):
     user = await confirm_current_session(db, identity)
     row = await profile(db, user.id, lock=True)
-    details = data.model_dump(exclude={"photo"})
+    previous = personal_details(row, user.phone)
+    details = data.model_dump(exclude={"phone", "photo"})
+    stored_phone = user.phone or (previous or {}).get("phone", "")
+    if "phone" in data.model_fields_set and data.phone != stored_phone:
+        await set_contact_phone(db, user, data.phone)
     if "photo" in data.model_fields_set:
         details["photo"] = (await asyncio.to_thread(sanitize_profile_photo, data.photo, "EVALUATOR_PROFILE_PHOTO_INVALID")
                             if data.photo is not None else None)
     row.personal_details = {**(row.personal_details or {}), **details}
-    return personal_details(row)
+    return personal_details(row, user.phone)
 
 
 @router.get("/workspace", response_model=WorkspaceShortcuts)

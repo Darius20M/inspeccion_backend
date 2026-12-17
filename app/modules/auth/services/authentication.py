@@ -24,6 +24,7 @@ from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyMembership
 from app.modules.users.models.user import User, UserRole
+from app.modules.users.phone import reject_legacy_phone_conflict
 
 COOKIE_PATH = "/api/v1/auth"
 
@@ -63,20 +64,26 @@ async def register(db: AsyncSession, data: Register, ip: str) -> None:
     email = str(data.email).casefold()
     password = await hash_password(data.password1)
     consent = await registration_consent(db, data.legal_version)
-    stmt = insert(User).values(full_name=data.full_name, email=email, password_hash=password)
-    user_id = await db.scalar(stmt.on_conflict_do_nothing(index_elements=[User.email]).returning(User.id))
-    if user_id is None:
+    if await user_by_email(db, email):
         return
+    await reject_legacy_phone_conflict(db, data.phone)
+    stmt = insert(User).values(full_name=data.full_name, email=email, phone=data.phone, password_hash=password)
+    user_id = await db.scalar(stmt.on_conflict_do_nothing().returning(User.id))
+    if user_id is None:
+        if await user_by_email(db, email):
+            return
+        raise HTTPException(409, detail={"code": "PHONE_ALREADY_USED"})
     user = await db.get(User, user_id)
     if data.account_type == "company":
         company = Company(**data.company.model_dump())
         db.add(company)
         await db.flush()
         db.add(CompanyMembership(company_id=company.id, user_id=user.id, role="OWNER", active=True))
-    else:
+    elif data.account_type == "customer":
         db.add(UserRole(user_id=user.id, role="CUSTOMER", status="active"))
-        if data.account_type == "evaluator":
-            await evaluator_application(db, user)
+    else:
+        evaluator = await evaluator_application(db, user)
+        evaluator.verification_required = True
     audit(db, "account_registered", user.id)
     record_consent(db, user.id, consent)
     await send_account_code(db, user, "verify_email", ip)
