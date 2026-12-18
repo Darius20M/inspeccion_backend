@@ -1,0 +1,330 @@
+{
+  "capo": {
+    "label": "Capó",
+    "zone": "body"
+  },
+  "paragolpes_delantero": {
+    "label": "Paragolpes delantero",
+    "zone": "body"
+  },
+  "tapa_baul": {
+    "label": "Tapa del baúl",
+    "zone": "body"
+  },
+  "paragolpes_trasero": {
+    "label": "Paragolpes trasero",
+    "zone": "body"
+  },
+  "parrilla": {
+    "label": "Parrilla delantera",
+    "zone": "safety"
+  },
+  "entrada_aire": {
+    "label": "Toma de aire inferior",
+    "zone": "safety"
+  },
+  "difusor": {
+    "label": "Difusor trasero",
+    "zone": "safety"
+  },
+  "matricula": {
+    "label": "Portamatrícula trasero",
+    "zone": "safety"
+  },
+  "faro_izq": {
+    "label": "Faro delantero izquierdo",
+    "zone": "safety"
+  },
+  "piloto_izq": {
+    "label": "Piloto trasero izquierdo",
+    "zone": "safety"
+  },
+  "faro_der": {
+    "label": "Faro delantero derecho",
+    "zone": "safety"
+  },
+  "piloto_der": {
+    "label": "Piloto trasero derecho",
+    "zone": "safety"
+  },
+  "parabrisas": {
+    "label": "Parabrisas",
+    "zone": "body"
+  },
+  "panoramico": {
+    "label": "Techo panorámico",
+    "zone": "body"
+  },
+  "luneta": {
+    "label": "Cristal trasero",
+    "zone": "body"
+  },
+  "marco_techo": {
+    "label": "Marco del techo y pilares A y C",
+    "zone": "body"
+  },
+  "limpiaparabrisas": {
+    "label": "Limpiaparabrisas",
+    "zone": "safety"
+  },
+  "guardalodo_del_izq": {
+    "label": "Guardalodo delantero izquierdo",
+    "zone": "body"
+  },
+  "aleta_tras_izq": {
+    "label": "Panel trasero izquierdo",
+    "zone": "body"
+  },
+  "estribo_izq": {
+    "label": "Estribo izquierdo",
+    "zone": "body"
+  },
+  "pilar_b_izq": {
+    "label": "Pilar central izquierdo",
+    "zone": "body"
+  },
+  "puerta_del_izq": {
+    "label": "Puerta delantera izquierda",
+    "zone": "body"
+  },
+  "vidrio_del_izq": {
+    "label": "Cristal de puerta delantera izquierda",
+    "zone": "body"
+  },
+  "manija_del_izq": {
+    "label": "Manija delantera izquierda",
+    "zone": "safety"
+  },
+  "espejo_izq": {
+    "label": "Retrovisor izquierdo",
+    "zone": "safety"
+  },
+  "puerta_tras_izq": {
+    "label": "Puerta trasera izquierda",
+    "zone": "body"
+  },
+  "vidrio_tras_izq": {
+    "label": "Cristal de puerta trasera izquierda",
+    "zone": "body"
+  },
+  "manija_tras_izq": {
+    "label": "Manija trasera izquierda",
+    "zone": "safety"
+  },
+  "guardalodo_del_der": {
+    "label": "Guardalodo delantero derecho",
+    "zone": "body"
+  },
+  "aleta_tras_der": {
+    "label": "Panel trasero derecho",
+    "zone": "body"
+  },
+  "estribo_der": {
+    "label": "Estribo derecho",
+    "zone": "body"
+  },
+  "pilar_b_der": {
+    "label": "Pilar central derecho",
+    "zone": "body"
+  },
+  "puerta_del_der": {
+    "label": "Puerta delantera derecha",
+    "zone": "body"
+  },
+  "vidrio_del_der": {
+    "label": "Cristal de puerta delantera derecha",
+    "zone": "body"
+  },
+  "manija_del_der": {
+    "label": "Manija delantera derecha",
+    "zone": "safety"
+  },
+  "espejo_der": {
+    "label": "Retrovisor derecho",
+    "zone": "safety"
+  },
+  "puerta_tras_der": {
+    "label": "Puerta trasera derecha",
+    "zone": "body"
+  },
+  "vidrio_tras_der": {
+    "label": "Cristal de puerta trasera derecha",
+    "zone": "body"
+  },
+  "manija_tras_der": {
+    "label": "Manija trasera derecha",
+    "zone": "safety"
+  },
+  "plataforma": {
+    "label": "Plataforma y piso",
+    "zone": "transmission"
+  },
+  "neumatico_del_izq": {
+    "label": "Neumático delantero izquierdo",
+    "zone": "steering"
+  },
+  "aro_del_izq": {
+    "label": "Aro delantero izquierdo",
+    "zone": "steering"
+  },
+  "disco_del_izq": {
+    "label": "Disco de freno delantero izquierdo",
+    "zone": "safety"
+  },
+  "pinza_del_izq": {
+    "label": "Pinza de freno delantera izquierda",
+    "zone": "safety"
+  },
+  "suspension_del_izq": {
+    "label": "Suspensión delantera izquierda",
+    "zone": "steering"
+  },
+  "neumatico_tras_izq": {
+    "label": "Neumático trasero izquierdo",
+    "zone": "steering"
+  },
+  "aro_tras_izq": {
+    "label": "Aro trasero izquierdo",
+    "zone": "steering"
+  },
+  "disco_tras_izq": {
+    "label": "Disco de freno trasero izquierdo",
+    "zone": "safety"
+  },
+  "pinza_tras_izq": {
+    "label": "Pinza de freno trasera izquierda",
+    "zone": "safety"
+  },
+  "suspension_tras_izq": {
+    "label": "Suspensión trasera izquierda",
+    "zone": "steering"
+  },
+  "neumatico_del_der": {
+    "label": "Neumático delantero derecho",
+    "zone": "steering"
+  },
+  "aro_del_der": {
+    "label": "Aro delantero derecho",
+    "zone": "steering"
+  },
+  "disco_del_der": {
+    "label": "Disco de freno delantero derecho",
+    "zone": "safety"
+  },
+  "pinza_del_der": {
+    "label": "Pinza de freno delantera derecha",
+    "zone": "safety"
+  },
+  "suspension_del_der": {
+    "label": "Suspensión delantera derecha",
+    "zone": "steering"
+  },
+  "neumatico_tras_der": {
+    "label": "Neumático trasero derecho",
+    "zone": "steering"
+  },
+  "aro_tras_der": {
+    "label": "Aro trasero derecho",
+    "zone": "steering"
+  },
+  "disco_tras_der": {
+    "label": "Disco de freno trasero derecho",
+    "zone": "safety"
+  },
+  "pinza_tras_der": {
+    "label": "Pinza de freno trasera derecha",
+    "zone": "safety"
+  },
+  "suspension_tras_der": {
+    "label": "Suspensión trasera derecha",
+    "zone": "steering"
+  },
+  "deposito": {
+    "label": "Depósito de combustible",
+    "zone": "transmission"
+  },
+  "escape": {
+    "label": "Línea de escape y silenciador",
+    "zone": "transmission"
+  },
+  "caja": {
+    "label": "Caja de cambios",
+    "zone": "transmission"
+  },
+  "vano": {
+    "label": "Revestimiento del compartimento",
+    "zone": "engine"
+  },
+  "radiador": {
+    "label": "Radiador y ventiladores",
+    "zone": "engine"
+  },
+  "motor": {
+    "label": "Bloque del motor",
+    "zone": "engine"
+  },
+  "cubierta": {
+    "label": "Cubierta del motor",
+    "zone": "engine"
+  },
+  "bateria": {
+    "label": "Batería de 12 V",
+    "zone": "electrical"
+  },
+  "filtro": {
+    "label": "Filtro y conducto de admisión",
+    "zone": "engine"
+  },
+  "refrigerante": {
+    "label": "Depósito y mangueras de refrigerante",
+    "zone": "engine"
+  },
+  "maletero": {
+    "label": "Revestimiento del baúl",
+    "zone": "body"
+  },
+  "repuesto": {
+    "label": "Rueda de repuesto",
+    "zone": "body"
+  },
+  "piso_baul": {
+    "label": "Piso extraíble del baúl",
+    "zone": "body"
+  },
+  "asiento_izq": {
+    "label": "Asiento del conductor",
+    "zone": "interior"
+  },
+  "asiento_der": {
+    "label": "Asiento del pasajero",
+    "zone": "interior"
+  },
+  "asiento_trasero": {
+    "label": "Asiento trasero",
+    "zone": "interior"
+  },
+  "tablero": {
+    "label": "Tablero y guantera",
+    "zone": "interior"
+  },
+  "instrumentos": {
+    "label": "Cuadro de instrumentos",
+    "zone": "electrical"
+  },
+  "volante": {
+    "label": "Volante y columna de dirección",
+    "zone": "interior"
+  },
+  "pantalla": {
+    "label": "Pantalla central",
+    "zone": "electrical"
+  },
+  "consola": {
+    "label": "Consola central y selector",
+    "zone": "interior"
+  },
+  "pedales": {
+    "label": "Pedales",
+    "zone": "interior"
+  }
+}

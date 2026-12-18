@@ -19,7 +19,7 @@ from app.modules.inspections.schemas.inspection import (
     TemplateInput,
     TemplateView,
 )
-from app.modules.inspections.twin import mapped, model_key
+from app.modules.inspections.twin import mapped, model_key, part_matches
 from app.modules.payments.services.payment import capture_request
 from app.modules.storage.models.evidence import Evidence
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
@@ -134,9 +134,10 @@ async def view_inspection(db: AsyncSession, inspection: Inspection) -> Inspectio
     template = await db.get(InspectionTemplate, inspection.template_id)
     report = await get_latest_report(db, inspection.id) if inspection.status == "submitted" else None
     info = with_recommendations(VehicleIntelligence.model_validate(inspection.vehicle_intelligence)) if inspection.vehicle_intelligence else None
+    visual_model = inspection.twin_model or model_key(inspection.vehicle_class_name)
     return InspectionView(
         id=inspection.id, booking_id=inspection.booking_id, status=inspection.status, revision=inspection.revision,
-        model_key=inspection.twin_model or model_key(inspection.vehicle_class_name),
+        model_key=visual_model, supports_part_links=visual_model == "sedan-v1",
         live_field=inspection.live_field if inspection.status == "draft" else None,
         template=template_view(template), answers=inspection.answers, notes=inspection.notes,
         vin=inspection.vin, odometer_km=inspection.odometer_km,
@@ -170,22 +171,26 @@ async def validate_links(db: AsyncSession, inspection: Inspection, answers: dict
 async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpdate, actor_id: UUID) -> Inspection:
     inspection = editable_inspection(access, data.revision)
     template = await db.get(InspectionTemplate, inspection.template_id)
-    fields = {field["key"]: field["kind"] for field in template.fields}
+    fields = {field["key"]: field for field in template.fields}
+    visual_model = inspection.twin_model or model_key(inspection.vehicle_class_name)
     answers = dict(inspection.answers)
     for key, answer in data.answers.items():
-        if key not in fields or (answer is not None and not valid_answer(fields[key], answer.value)):
+        if key not in fields or (answer is not None and not valid_answer(fields[key]["kind"], answer.value)):
             raise HTTPException(422, detail={"code": "CHECKLIST_ANSWER_INVALID", "field": key})
         if answer is None:
             answers.pop(key, None)
         else:
             updated = answer.model_dump(mode="json")
             previous = answers.get(key, {})
-            for prop in ("severity", "recommendation", "evidence_ids"):
+            for prop in ("severity", "recommendation", "evidence_ids", "part_id"):
                 if prop not in answer.model_fields_set and prop in previous:
                     updated[prop] = previous[prop]
-            if fields[key] != "check" or answer.value != "fail":
+            if fields[key]["kind"] != "check" or answer.value != "fail":
                 updated.pop("severity", None)
                 updated.pop("recommendation", None)
+                updated.pop("part_id", None)
+            elif updated.get("part_id") and not part_matches(visual_model, fields[key], updated["part_id"]):
+                raise HTTPException(422, detail={"code": "INSPECTION_PART_INVALID", "field": key})
             answers[key] = updated
     await validate_links(db, inspection, answers)
     if "live_field" in data.model_fields_set:

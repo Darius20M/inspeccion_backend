@@ -68,6 +68,7 @@ class Answer(Input):
     note: Observation | None = None
     severity: Literal["minor", "moderate", "critical"] | None = None
     recommendation: Observation | None = None
+    part_id: FieldKey | None = None
     evidence_ids: list[UUID] = Field(default_factory=list, max_length=MAX_EVIDENCE)
 
     @model_validator(mode="after")
@@ -104,6 +105,7 @@ class SubmitInspection(Input):
 class InspectionView(BaseModel):
     model_key: str | None = None
     mapping_version: int = 1
+    supports_part_links: bool = False
     live_field: str | None = None
     id: UUID
     booking_id: UUID

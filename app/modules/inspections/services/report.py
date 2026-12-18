@@ -35,6 +35,7 @@ from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import photo_key, unavailable_storage
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
 from app.modules.vehicles.services.intelligence_data import related_findings, with_recommendations
+from app.modules.inspections.twin import SEDAN_PARTS
 
 CHECK_LABELS = {"pass": "Conforme", "fail": "Requiere atención", "not_applicable": "No aplica"}
 MAX_REPORT_ATTEMPTS = 6
@@ -210,6 +211,9 @@ def build_report(
             severity = {"minor": "Leve", "moderate": "Moderada", "critical": "Crítica"}.get(answer.get("severity"))
             if severity:
                 add_line(f"Gravedad: {severity}")
+            part = SEDAN_PARTS.get(answer.get("part_id"))
+            if part:
+                add_line(f'Pieza: {part["label"]}')
             if answer.get("recommendation"):
                 add_line(f'Recomendación: {answer["recommendation"]}')
             refs = [str(n) for n, photo in enumerate(photos, 1) if str(photo.id) in answer.get("evidence_ids", [])]

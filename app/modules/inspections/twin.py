@@ -1,7 +1,16 @@
 """Immutable V1 mapping for legacy templates. New templates persist their mapping."""
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
 from typing import Literal
 from unicodedata import normalize
+
+SEDAN_PARTS = json.loads(Path(__file__).with_name("sedan_s4_parts.json").read_text(encoding="utf-8"))
+
+
+def part_matches(model: str | None, field: dict, part: str) -> bool:
+    definition = SEDAN_PARTS.get(part) if model == "sedan-v1" else None
+    return bool(definition and definition["zone"] in mapped(field)["zones"])
 
 System = Literal["engine", "steering", "transmission", "interior", "safety", "electrical", "body", "general"]
 SYSTEM_KEYS = {
