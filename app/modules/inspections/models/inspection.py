@@ -48,6 +48,9 @@ class Inspection(Base):
     vehicle_class_name: Mapped[str] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(12))
     revision: Mapped[int]
+    twin_model: Mapped[str | None] = mapped_column(String(48))
+    progress_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    live_field: Mapped[str | None] = mapped_column(String(40))
     answers: Mapped[dict] = mapped_column(JSONB)
     notes: Mapped[str | None] = mapped_column(String(2000))
     vin: Mapped[str | None] = mapped_column(String(17))

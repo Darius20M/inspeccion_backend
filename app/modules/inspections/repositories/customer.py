@@ -50,6 +50,7 @@ async def active_reservations(db: AsyncSession, user_id: UUID):
             CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
             ProviderRate.modality,
             VehicleModel.photo_key,
+            Inspection.revision.label("inspection_revision"),
             Inspection.status.label("inspection_status"),
             case((in_progress, Inspection.started_at), else_=func.coalesce(
                 BookingJourney.arrived_at, BookingJourney.departed_at, Booking.confirmed_at,

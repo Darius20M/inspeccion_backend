@@ -8,7 +8,7 @@ from pydantic import (
 
 from app.modules.users.phone import normalize_phone
 
-Password = Annotated[str, StringConstraints(min_length=12, max_length=128)]
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
 ExistingPassword = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 OTP = Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 Opaque = Annotated[str, StringConstraints(min_length=32, max_length=160)]

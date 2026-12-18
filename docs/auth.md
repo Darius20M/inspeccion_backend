@@ -4,7 +4,7 @@ El contrato usa el prefijo `/api/v1`. Las rutas de autenticación, identidad, em
 
 ## Registro y verificación
 
-Envía `POST /auth/register` con `full_name`, `email`, `password1`, `password2` y `account_type`. Al crear, restablecer o cambiar una contraseña, ambas entradas son obligatorias, deben coincidir y tener entre 12 y 128 caracteres.
+Envía `POST /auth/register` con `full_name`, `email`, `password1`, `password2` y `account_type`. Al crear, restablecer o cambiar una contraseña, ambas entradas son obligatorias, deben coincidir y tener entre 8 y 128 caracteres.
 
 | `account_type` | Resultado |
 | --- | --- |

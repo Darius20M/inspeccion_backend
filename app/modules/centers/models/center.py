@@ -15,6 +15,7 @@ class Center(Base):
     name: Mapped[str] = mapped_column(String(120))
     address: Mapped[str] = mapped_column(String(240))
     entrance_instructions: Mapped[str | None] = mapped_column(String(240))
+    public_entrance_instructions: Mapped[str | None] = mapped_column(String(240))
     latitude: Mapped[float]
     longitude: Mapped[float]
     capacity: Mapped[int]

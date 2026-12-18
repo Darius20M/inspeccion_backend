@@ -220,7 +220,18 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     with ThreadPoolExecutor(max_workers=1) as pool, client.websocket_connect("/api/v1/customer/realtime") as socket:
         socket.send_json({"type": "authenticate", "ticket": ticket})
         assert pool.submit(socket.receive_json).result(timeout=7) == initial
-        submitted = expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"]))
+        finding = {"value": "fail", "note": "Observación <literal>", "severity": "critical",
+                   "recommendation": "Revisar", "evidence_ids": [grant["evidence_id"]]}
+        for invalid in ([str(uuid4())], [grant["evidence_id"]] * 2):
+            assert call(client, endpoint, {"revision": 2, "answers": {"brakes": {**finding, "evidence_ids": invalid}}},
+                        method="PATCH", auth=actor["team"]).status_code == 422
+        updated = expect(call(client, endpoint, {"revision": 2, "live_field": "brakes",
+                         "answers": {"brakes": finding}}, method="PATCH", auth=actor["team"]))
+        snapshot = pool.submit(socket.receive_json).result(timeout=7)
+        assert snapshot["reservations"][0]["inspection_revision"] == updated["revision"] == 3
+        assert "critical" not in str(snapshot) and grant["evidence_id"] not in str(snapshot)
+        assert call(client, evidence, method="DELETE", auth=actor["team"]).status_code == 409
+        submitted = expect(call(client, endpoint + "/submit", {"revision": 3}, auth=actor["team"]))
         delivered = pool.submit(socket.receive_json).result(timeout=7)
     assert delivered["reservations"] == []
     assert delivered["published_reports"] == [{
@@ -230,9 +241,9 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert expect(call(client, active_state, method="GET", auth=actor["outsider"]))["published_reports"] == []
     customer_report = expect(call(client, f"/bookings/{booking['id']}/inspection", method="GET", auth=actor["customer"]))
     assert customer_report == submitted
-    assert customer_report["answers"]["brakes"] == {"value": "pass", "note": "Observación <literal>"}
+    assert customer_report["answers"]["brakes"] == finding
     assert submitted["status"] == "submitted" and submitted["report_status"] == "pending"
-    assert expect(call(client, endpoint + "/submit", {"revision": 2}, auth=actor["team"])) == submitted
+    assert expect(call(client, endpoint + "/submit", {"revision": 3}, auth=actor["team"])) == submitted
     assert call(client, endpoint, {"revision": 3, "notes": "alteración"},
                 method="PATCH", auth=actor["team"]).status_code == 409
     assert call(client, endpoint, {"revision": 3, "vin": None, "odometer_km": None},
@@ -288,7 +299,8 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     pdf = PdfReader(BytesIO(binary))
     assert pdf.metadata.author == "CHEQUEAO"
     text = "".join(page.extract_text() for page in pdf.pages)
-    assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text
+    assert "Gravedad: Crítica" in text and "Evidencias: Foto 1" in text and "Revisar" in text
+    assert "Frenos: Requiere atención" in text and "Kilometraje: 42100" in text and "<literal>" in text
     assert "VIN: JM3KFACM9L0123456" in text and "Kilometraje observado: 42100 km" in text
     assert "Inteligencia vehicular" in text and "Mazda CX-5 2020" in text
     assert sum(len(page.images) for page in pdf.pages) >= 2  # Brand and customer evidence.
@@ -458,6 +470,23 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     published = expect(call(client, f"/bookings/{rated_booking}/inspection", auth=evaluator, method="GET"))
     assert published["id"] == delivered["id"] and published["status"] == "submitted"
     assert expect(call(client, summary_path, auth=actor["busy"], method="GET")) == empty_summary
+    public_path = f"/providers/{local['provider_id']}/profile"
+    public = expect(call(client, public_path, method="GET"))
+    assert public["completed_inspections"] == 1
+    assert public["rating_count"] == 1 and public["recent_reviews"] == []
+
+    review_data = {"stars": saved["stars"], "comment": saved["comment"]}
+    assert call(client, rating_path, {**review_data, "publish_comment": True, "comment": "cliente@example.com"},
+                auth=customer, method="PUT").status_code == 422
+    assert call(client, rating_path, {**review_data, "publish_comment": True},
+                auth=actor["outsider"], method="PUT").status_code == 404
+    assert expect(call(client, rating_path, {**review_data, "publish_comment": True},
+                       auth=customer, method="PUT"))["publish_comment"] is True
+    [review] = expect(call(client, public_path, method="GET"))["recent_reviews"]
+    assert review == {"stars": saved["stars"], "comment": saved["comment"], "date": saved["created_at"][:10]}
+    assert expect(rate(saved["stars"]))["publish_comment"] is True
+    expect(call(client, rating_path, {**review_data, "publish_comment": False}, auth=customer, method="PUT"))
+    assert expect(call(client, public_path, method="GET"))["recent_reviews"] == []
 
 
 def test_independent_booking_can_be_inspected_by_its_assigned_provider(dispatch_market, fake_storage, monkeypatch):

@@ -77,14 +77,16 @@ async def calendar_probes(
 ) -> list[tuple[datetime, UUID, UUID | None]]:
     if not times:
         return []
-    rows = await search.candidate_rows(db, data, slot, provider_id, center_id, company_only=data.company_only)
+    rows = await search.candidate_rows(db, data, slot, provider_id, center_id, company_only=data.company_only,
+                                       enforce_home_coverage=rules.enforce_home_coverage)
     automatic = data.channel == "automatic"
     providers = [row for row in rows if (automatic and slot.modality == "home") or within_band(row[3].base_minor, rules)]
     if not providers:
         return []
     schedules = {}
     for provider, *_ in providers:
-        if slot.modality == "home" and provider.evaluator_id is not None and provider.accept_any_request:
+        if (not rules.enforce_home_coverage and slot.modality == "home"
+                and provider.evaluator_id is not None and provider.accept_any_request):
             schedules[provider.id] = [(None, provider.evaluator_id)]
             continue
         query = eligible_evaluator_schedules(provider, capabilities=sorted(rules.required_technician_capabilities))

@@ -14,6 +14,7 @@ def center_view(row: Center, ids: list[UUID], *, public: bool = False) -> Center
     return CenterView(
         id=row.id, provider_id=row.provider_id, name=row.name, address=row.address,
         entrance_instructions=None if public else row.entrance_instructions,
+        public_entrance_instructions=row.public_entrance_instructions,
         latitude=row.latitude, longitude=row.longitude, capacity=row.capacity, hours=row.hours,
         service_type_ids=ids, active=row.active,
     )
@@ -47,8 +48,9 @@ async def save_center(
         db.add(row)
         await db.flush()
     else:
-        if "entrance_instructions" not in data.model_fields_set:
-            values.pop("entrance_instructions")
+        for instructions in ("entrance_instructions", "public_entrance_instructions"):
+            if instructions not in data.model_fields_set:
+                values.pop(instructions)
         for name, value in values.items():
             setattr(row, name, value)
         await db.execute(delete(CenterService).where(CenterService.center_id == row.id))

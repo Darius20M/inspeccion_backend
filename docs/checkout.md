@@ -52,6 +52,28 @@ Los pesos y porcentajes se expresan en puntos básicos. La banda del marketplace
 
 Para habilitar **En centro**, publica una política `center` por mercado, servicio y categoría de vehículo. El proveedor también debe publicar su tarifa para esa combinación y tener un local activo que ofrezca el servicio, con personal y horario disponibles. Una tarifa para sedán cubre esa categoría. Para admitir SUV, configura también `suv`. La cotización inmediata y la programada toman la tarifa del proveedor.
 
+## Tarifas piloto del mercado nacional
+
+El entorno de pruebas de CHEQUEAO usa un mercado activo `DO/republica-dominicana` en DOP y asistencia según la ubicación de cada solicitud. Las 18 políticas de Inspección precompra cubren nueve categorías y las modalidades a domicilio y en local. Cada precio base aplica a ambas modalidades como referencia. En local, la cotización usa la tarifa publicada por el proveedor dentro de la banda permitida.
+
+| Categoría | Base piloto en RD$ |
+| --- | ---: |
+| Hatchback | 2,300 |
+| Sedán | 2,500 |
+| Familiar | 2,700 |
+| Deportivo | 3,500 |
+| Miniván | 3,500 |
+| Utilitario | 4,000 |
+| Pickup | 4,500 |
+| Furgoneta | 4,500 |
+| SUV | 5,000 |
+
+- Cargo de servicio de RD$120, comisión del 15% sobre la evaluación y banda del ±20% para las tarifas publicadas por proveedores. El escaneo opcional cuesta RD$30.
+- A domicilio se incluyen 2 km y se cobran RD$70 por kilómetro adicional. La asignación automática usa una referencia de 4 km para fijar el total antes de confirmar. En contratación directa se usa la ruta efectiva. En local el desplazamiento cuesta RD$0.
+- El procesamiento simulado aplica 3% más RD$0.50, absorbidos por la plataforma. El piloto tiene impuestos y penalidad de cancelación en cero. La evaluación dura 60 minutos.
+- Las rondas de búsqueda usan 10, 20 y 40 km. Con `enforce_home_coverage: true`, los candidatos a domicilio necesitan base operativa, cobertura vial y horario. Los independientes que reciben ofertas inmediatas también deben estar en línea y dentro de su radio de búsqueda desde su posición actual.
+- Las políticas se almacenan por mercado, servicio, vehículo y modalidad. La carga inicial de desarrollo queda registrada como publicación del sistema. Un administrador publica versiones posteriores por la API administrativa. Las tarifas del piloto se aplican a preautorizaciones simuladas.
+
 ## Estimación y métodos de pago
 
 `POST /checkout-base-estimate` recibe los criterios de búsqueda y devuelve la tarifa base del mercado en unidades menores. Para la precompra SUV a domicilio en Santo Domingo, `SANTO_DOMINGO_HOME_SUV_BASE_MINOR=500000` permite mostrar RD$5,000 antes de publicar la política de contratación. Una política publicada tiene prioridad. El total reservable requiere una cotización vigente con disponibilidad.
@@ -69,6 +91,8 @@ El resumen de checkout incluye la categoría del vehículo y, cuando hay un pago
 `GET /me/activity-checkouts/{id}/payment/receipt` devuelve un comprobante PDF de prueba tras un cobro o un cargo de cancelación. El comprobante incluye el reembolso cuando consta en el registro. Para pagos autorizados o liberados sin cobro, el endpoint devuelve `409 PAYMENT_RECEIPT_UNAVAILABLE`.
 
 ## Cotizar y confirmar
+
+Una solicitud automática puede cotizarse y preautorizarse aunque aún no haya candidatos. A domicilio usa el total de la política vigente y en local muestra un máximo calculado con la banda publicada. El trabajador vuelve a buscar dentro del plazo de la solicitud y solo envía ofertas que cumplen la cobertura, el horario y el importe autorizado. Si la búsqueda vence, libera la preautorización. Al seleccionar un proveedor específico, la app ofrece pasar a asignación automática cuando ese proveedor no está disponible.
 
 ### Directorio para reserva directa
 

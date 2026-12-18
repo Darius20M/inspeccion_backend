@@ -51,14 +51,16 @@ async def rating_recipient(db: AsyncSession, booking_id: UUID, customer_id: UUID
 
 
 def rating_view(rating: InspectionRating) -> InspectionRatingView:
-    return InspectionRatingView(stars=rating.stars, comment=rating.comment, created_at=rating.created_at.astimezone(UTC))
+    return InspectionRatingView(stars=rating.stars, comment=rating.comment,
+                                publish_comment=rating.publish_comment, created_at=rating.created_at.astimezone(UTC))
 
 
 async def submit_rating(db: AsyncSession, booking_id: UUID, customer_id: UUID, data: InspectionRatingInput):
     evaluator_id = await rating_recipient(db, booking_id, customer_id)
     statement = (
         insert(InspectionRating)
-        .values(booking_id=booking_id, evaluator_id=evaluator_id, stars=data.stars, comment=data.comment, created_at=now())
+        .values(booking_id=booking_id, evaluator_id=evaluator_id, stars=data.stars, comment=data.comment,
+                publish_comment=data.publish_comment, created_at=now())
         .on_conflict_do_nothing(index_elements=[InspectionRating.booking_id])
         .returning(InspectionRating)
     )
@@ -66,9 +68,11 @@ async def submit_rating(db: AsyncSession, booking_id: UUID, customer_id: UUID, d
     if created is not None:
         audit(db, "inspection_rating_submitted", customer_id, booking_id)
         return rating_view(created), True
-    existing = await db.get_one(InspectionRating, booking_id)
+    existing = await db.get_one(InspectionRating, booking_id, with_for_update=True)
     if (existing.stars, existing.comment) != (data.stars, data.comment):
         raise HTTPException(409, detail={"code": "INSPECTION_RATING_ALREADY_SUBMITTED"})
+    if "publish_comment" in data.model_fields_set:
+        existing.publish_comment = data.publish_comment
     return rating_view(existing), False
 
 

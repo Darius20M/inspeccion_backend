@@ -173,6 +173,8 @@ async def remove_evidence(db: AsyncSession, access: InspectionAccess, evidence_i
     if evidence is None or evidence.inspection_id != inspection.id:
         raise HTTPException(404, detail={"code": "EVIDENCE_NOT_FOUND"})
     if evidence.status != "removed":
+        if any(str(evidence.id) in answer.get("evidence_ids", []) for answer in inspection.answers.values()):
+            raise HTTPException(409, detail={"code": "EVIDENCE_LINKED"})
         evidence.status = "removed"
         evidence.cleanup_at = max(evidence.upload_expires_at, now()) + timedelta(seconds=2)
         audit(db, "inspection_evidence_removed", actor_id, evidence.id)

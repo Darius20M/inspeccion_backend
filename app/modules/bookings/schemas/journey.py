@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.inspections.twin import System
 from app.modules.auth.schemas.authentication import Input
 from app.modules.bookings.journey_status import JourneyStatus
 from app.modules.eligibility.schemas.coverage import Coordinates
@@ -41,7 +42,20 @@ class JourneyRouteView(BaseModel):
     points: list[Coordinates]
 
 
+class ZoneProgress(BaseModel):
+    key: System
+    recorded: int
+    total: int
+    zones: list[System]
+
+
 class JourneyInspectionProgress(BaseModel):
+    revision: int
+    updated_at: datetime
+    mapping_version: int
+    model_key: str | None
+    systems: list[ZoneProgress]
+    active_system: System | None
     recorded: int
     total: int
 

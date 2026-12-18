@@ -19,7 +19,7 @@ class CheckoutPolicy(Base):
     version: Mapped[int]
     rules: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    created_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
 
     __table_args__ = (
         UniqueConstraint("market_id", "service_type_id", "vehicle_class_id", "modality", "version",

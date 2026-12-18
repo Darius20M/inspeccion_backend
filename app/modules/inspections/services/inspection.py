@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
-from app.modules.bookings.services.journey import read_journey
+from app.modules.bookings.services.journey import notify_progress, read_journey
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
 from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
@@ -19,6 +19,7 @@ from app.modules.inspections.schemas.inspection import (
     TemplateInput,
     TemplateView,
 )
+from app.modules.inspections.twin import mapped, model_key
 from app.modules.payments.services.payment import capture_request
 from app.modules.storage.models.evidence import Evidence
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
@@ -30,7 +31,7 @@ CHECK_VALUES = {"pass", "fail", "not_applicable"}
 
 def template_view(template: InspectionTemplate) -> TemplateView:
     return TemplateView(id=template.id, service_type_id=template.service_type_id, version=template.version,
-                        title=template.title, fields=template.fields, required_photos=template.required_photos)
+                        title=template.title, fields=[mapped(f) for f in template.fields], required_photos=template.required_photos)
 
 
 async def current_template(db: AsyncSession, service_id: UUID) -> InspectionTemplate:
@@ -49,10 +50,10 @@ async def publish_template(db: AsyncSession, service_id: UUID, data: TemplateInp
     latest = await db.scalar(select(InspectionTemplate).where(
         InspectionTemplate.service_type_id == service_id, InspectionTemplate.current.is_(True),
     ))
-    fields = data.model_dump(mode="json")["fields"]
+    fields = [mapped(f) for f in data.model_dump(mode="json")["fields"]]
     version = 1
     if latest is not None:
-        if (latest.title, latest.fields, latest.required_photos) == (data.title, fields, data.required_photos):
+        if (latest.title, [mapped(f) for f in latest.fields], latest.required_photos) == (data.title, fields, data.required_photos):
             return template_view(latest)
         version = latest.version + 1
         latest.current = False
@@ -103,7 +104,7 @@ async def start_inspection(db: AsyncSession, access: InspectionAccess, actor_id:
     ) or {}
     inspection = Inspection(
         booking_id=record.booking.id, template_id=template.id, service_name=service.name,
-        vehicle_class_name=vehicle.name, status="draft", answers={}, revision=1, started_at=timestamp,
+        twin_model=model_key(vehicle.code, vehicle.name), vehicle_class_name=vehicle.name, status="draft", answers={}, revision=1, started_at=timestamp,
         vin=checkout_details.get("vin"), vehicle_intelligence=checkout_details.get("vehicle_intelligence"),
         customer_vehicle_details=checkout_details.get("vehicle_details"),
     )
@@ -135,6 +136,8 @@ async def view_inspection(db: AsyncSession, inspection: Inspection) -> Inspectio
     info = with_recommendations(VehicleIntelligence.model_validate(inspection.vehicle_intelligence)) if inspection.vehicle_intelligence else None
     return InspectionView(
         id=inspection.id, booking_id=inspection.booking_id, status=inspection.status, revision=inspection.revision,
+        model_key=inspection.twin_model or model_key(inspection.vehicle_class_name),
+        live_field=inspection.live_field if inspection.status == "draft" else None,
         template=template_view(template), answers=inspection.answers, notes=inspection.notes,
         vin=inspection.vin, odometer_km=inspection.odometer_km,
         vehicle_intelligence=info, customer_vehicle_details=inspection.customer_vehicle_details,
@@ -155,6 +158,15 @@ def valid_answer(kind: str, value: int | str) -> bool:
     return isinstance(value, str)
 
 
+async def validate_links(db: AsyncSession, inspection: Inspection, answers: dict):
+    links = {UUID(photo) for item in answers.values() for photo in item.get("evidence_ids", [])}
+    if links:
+        valid = await db.scalars(select(Evidence.id).where(
+            Evidence.inspection_id == inspection.id, Evidence.status == "verified", Evidence.id.in_(links)))
+        if set(valid) != links:
+            raise HTTPException(422, detail={"code": "INVALID_EVIDENCE_LINK"})
+
+
 async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpdate, actor_id: UUID) -> Inspection:
     inspection = editable_inspection(access, data.revision)
     template = await db.get(InspectionTemplate, inspection.template_id)
@@ -166,7 +178,21 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
         if answer is None:
             answers.pop(key, None)
         else:
-            answers[key] = answer.model_dump()
+            updated = answer.model_dump(mode="json")
+            previous = answers.get(key, {})
+            for prop in ("severity", "recommendation", "evidence_ids"):
+                if prop not in answer.model_fields_set and prop in previous:
+                    updated[prop] = previous[prop]
+            if fields[key] != "check" or answer.value != "fail":
+                updated.pop("severity", None)
+                updated.pop("recommendation", None)
+            answers[key] = updated
+    await validate_links(db, inspection, answers)
+    if "live_field" in data.model_fields_set:
+        if data.live_field is not None and data.live_field not in fields:
+            raise HTTPException(422, detail={"code": "INVALID_LIVE_FIELD"})
+        inspection.live_field = data.live_field
+    inspection.progress_at = now()
     inspection.answers = answers
     if "notes" in data.model_fields_set:
         inspection.notes = data.notes
@@ -186,6 +212,7 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
     if "odometer_km" in data.model_fields_set:
         inspection.odometer_km = data.odometer_km
     inspection.revision += 1
+    await notify_progress(db)
     audit(db, "inspection_draft_saved", actor_id, inspection.id)
     return inspection
 
@@ -210,6 +237,8 @@ async def submit_inspection(
     if inspection.vin and inspection.vehicle_intelligence is None:
         _, info = await lookup_intelligence(db, inspection.vin)
         inspection.vehicle_intelligence = info.model_dump(mode="json") if info else None
+    await validate_links(db, inspection, inspection.answers)
+    inspection.live_field = None
     await capture_request(db, access.record.request.id)
     timestamp = now()
     inspection.status = "submitted"

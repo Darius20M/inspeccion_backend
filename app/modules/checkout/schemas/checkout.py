@@ -75,6 +75,7 @@ class Rules(Input):
     included_meters: Annotated[int, Field(ge=0, le=200_000, strict=True)]
     per_km_minor: Annotated[int, Field(ge=0, le=MAX_TRAVEL_PER_KM_MINOR, strict=True)]
     automatic_billable_meters: Annotated[int, Field(ge=0, le=200_000, strict=True)]
+    enforce_home_coverage: bool = False
     tax_bps: Bps
     processing_bps: Bps
     processing_fixed_minor: Amount

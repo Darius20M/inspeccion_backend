@@ -67,8 +67,8 @@ async def find_policy(db: AsyncSession, data: SearchInput) -> tuple[CheckoutPoli
     return policy, Rules.model_validate(policy.rules)
 
 
-def service_slot(data: SearchInput, rules: Rules) -> ServiceSlot:
-    starts = data.starts_at or now() + timedelta(minutes=rules.now_lead_minutes)
+def service_slot(data: SearchInput, rules: Rules, *, starts_at: datetime | None = None) -> ServiceSlot:
+    starts = starts_at or data.starts_at or now() + timedelta(minutes=rules.now_lead_minutes)
     return ServiceSlot(starts_at=starts, service_type_id=data.service_type_id,
                        vehicle_class_id=data.vehicle_class_id, modality=data.modality,
                        destination=data.location if data.modality == "home" else None)
@@ -76,7 +76,8 @@ def service_slot(data: SearchInput, rules: Rules) -> ServiceSlot:
 
 async def candidate_rows(
     db: AsyncSession, data: SearchInput, slot: ServiceSlot, provider_id: UUID | None = None,
-    center_id: UUID | None = None, *, company_only: bool = False,
+    center_id: UUID | None = None, *, company_only: bool = False, enforce_home_coverage: bool = False,
+    excluded_provider_ids: set[UUID] | None = None,
 ):
     near = (data.location.latitude, data.location.longitude)
     query = priced_providers(slot).where(Provider.market_id == data.market_id)
@@ -84,13 +85,16 @@ async def candidate_rows(
         query = query.where(Provider.company_id.is_not(None))
     if provider_id is not None:
         query = query.where(Provider.id == provider_id)
+    if excluded_provider_ids:
+        query = query.where(Provider.id.not_in(excluded_provider_ids))
     if center_id is not None:
         query = query.where(Provider.id == select(Center.provider_id).where(Center.id == center_id).scalar_subquery())
     if slot.modality == "home":
         lat = HomeCoverage.latitude - near[0]
         lng = HomeCoverage.longitude - near[1]
+        covered = HomeCoverage.provider_id.is_not(None)
         query = query.outerjoin(HomeCoverage, HomeCoverage.provider_id == Provider.id).where(
-            or_(HomeCoverage.provider_id.is_not(None), Provider.accept_any_request.is_(True)),
+            covered if enforce_home_coverage else or_(covered, Provider.accept_any_request.is_(True)),
         ).order_by(lat * lat + lng * lng)
     else:
         lat = Center.latitude - near[0]
@@ -107,9 +111,13 @@ async def candidate_rows(
 async def load_candidates(
     db: AsyncSession, data: SearchInput, slot: ServiceSlot, rules: Rules, *,
     automatic: bool, provider_id: UUID | None = None, center_id: UUID | None = None, company_only: bool = False,
+    excluded_provider_ids: set[UUID] | None = None,
 ) -> list[Match]:
     near = (data.location.latitude, data.location.longitude)
-    rows = await candidate_rows(db, data, slot, provider_id, center_id, company_only=company_only)
+    rows = await candidate_rows(db, data, slot, provider_id, center_id, company_only=company_only,
+                                enforce_home_coverage=rules.enforce_home_coverage,
+                                excluded_provider_ids=excluded_provider_ids)
+    roaming = automatic and slot.modality == "home" and not rules.enforce_home_coverage
     if not rows:
         return []
     matching_ids = [row[0].id for row in rows]
@@ -137,7 +145,7 @@ async def load_candidates(
         basis = await candidate(
             db, slot, row, slot.starts_at, center_id, near=near,
             duration_minutes=rules.duration_minutes if automatic and slot.modality == "home" else None,
-            require_availability=not (automatic and slot.modality == "home"),
+            require_availability=not roaming, allow_unrestricted_coverage=not rules.enforce_home_coverage,
         )
         if basis is None:
             continue
@@ -179,7 +187,7 @@ async def load_candidates(
             continue
         available_count = sum(fits_weekly_hours(hours, basis.starts_at, basis.ends_at, market.timezone)
                               for hours in schedules)
-        if available_count == 0 and not (automatic and slot.modality == "home"):
+        if available_count == 0 and not roaming:
             continue
         warnings = []
         if automatic and slot.modality == "home":
@@ -252,7 +260,8 @@ async def search(
                                     provider_id=provider_id, center_id=center_id)
     await db.commit()
     ranked = await rank_matches(slot, rules, matches,
-                                restrict_radius=provider_id is None and (not automatic or slot.modality == "center"))
+                                restrict_radius=provider_id is None and (
+                                    not automatic or slot.modality == "center" or rules.enforce_home_coverage))
     return policy, rules, slot, ranked
 
 
@@ -299,7 +308,8 @@ async def preview(
     policy, rules, slot, matches = await search(
         db, customer_id, data, automatic=automatic, provider_id=data.provider_id, center_id=data.center_id,
     )
-    if not matches:
+    waiting = not matches and automatic and data.center_id is None
+    if not matches and not waiting:
         raise HTTPException(409, detail={"code": "NO_ELIGIBLE_PROVIDER"})
     await require_customer(db, customer_id)
     current, _ = await find_policy(db, data)
@@ -314,20 +324,29 @@ async def preview(
             raise HTTPException(409, detail={"code": "PROPOSAL_TERMS_UNAVAILABLE"})
         match.basis = replace(match.basis, base_minor=original.base_minor, rate_version=original.rate_version)
     prices = [price_match(rules, data, match, automatic=automatic, extras=data.extras) for match in matches]
-    price = max(prices, key=lambda item: item.total_minor)
+    if waiting:
+        # A center can quote within the published band. Authorize its upper bound explicitly.
+        base = rules.base_minor * (10_000 + rules.variation_bps) // 10_000 if data.modality == "center" else rules.base_minor
+        distance = rules.automatic_billable_meters if data.modality == "home" else 0
+        price = price_for_checkout(rules, (await db.get_one(Market, data.market_id)).currency, base, distance, data.extras)
+    else:
+        price = max(prices, key=lambda item: item.total_minor)
     details = data.model_dump(mode="json")
+    if waiting:
+        details["wait_for_candidates"] = True
     if data.meeting_address is None or data.modality != "home":
         details.pop("meeting_address", None)
     if data.vin is not None:
         details["vehicle_intelligence"] = await cached_intelligence(db, data.vin)
     if data.modality == "center" and automatic:
-        details["price_is_maximum"] = any(item.total_minor < price.total_minor for item in prices)
+        details["price_is_maximum"] = waiting or any(item.total_minor < price.total_minor for item in prices)
     details["extras"] = sorted(data.extras)
     if automatic and data.modality == "home":
         areas = dict.fromkeys((round(origin[0], 2), round(origin[1], 2)) for m in matches if (origin := m.basis.origin))
         details["map_areas"] = [{"latitude": lat, "longitude": lng} for lat, lng in areas]
     details["rules"] = policy.rules
-    ends_at = max(match.basis.ends_at for match in matches)
+    ends_at = max((match.basis.ends_at for match in matches),
+                  default=slot.starts_at + timedelta(minutes=rules.duration_minutes))
     details["duration_minutes"] = int((ends_at - slot.starts_at).total_seconds() // 60)
     details["location_options"] = [
         location_option(match).model_dump(mode="json") for match in matches
@@ -345,18 +364,28 @@ async def preview(
                           created_at=timestamp, expires_at=expires_at)
     db.add(quote)
     await db.flush()
-    for rank, (match, price) in enumerate(zip(matches, prices, strict=True)):
+    await store_offers(db, quote, slot, list(zip(matches, prices, strict=True)))
+    return quote, policy.version
+
+
+async def store_offers(
+    db: AsyncSession, quote: CheckoutQuote, slot: ServiceSlot, candidates: list[tuple[Match, PriceView]], *, first_rank: int = 0,
+    deadline: datetime | None = None,
+) -> None:
+    for rank, (match, price) in enumerate(candidates, start=first_rank):
         stored_price = Price(
             base_minor=price.base_minor, travel_minor=price.travel_minor, tax_minor=price.tax_minor,
-            total_minor=price.total_minor, distance_meters=match.distance_meters if data.modality == "home" else 0,
+            total_minor=price.total_minor, distance_meters=match.distance_meters if slot.modality == "home" else 0,
             service_minor=price.service_minor, extras_minor=sum(price.extras.values()),
         )
-        booking_quote = await store_quote(db, customer_id, slot, match.basis, stored_price.distance_meters,
-                                          price=stored_price, deadline=expires_at)
+        booking_quote = await store_quote(db, quote.customer_id, slot, match.basis, stored_price.distance_meters,
+                                          price=stored_price, deadline=deadline or quote.expires_at)
+        details = {"distance_meters": match.distance_meters, "origin": match.basis.origin,
+                   "criteria_warnings": match.criteria_warnings, "price": price.model_dump()}
+        if match.basis.center_id is not None and quote.details.get("wait_for_candidates"):
+            details["location_option"] = location_option(match).model_dump(mode="json")
         db.add(CheckoutOffer(
             checkout_id=quote.id, booking_quote_id=booking_quote.id, provider_id=match.basis.provider_id,
             rank=rank, radius_index=match.radius_index, status="queued",
-            details={"distance_meters": match.distance_meters, "origin": match.basis.origin,
-                     "criteria_warnings": match.criteria_warnings, "price": price.model_dump()},
+            details=details,
         ))
-    return quote, policy.version
