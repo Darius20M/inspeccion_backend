@@ -819,9 +819,9 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     assert receipt.status_code == 200 and receipt.headers["Content-Type"] == "application/pdf"
     assert receipt.headers["Cache-Control"] == "private, no-store"
     assert receipt.headers["Content-Language"] == "es"
-    assert receipt.headers["Content-Disposition"].startswith('attachment; filename="chequealo-pago-prueba-')
+    assert receipt.headers["Content-Disposition"].startswith('attachment; filename="chequeao-pago-prueba-')
     receipt_pdf = PdfReader(BytesIO(receipt.content))
-    assert receipt_pdf.metadata.author == "CHEQUEALO"
+    assert receipt_pdf.metadata.author == "CHEQUEAO"
     assert receipt_pdf.pages[0].images
     receipt_text = receipt_pdf.pages[0].extract_text()
     assert "Comprobante de pago de prueba" in receipt_text and "DOP 2,220.00" in receipt_text
@@ -829,7 +829,7 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     assert "Reembolsado" not in receipt_text
     english_receipt = call(client, receipt_path + "?language=en", auth=customer, method="GET")
     assert english_receipt.status_code == 200 and english_receipt.headers["Content-Language"] == "en"
-    assert english_receipt.headers["Content-Disposition"].startswith('attachment; filename="chequealo-test-payment-')
+    assert english_receipt.headers["Content-Disposition"].startswith('attachment; filename="chequeao-test-payment-')
     english_text = PdfReader(BytesIO(english_receipt.content)).pages[0].extract_text()
     assert "Test payment receipt" in english_text and "DOP 2,220.00" in english_text
     assert "Visa ending in 4242" in english_text and captured["reference"].upper() in english_text

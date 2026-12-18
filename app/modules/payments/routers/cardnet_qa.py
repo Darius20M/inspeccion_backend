@@ -85,7 +85,7 @@ async def launch_cardnet_qa(attempt_id: UUID, db: Database):
         raise HTTPException(404)
     attempt = await db.get(CardnetQAAttempt, attempt_id)
     if attempt is None or not qa.is_open(attempt):
-        return page("Sesión de prueba cerrada", "<p>Vuelve a CHEQUEALO para consultar el estado.</p>")
+        return page("Sesión de prueba cerrada", "<p>Vuelve a CHEQUEAO para consultar el estado.</p>")
     return page(
         "Preautorización de prueba",
         f'<form action="{HOSTED_CHECKOUT}" method="post"><input type="hidden" name="SESSION" value="{escape(attempt.session_id)}">'
@@ -98,4 +98,4 @@ async def return_cardnet_qa():
     # A browser redirect or posted fields never approve an authorization.
     if not qa.public_origin():
         raise HTTPException(404)
-    return page("Vuelve a CHEQUEALO", "<p>Cierra esta página y pulsa «Consultar resultado» en la app.</p>")
+    return page("Vuelve a CHEQUEAO", "<p>Cierra esta página y pulsa «Consultar resultado» en la app.</p>")

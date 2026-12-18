@@ -114,11 +114,11 @@ class Settings(BaseSettings):
     otp_ip_limit: int = Field(default=30, ge=1)
     mfa_challenge_seconds: int = Field(default=300, ge=30, le=900)
     mfa_setup_seconds: int = Field(default=600, ge=60, le=900)
-    totp_issuer: str = "CHEQUEALO"
+    totp_issuer: str = "CHEQUEAO"
     email_transport: Literal["smtp", "brevo"] = "smtp"
     brevo_api_key: SecretStr | None = None
     brevo_sender_email: EmailStr | None = None
-    brevo_sender_name: str = "CHEQUEALO"
+    brevo_sender_name: str = "CHEQUEAO"
     smtp_host: str | None = None
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_security: Literal["starttls", "ssl"] = "starttls"

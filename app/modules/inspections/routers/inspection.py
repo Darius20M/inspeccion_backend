@@ -127,7 +127,7 @@ async def inspection_report_file(inspection_id: UUID, db: Database, identity: Cu
     contents = await read_report_file(db, access)
     return Response(contents, media_type="application/pdf", headers={
         "Cache-Control": "private, no-store",
-        "Content-Disposition": f'attachment; filename="chequealo-{inspection_id}.pdf"',
+        "Content-Disposition": f'attachment; filename="chequeao-{inspection_id}.pdf"',
         "X-Content-Type-Options": "nosniff",
     })
 

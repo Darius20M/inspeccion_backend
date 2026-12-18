@@ -20,7 +20,7 @@ const codes = {
   EVALUATOR_DOCUMENT_UNAVAILABLE: 'No pudimos abrir el documento. Revisa la configuración de verificación.',
   ADMIN_ACCESS_REQUIREMENTS: 'La cuenta debe estar activa, con correo verificado y autenticador configurado.',
   SELF_STATUS_CHANGE_FORBIDDEN: 'Tu propio acceso se administra desde otra cuenta.',
-  APP_KEY_MISSING: 'Falta configurar la clave pública de CHEQUEALO en el servidor local.',
+  APP_KEY_MISSING: 'Falta configurar la clave pública de CHEQUEAO en el servidor local.',
   INVALID_APP_KEY: 'La clave de aplicación no coincide con la API configurada.',
   ORIGIN_NOT_ALLOWED: 'El origen del panel no está autorizado.',
   PAYMENT_PRIMARY_UNAVAILABLE: 'Habilita y configura la opción antes de seleccionarla como pasarela principal.',

@@ -179,7 +179,7 @@ def build_report(
     styles["Title"].textColor = colors.HexColor("#18181B")
     body = styles["BodyText"]
     story = [
-        PdfImage(str(BRAND_ASSETS / "chequealo-dark.png"), width=116, height=30, kind="proportional"),
+        PdfImage(str(BRAND_ASSETS / "chequeao-dark.png"), width=116, height=30, kind="proportional"),
         Spacer(1, 12),
         Paragraph("Informe de inspección vehicular", styles["Title"]),
     ]
@@ -229,7 +229,7 @@ def build_report(
 
     output = BytesIO()
     document = SimpleDocTemplate(output, pagesize=A4, title="Informe de inspección vehicular",
-                                 author="CHEQUEALO", leftMargin=48, rightMargin=48)
+                                 author="CHEQUEAO", leftMargin=48, rightMargin=48)
     document.build(story)
     result = output.getvalue()
     storage.write_object(report_key(report), result, "application/pdf")

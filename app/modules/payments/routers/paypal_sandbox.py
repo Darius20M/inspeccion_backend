@@ -66,7 +66,7 @@ async def return_from_paypal(
                                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     return HTMLResponse(
         '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-        '<title>CHEQUEALO</title><main><h1>Vuelve a CHEQUEALO</h1>'
+        '<title>CHEQUEAO</title><main><h1>Vuelve a CHEQUEAO</h1>'
         '<p>Abre la aplicación para consultar el estado de tu solicitud.</p></main></html>',
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},

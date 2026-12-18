@@ -3,8 +3,8 @@ import { AlertCircle, ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, C
 import { api, explain } from './api';
 
 export function Brand({ theme = 'dark' }) {
-  const src = theme === 'light' ? '/brand/chequealo-dark.png' : '/brand/chequealo.png';
-  return <img className="brand" src={src} alt="CHEQUEALO" />;
+  const src = theme === 'light' ? '/brand/chequeao-dark.png' : '/brand/chequeao.png';
+  return <img className="brand" src={src} alt="CHEQUEAO" />;
 }
 
 export function Button({ children, variant = 'secondary', busy, className = '', ...props }) {

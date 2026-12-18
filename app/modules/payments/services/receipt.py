@@ -20,15 +20,15 @@ def render_test_receipt(
     title = text("Comprobante de pago de prueba", "Test payment receipt")
     output = BytesIO()
     pdf = Canvas(output, pagesize=A4)
-    pdf.setTitle(f"{title} | CHEQUEALO")
-    pdf.setAuthor("CHEQUEALO")
+    pdf.setTitle(f"{title} | CHEQUEAO")
+    pdf.setAuthor("CHEQUEAO")
     width, height = A4
     left, right = 52, width - 52
     ink, muted = HexColor("#18181B"), HexColor("#55555C")
 
     pdf.setFillColor(ink)
     pdf.rect(0, height - 146, width, 146, fill=1, stroke=0)
-    pdf.drawImage(str(BRAND_ASSETS / "chequealo.png"), left, height - 60, width=116, height=30,
+    pdf.drawImage(str(BRAND_ASSETS / "chequeao.png"), left, height - 60, width=116, height=30,
                   preserveAspectRatio=True, anchor="w", mask="auto")
     pdf.setFillColor(HexColor("#FFFFFF"))
     pdf.setFont("Helvetica-Bold", 24)

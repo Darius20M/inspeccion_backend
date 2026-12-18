@@ -78,7 +78,7 @@ El cliente puede enviar un VIN de 17 caracteres a `POST /api/v1/vehicle-intellig
 
 Se reutilizan las consultas guardadas por VIN. Al cotizar se conserva la información disponible y el evaluador puede corregir el VIN al inspeccionar. Si lo introduce durante la inspección, el backend busca los datos al entregar. Cuando el servicio externo no responde, la reserva y el informe físico siguen su curso. La información incluida queda fijada en la inspección y se usa en la pantalla y el PDF.
 
-La sección muestra fuentes y fecha de consulta. Las fotografías seleccionadas corresponden a vehículos de prueba antes del impacto. El consumo estimado conserva los rangos disponibles. Las campañas y las reclamaciones corresponden al modelo, y los hallazgos vinculados solo emplean controles físicos identificables del checklist. Se sigue utilizando la inspección física para la puntuación de CHEQUEALO.
+La sección muestra fuentes y fecha de consulta. Las fotografías seleccionadas corresponden a vehículos de prueba antes del impacto. El consumo estimado conserva los rangos disponibles. Las campañas y las reclamaciones corresponden al modelo, y los hallazgos vinculados solo emplean controles físicos identificables del checklist. Se sigue utilizando la inspección física para la puntuación de CHEQUEAO.
 
 La migración `0031_vehicle_intelligence` añade la caché y los datos guardados en la inspección. Aplica `alembic upgrade head` antes de desplegar la API y los workers que generan el PDF.
 

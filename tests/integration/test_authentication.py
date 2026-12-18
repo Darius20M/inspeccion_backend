@@ -138,7 +138,7 @@ def test_registration_otp_and_roles(runtime):
     run(inspect)
 
     code = otp_for(messages, evaluator)
-    assert any(to == evaluator and f"Tu código de CHEQUEALO es {code}." in body for to, _, body in messages())
+    assert any(to == evaluator and f"Tu código de CHEQUEAO es {code}." in body for to, _, body in messages())
     registration_payload = {"email": evaluator, "code": code}
     assert call(client, "/auth/password-reset/confirm", {
         **registration_payload, "password1": "other valid password", "password2": "other valid password",
@@ -245,7 +245,7 @@ def test_totp_encryption_replay_recovery_and_switch(runtime, monkeypatch):
     token = login(client, email)["access_token"]
     setup = call(client, "/auth/mfa/setup", {"current_password": PASSWORD, "method": "totp"}, auth=token).json()
     generator = pyotp.parse_uri(setup["provisioning_uri"])
-    assert generator.issuer == "CHEQUEALO"
+    assert generator.issuer == "CHEQUEAO"
     current = now()
     monkeypatch.setattr(mfa, "now", lambda: current)
     confirmation = call(client, "/auth/mfa/setup/confirm", {

@@ -1,6 +1,6 @@
 # Contratación, asignación y pagos simulados
 
-CHEQUEALO ofrece asignación automática y selección directa. Cada modalidad admite una cita inmediata o programada, a domicilio o en un local. Los importes de la API se expresan en unidades menores de la moneda del mercado. Las fechas programadas requieren zona horaria u offset.
+CHEQUEAO ofrece asignación automática y selección directa. Cada modalidad admite una cita inmediata o programada, a domicilio o en un local. Los importes de la API se expresan en unidades menores de la moneda del mercado. Las fechas programadas requieren zona horaria u offset.
 
 ## Habilitar un entorno de prueba
 

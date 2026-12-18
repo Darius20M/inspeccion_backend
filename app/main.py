@@ -36,7 +36,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             get_engine.cache_clear()
 
 
-app = FastAPI(title="CHEQUEALO API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="CHEQUEAO API", version="0.1.0", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(api_router)
 

@@ -75,7 +75,7 @@ async def send_code(db: AsyncSession, user: User, challenge: AuthChallenge, ip: 
     challenge.code_hash = code_fingerprint(challenge, code)
     challenge.sent_at = now()
     await db.flush()
-    enqueue(db, user.email, EMAIL_SUBJECTS[challenge.purpose], f"Tu código de CHEQUEALO es {code}.",
+    enqueue(db, user.email, EMAIL_SUBJECTS[challenge.purpose], f"Tu código de CHEQUEAO es {code}.",
             challenge.expires_at, challenge)
 
 

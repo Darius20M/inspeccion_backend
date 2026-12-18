@@ -102,7 +102,7 @@ p {
   display: block;
   width: 150px;
   max-width: 100%;
-  aspect-ratio: 3.87;
+  aspect-ratio: 1828 / 502;
   object-fit: contain;
 }
 .button,

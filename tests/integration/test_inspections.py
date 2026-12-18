@@ -276,7 +276,7 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     download = call(client, file_endpoint, method="GET", auth=actor["customer"])
     assert download.status_code == 200 and download.content == binary
     assert download.headers["content-type"] == "application/pdf"
-    assert download.headers["content-disposition"].startswith('attachment; filename="chequealo-')
+    assert download.headers["content-disposition"].startswith('attachment; filename="chequeao-')
     assert download.headers["cache-control"] == "private, no-store"
     assert call(client, file_endpoint, method="GET", auth=actor["outsider"]).status_code == 404
     assert call(client, file_endpoint, method="GET", auth=actor["busy"]).status_code == 404
@@ -286,7 +286,7 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
     assert corrupted.status_code == 503 and corrupted.json()["code"] == "INSPECTION_STORAGE_UNAVAILABLE"
     fake_storage[report_object] = binary
     pdf = PdfReader(BytesIO(binary))
-    assert pdf.metadata.author == "CHEQUEALO"
+    assert pdf.metadata.author == "CHEQUEAO"
     text = "".join(page.extract_text() for page in pdf.pages)
     assert "Frenos: Conforme" in text and "Kilometraje: 42100" in text and "<literal>" in text
     assert "VIN: JM3KFACM9L0123456" in text and "Kilometraje observado: 42100 km" in text

@@ -111,14 +111,14 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
     : step === 'verify-email' ? 'Ingresa el código de seis dígitos enviado a ' + email.trim() + '.'
     : step === 'factor'
     ? challenge?.method === 'email' ? 'Ingresa el código que llegó a tu correo.' : 'Ingresa el código de tu aplicación de autenticación.'
-    : step === 'setup' ? 'CHEQUEALO requiere un autenticador para el acceso administrativo.' : step === 'activate'
+    : step === 'setup' ? 'CHEQUEAO requiere un autenticador para el acceso administrativo.' : step === 'activate'
       ? setup?.provisioning_uri ? 'Añade la clave a tu autenticador y confirma el código de seis dígitos.' : 'Verifica tu método de seguridad actual.'
       : 'Guárdalos en un lugar seguro. Cada código se puede usar una sola vez.';
   return <main className="auth-page">
     <div className="auth-visual">
       <Brand />
-      <div className="auth-orbit" aria-hidden="true"><i /><i /><i /><i /><div className="auth-emblem"><img src="/brand/chequealo-c.png" alt="" /></div></div>
-      <div className="auth-hero"><span className="auth-kicker"><ShieldCheck size={17} /> Administración de CHEQUEALO</span><strong>Control operativo<br />en un solo lugar.</strong></div>
+      <div className="auth-orbit" aria-hidden="true"><i /><i /><i /><i /><div className="auth-emblem"><img src="/brand/chequeao-c.png" alt="" /></div></div>
+      <div className="auth-hero"><span className="auth-kicker"><ShieldCheck size={17} /> Administración de CHEQUEAO</span><strong>Control operativo<br />en un solo lugar.</strong></div>
     </div>
     <div className="auth-main">
       <Button className="auth-theme" onClick={onTheme} aria-label="Cambiar tema">{theme === 'dark' ? 'Tema claro' : 'Tema oscuro'}</Button>

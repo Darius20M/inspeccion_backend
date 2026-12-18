@@ -9,7 +9,7 @@ services:
       BIND: 0.0.0.0
       PORT: 18112
       REVVY_API_TARGET: http://api:8000
-      REVVY_APP_KEY: ${REVVY_APP_KEY:?Provide the existing CHEQUEALO application key}
+      REVVY_APP_KEY: ${REVVY_APP_KEY:?Provide the existing CHEQUEAO application key}
     ports:
       - "127.0.0.1:18112:18112"
     networks: [backend]

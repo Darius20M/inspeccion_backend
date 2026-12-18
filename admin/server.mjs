@@ -79,4 +79,4 @@ async function handle(req, res) {
 }
 
 createServer((req, res) => { void handle(req, res).catch(() => issue(res, 400, 'INVALID_REQUEST')); })
-  .listen(port, process.env.BIND || '127.0.0.1', () => console.log('CHEQUEALO admin listo en el puerto ' + port));
+  .listen(port, process.env.BIND || '127.0.0.1', () => console.log('CHEQUEAO admin listo en el puerto ' + port));

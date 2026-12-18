@@ -42,7 +42,7 @@ def test_brevo_sends_a_transactional_message(settings, monkeypatch, provider_sta
     assert str(request.url) == "https://api.brevo.com/v3/smtp/email"
     assert request.headers["api-key"] == "test-key"
     assert json.loads(request.content) == {
-        "sender": {"email": "sender@example.com", "name": "CHEQUEALO"},
+        "sender": {"email": "sender@example.com", "name": "CHEQUEAO"},
         "to": [{"email": "recipient@example.com"}],
         "subject": "Verificación",
         "textContent": "Tu código es 123456.",
