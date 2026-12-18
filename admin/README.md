@@ -1,6 +1,6 @@
-# Revvy · Administración
+# CHEQUEALO · Administración
 
-Panel web de la misma API que usa Revvy. Por defecto, las operaciones administrativas requieren una cuenta de plataforma con correo verificado y autenticador TOTP. El formulario permite configurar el autenticador si la cuenta administrativa aún no lo tiene.
+Panel web de la misma API que usa CHEQUEALO. Por defecto, las operaciones administrativas requieren una cuenta de plataforma con correo verificado y autenticador TOTP. El formulario permite configurar el autenticador si la cuenta administrativa aún no lo tiene.
 
 Si la plataforma todavía no tiene un administrador, crea la primera cuenta con `docker compose exec api python -m app.commands.bootstrap_admin --email <correo-nuevo> --name <nombre>` desde la carpeta del backend en el servidor. El comando pide la contraseña sin guardarla en el historial. La cuenta verifica su correo y activa el autenticador desde el panel.
 

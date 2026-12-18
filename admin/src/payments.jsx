@@ -35,7 +35,7 @@ function RoutingForm({ value, onSaved }) {
       <form className="config-form" onSubmit={event => { event.preventDefault(); if (canSave && changed) setConfirm(true); }}>
         <label>Pasarela principal para tarjetas
           <select value={primary} onChange={event => setPrimary(event.target.value)}>
-            <option value={SIMULATED} disabled={!value.configured[SIMULATED]}>Simulador de Chequeao</option>
+            <option value={SIMULATED} disabled={!value.configured[SIMULATED]}>Simulador de CHEQUEALO</option>
             <option value={DLOCAL} disabled={!value.configured[DLOCAL] || !dlocal}>dLocal Go Sandbox</option>
           </select>
         </label>

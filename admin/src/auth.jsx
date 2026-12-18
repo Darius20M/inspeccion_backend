@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, ArrowUpRight, Eye, EyeOff, LockKeyhole, ShieldCheck, Fingerprint } from 'lucide-react';
+import { ArrowUpRight, Eye, EyeOff, LockKeyhole, ShieldCheck, Fingerprint } from 'lucide-react';
 import { acceptTokens, api, explain, forgetSession, request, ApiError } from './api';
 import { Alert, BackLink, Brand, Button } from './ui';
 
@@ -111,14 +111,14 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
     : step === 'verify-email' ? 'Ingresa el código de seis dígitos enviado a ' + email.trim() + '.'
     : step === 'factor'
     ? challenge?.method === 'email' ? 'Ingresa el código que llegó a tu correo.' : 'Ingresa el código de tu aplicación de autenticación.'
-    : step === 'setup' ? 'Revvy requiere un autenticador para el acceso administrativo.' : step === 'activate'
+    : step === 'setup' ? 'CHEQUEALO requiere un autenticador para el acceso administrativo.' : step === 'activate'
       ? setup?.provisioning_uri ? 'Añade la clave a tu autenticador y confirma el código de seis dígitos.' : 'Verifica tu método de seguridad actual.'
       : 'Guárdalos en un lugar seguro. Cada código se puede usar una sola vez.';
   return <main className="auth-page">
     <div className="auth-visual">
       <Brand />
-      <div className="auth-orbit" aria-hidden="true"><i /><i /><i /><i /><div className="auth-emblem"><Activity size={78} strokeWidth={1.55} /></div></div>
-      <div className="auth-hero"><span className="auth-kicker"><ShieldCheck size={17} /> Administración de Revvy</span><strong>Control operativo<br />en un solo lugar.</strong></div>
+      <div className="auth-orbit" aria-hidden="true"><i /><i /><i /><i /><div className="auth-emblem"><img src="/brand/chequealo-c.png" alt="" /></div></div>
+      <div className="auth-hero"><span className="auth-kicker"><ShieldCheck size={17} /> Administración de CHEQUEALO</span><strong>Control operativo<br />en un solo lugar.</strong></div>
     </div>
     <div className="auth-main">
       <Button className="auth-theme" onClick={onTheme} aria-label="Cambiar tema">{theme === 'dark' ? 'Tema claro' : 'Tema oscuro'}</Button>
@@ -129,7 +129,7 @@ export function SignIn({ onConnected, ready, onTheme, theme }) {
           ? <><ul className="recovery-codes">{codes.map(code => <li key={code}>{code}</li>)}</ul><Button variant="primary" onClick={back}>Volver al inicio de sesión</Button></>
           : <form className="auth-form" onSubmit={submit}>
             {step === 'login' && <label>Correo electrónico<input autoComplete="username" name="email" type="email" required
-              placeholder="administracion@revvy.com" value={email} onChange={event => setEmail(event.target.value)} /></label>}
+              placeholder="administracion@ejemplo.com" value={email} onChange={event => setEmail(event.target.value)} /></label>}
             {(step === 'login' || step === 'setup') && <label>Contraseña<div className="password">
               <input autoComplete="current-password" required name="password" type={showPassword ? 'text' : 'password'}
                 placeholder="Ingresa tu contraseña" value={password} onChange={event => setPassword(event.target.value)} />

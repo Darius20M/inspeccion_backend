@@ -10,8 +10,8 @@ import { Audit, Criteria, Directory, Modules, Overview, Templates } from './view
 import './styles.css';
 
 const items = [
-  { key:'overview', label:'Panorama', title:'Panel de administración', text:'Gestiona la operación de Revvy desde un solo lugar.', icon:LayoutDashboard },
-  { key:'users', label:'Usuarios', title:'Usuarios', text:'Clientes, evaluadores y administradores de Revvy.', icon:Users },
+  { key:'overview', label:'Panorama', title:'Panel de administración', text:'Gestiona la operación de CHEQUEALO desde un solo lugar.', icon:LayoutDashboard },
+  { key:'users', label:'Usuarios', title:'Usuarios', text:'Clientes, evaluadores y administradores de CHEQUEALO.', icon:Users },
   { key:'companies', label:'Empresas', title:'Empresas', text:'Administra los registros de empresas y sus estados.', icon:Building2 },
   { key:'criteria', label:'Criterios', title:'Criterios operativos', text:'Consulta y ajusta las reglas que aplica la API.', icon:SlidersHorizontal },
   { key:'payments', label:'Pagos', title:'Operaciones de pagos', text:'Gestiona las pasarelas y revisa las liquidaciones de prueba.', icon:CreditCard },
@@ -66,7 +66,7 @@ function App() {
   return <div className="shell">
     {nav && <button className="sidebar-backdrop" aria-label="Cerrar navegación" onClick={() => setNav(false)} />}
     <aside className={`sidebar ${nav ? 'open' : ''}`}>
-      <div className="sidebar-top"><a href="#overview" aria-label="Revvy inicio"><Brand /></a><button className="icon-button nav-close" onClick={() => setNav(false)} aria-label="Cerrar menú"><X /></button></div>
+      <div className="sidebar-top"><a href="#overview" aria-label="Inicio de CHEQUEALO"><Brand theme={theme} /></a><button className="icon-button nav-close" onClick={() => setNav(false)} aria-label="Cerrar menú"><X /></button></div>
       <div className="sidebar-body"><div className="nav-label">OPERACIÓN</div>
         <nav aria-label="Navegación principal">{items.map(({key,label,icon:Icon}) => <a href={'#' + key}
           aria-current={page === key ? 'page' : undefined} key={key}><Icon size={19} /><span>{label}</span></a>)}</nav>

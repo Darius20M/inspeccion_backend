@@ -10,7 +10,7 @@ PAGE = """<!doctype html>
 <html lang="es" data-theme="THEME">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agregar tarjeta · Chequeao</title>
+<title>Agregar tarjeta · CHEQUEALO</title>
 <style nonce="NONCE">
   :root { color-scheme: light; --surface:#fff; --ink:#181a1f; --muted:#575a64; --line:#e2e3e8; --subtle:#f8f8fa; }
   [data-theme=dark] { color-scheme: dark; --surface:#191a1e; --ink:#fff; --muted:#c4c6ce; --line:#41444f; --subtle:#262830; }
@@ -92,7 +92,7 @@ function showError(message) {
 }
 async function load() {
   if (!/^[A-Za-z0-9_-]{43}$/.test(setupCode)) {
-    showError('Abre el formulario desde Agregar tarjeta en Chequeao.');
+    showError('Abre el formulario desde Agregar tarjeta en CHEQUEALO.');
     button.textContent = 'Formulario no disponible';
     return;
   }

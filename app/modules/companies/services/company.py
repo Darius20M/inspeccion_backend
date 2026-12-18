@@ -72,7 +72,7 @@ async def issue_invitation(
     db.add(invitation)
     enqueue(db, email, "Invitación a una empresa",
             f"{company.brand_name} te invitó como {role}.\n\n"
-            "En CHEQUEAO, inicia sesión con este correo y elige «Aceptar invitación de empresa». "
+            "En CHEQUEALO, inicia sesión con este correo y elige «Aceptar invitación de empresa». "
             "Si todavía no tienes cuenta, regístrate y verifica primero este mismo correo. "
             "El código se usa una vez y vence en 48 horas.\n\n"
             f"Código de invitación: {token}",

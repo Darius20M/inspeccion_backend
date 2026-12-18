@@ -32,5 +32,8 @@ test = ["aiosmtpd>=1.4.6,<2", "pypdf>=5,<8", "pytest>=8,<10"]
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+app = ["assets/brand/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

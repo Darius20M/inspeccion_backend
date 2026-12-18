@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, AlertCircle, ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, X } from 'lucide-react';
 import { api, explain } from './api';
 
-export function Brand() {
-  return <div className="brand"><span className="brand-mark"><Activity size={22} strokeWidth={2.6} /></span><span>revvy<span className="brand-period">.</span></span></div>;
+export function Brand({ theme = 'dark' }) {
+  const src = theme === 'light' ? '/brand/chequealo-dark.png' : '/brand/chequealo.png';
+  return <img className="brand" src={src} alt="CHEQUEALO" />;
 }
 
 export function Button({ children, variant = 'secondary', busy, className = '', ...props }) {
@@ -56,7 +57,7 @@ export const label = value => labels[value] || value || '—';
 export function Badge({ value, labelText }) {
   return <span className={`badge ${['approved', 'active'].includes(value) ? 'positive' : value === 'pending' ? 'wait' : ['rejected','suspended'].includes(value) ? 'negative' : ''}`}>{labelText || label(value)}</span>;
 }
-export const initials = (name = '') => name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase() || 'R';
+export const initials = (name = '') => name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase() || 'C';
 export function Avatar({ name, tone = 'sage' }) { return <span className={`avatar ${tone}`}>{initials(name)}</span>; }
 export const integer = value => new Intl.NumberFormat('es-DO').format(value);
 export function dateTime(value) {

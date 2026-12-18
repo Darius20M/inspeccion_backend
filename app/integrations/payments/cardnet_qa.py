@@ -63,7 +63,7 @@ async def open_session(settings: Settings, *, order: str, transaction: str, tota
     result = await run_in_threadpool(request_json, "/sessions", {
         "TransactionType": "0100", "CurrencyCode": "214", "AcquiringInstitutionCode": "349",
         "MerchantType": settings.cardnet_qa_merchant_type, "MerchantNumber": settings.cardnet_qa_merchant,
-        "MerchantTerminal": settings.cardnet_qa_terminal, "MerchantName": "CHEQUEAO QA", "PageLanguaje": "ESP",
+        "MerchantTerminal": settings.cardnet_qa_terminal, "MerchantName": "CHEQUEALO QA", "PageLanguaje": "ESP",
         "OrdenId": order, "TransactionId": transaction, "Amount": f"{total_minor:012d}", "Tax": f"{tax_minor:012d}",
         "ReturnUrl": return_url, "CancelUrl": return_url,
     })

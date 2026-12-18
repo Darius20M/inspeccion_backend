@@ -141,7 +141,7 @@ def checkout_payload(quote: CheckoutQuote, client: hosted_checkout.HostedClient,
     callback = origin + ROUTE + "/return?" + urlencode(parameters)
     payload = {
         "amount": total / 100, "country": "DO", "currency": "DOP", "capture": False,
-        "payment_type": "CREDIT_CARD", "order_id": reference or f"chequeao-{quote.id}", "description": "Chequeao · evaluación de prueba",
+        "payment_type": "CREDIT_CARD", "order_id": reference or f"chequeao-{quote.id}", "description": "CHEQUEALO · evaluación de prueba",
         "success_url": callback, "back_url": callback + "&cancelled=true",
         "expiration_type": "MINUTES", "expiration_value": expiry,
     }

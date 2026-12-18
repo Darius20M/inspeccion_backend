@@ -7,6 +7,7 @@ from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
+from app.core.config import BRAND_ASSETS
 from app.modules.payments.schemas.payment import CustomerPaymentMovement, CustomerPaymentView
 
 
@@ -19,17 +20,16 @@ def render_test_receipt(
     title = text("Comprobante de pago de prueba", "Test payment receipt")
     output = BytesIO()
     pdf = Canvas(output, pagesize=A4)
-    pdf.setTitle(f"{title} | CHEQUEAO")
-    pdf.setAuthor("Chequeao")
+    pdf.setTitle(f"{title} | CHEQUEALO")
+    pdf.setAuthor("CHEQUEALO")
     width, height = A4
     left, right = 52, width - 52
-    ink, muted, gold = HexColor("#18181B"), HexColor("#55555C"), HexColor("#FFBC08")
+    ink, muted = HexColor("#18181B"), HexColor("#55555C")
 
     pdf.setFillColor(ink)
     pdf.rect(0, height - 146, width, 146, fill=1, stroke=0)
-    pdf.setFillColor(gold)
-    pdf.setFont("Helvetica-Bold", 14)
-    pdf.drawString(left, height - 54, "CHEQUEAO")
+    pdf.drawImage(str(BRAND_ASSETS / "chequealo.png"), left, height - 60, width=116, height=30,
+                  preserveAspectRatio=True, anchor="w", mask="auto")
     pdf.setFillColor(HexColor("#FFFFFF"))
     pdf.setFont("Helvetica-Bold", 24)
     pdf.drawString(left, height - 99, title)

@@ -99,25 +99,11 @@ p {
   color: var(--muted);
 }
 .brand {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  font-size: 1.8rem;
-  font-weight: 850;
-  letter-spacing: -0.07em;
-  line-height: 1;
-}
-.brand-mark {
-  width: 37px;
-  height: 37px;
-  background: var(--brand-yellow);
-  color: var(--brand-ink);
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-}
-.brand-period {
-  color: var(--accent);
+  display: block;
+  width: 150px;
+  max-width: 100%;
+  aspect-ratio: 3.87;
+  object-fit: contain;
 }
 .button,
 .icon-button {
@@ -209,10 +195,8 @@ p {
   );
   isolation: isolate;
 }
-.auth-visual .brand-period {
-  color: var(--brand-yellow);
-}
 .auth-visual .brand {
+  width: clamp(154px, 17vw, 215px);
   position: relative;
   z-index: 1;
 }
@@ -273,15 +257,19 @@ p {
 .auth-emblem {
   width: 130px;
   height: 130px;
-  display: grid;
-  place-items: center;
-  color: var(--brand-yellow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid color-mix(in srgb, var(--brand-yellow) 40%, transparent);
   background: #382d17df;
   border-radius: 38px;
   transform: rotate(-10deg);
   box-shadow: 0 12px 58px color-mix(in srgb, var(--brand-yellow) 20%, transparent);
   animation: emblem 7s ease-in-out infinite;
+}
+.auth-emblem img {
+  display: block;
+  width: 70%;
 }
 @keyframes breathe {
   50% {
@@ -1188,9 +1176,6 @@ td select {
     height: 66px;
     border-radius: 20px;
   }
-  .auth-emblem svg {
-    width: 38px;
-  }
   .auth-hero strong {
     font-size: 2rem;
   }
@@ -1209,6 +1194,9 @@ td select {
   }
 }
 @media (max-width: 480px) {
+  .auth-orbit {
+    inset: 0 -8% 36% 66%;
+  }
   .module-grid,
   .form-grid {
     grid-template-columns: 1fr;

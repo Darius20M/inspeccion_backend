@@ -91,7 +91,7 @@ export function Directory({ company = false, profile }) {
     if (selection.startsWith('access:')) {
       const enabled = selection.endsWith('grant');
       setConfirm({ title: enabled ? 'Conceder acceso administrativo' : 'Retirar acceso administrativo',
-        description: enabled ? `${who} podrá administrar Revvy. La cuenta deberá abrir una nueva sesión con su autenticador.`
+        description: enabled ? `${who} podrá administrar CHEQUEALO. La cuenta deberá abrir una nueva sesión con su autenticador.`
           : `${who} perderá el acceso administrativo y se cerrarán sus sesiones vigentes.`,
         danger: !enabled, run: () => api('/admin/access/' + row.id, { method: 'PUT', body: { enabled } }) });
     } else if (selection.startsWith('account:')) {

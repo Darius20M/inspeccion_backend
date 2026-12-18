@@ -59,7 +59,7 @@ async def customer_payment_receipt(
         raise HTTPException(409, detail={"code": "PAYMENT_RECEIPT_UNAVAILABLE"})
     await limit(db, "payment_receipt", str(identity.user.id), 12, 60)
     contents = await run_in_threadpool(render_test_receipt, payment, charge, language)
-    filename = "chequeao-test-payment" if language == "en" else "chequeao-pago-prueba"
+    filename = "chequealo-test-payment" if language == "en" else "chequealo-pago-prueba"
     return Response(contents, media_type="application/pdf", headers={
         "Cache-Control": "private, no-store",
         "Content-Disposition": f'attachment; filename="{filename}-{payment.reference}.pdf"',

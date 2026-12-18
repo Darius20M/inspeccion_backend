@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.core.config import get_settings
+from app.core.config import BRAND_ASSETS, get_settings
 from app.core.security import now
 from app.integrations.storage import client as storage
 from app.modules.auth.repositories.authentication import audit
@@ -176,9 +176,13 @@ def build_report(
     provider_name: str, evaluator_name: str, photos: list[Evidence],
 ) -> tuple[int, str]:
     styles = getSampleStyleSheet()
-    styles["Title"].textColor = colors.HexColor("#183451")
+    styles["Title"].textColor = colors.HexColor("#18181B")
     body = styles["BodyText"]
-    story = [Paragraph("Informe de inspección vehicular", styles["Title"])]
+    story = [
+        PdfImage(str(BRAND_ASSETS / "chequealo-dark.png"), width=116, height=30, kind="proportional"),
+        Spacer(1, 12),
+        Paragraph("Informe de inspección vehicular", styles["Title"]),
+    ]
 
     def add_line(value: str) -> None:
         story.append(Paragraph(escape(value).replace("\n", "<br/>"), body))
@@ -225,7 +229,7 @@ def build_report(
 
     output = BytesIO()
     document = SimpleDocTemplate(output, pagesize=A4, title="Informe de inspección vehicular",
-                                 author="Inspección Vehicular", leftMargin=48, rightMargin=48)
+                                 author="CHEQUEALO", leftMargin=48, rightMargin=48)
     document.build(story)
     result = output.getvalue()
     storage.write_object(report_key(report), result, "application/pdf")
