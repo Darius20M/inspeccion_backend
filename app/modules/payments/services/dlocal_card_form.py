@@ -9,26 +9,29 @@ SDK = "https://checkout-sbx.dlocalgo.com/js/dgo-smartfields-savecard-bundled.js"
 PAGE = """<!doctype html>
 <html lang="es" data-theme="THEME">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Agregar tarjeta · CHEQUEAO</title>
 <style nonce="NONCE">
   :root { color-scheme: light; --surface:#fff; --ink:#181a1f; --muted:#575a64; --line:#e2e3e8; --subtle:#f8f8fa; }
   [data-theme=dark] { color-scheme: dark; --surface:#191a1e; --ink:#fff; --muted:#c4c6ce; --line:#41444f; --subtle:#262830; }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--surface); color:var(--ink); font:15px system-ui,sans-serif; }
+  html { -webkit-text-size-adjust:100%; touch-action:manipulation; }
+  body { margin:0; background:var(--surface); color:var(--ink); font:16px/1.4 system-ui,sans-serif; }
   main { max-width:520px; padding:22px 20px 24px; margin:auto; }
   header { display:flex; align-items:center; gap:12px; margin:0 0 22px; }
   .mark { width:42px; height:42px; display:grid; place-items:center; border-radius:14px; background:#ffd43b; color:#181a1f; }
   h1 { margin:0; font-size:20px; font-weight:650; letter-spacing:-.035em; }
   form, label { display:grid; gap:8px; } form { gap:15px; }
-  label, .field-label { font-size:13px; font-weight:650; }
-  input, select, .secure-field { width:100%; min-width:0; min-height:47px; border:1px solid var(--line); border-radius:15px; padding:11px 12px; color:var(--ink); background:var(--subtle); font:inherit; }
+  label, .field-label { font-size:14px; font-weight:650; }
+  input, select, .secure-field { width:100%; min-width:0; min-height:48px; border:1px solid var(--line); border-radius:15px; padding:12px; color:var(--ink); background:var(--subtle); font:16px/1.25 system-ui,sans-serif; }
   input:focus, select:focus, .secure-field:focus-within { outline:2px solid #b58413; outline-offset:1px; }
-  .secure-field { margin-top:8px; background:var(--surface); }
-  .secure-field iframe { display:block; max-width:100%; }
-  .row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
-  .note { color:var(--muted); font-size:13px; line-height:1.5; margin:0; }
-  button { min-height:48px; border:0; border-radius:25px; background:#ffd43b; color:#181a1f; font:650 15px system-ui,sans-serif; cursor:pointer; }
+  .secure-field { margin-top:8px; height:48px; padding:0 12px; display:flex; align-items:center; background:var(--surface); overflow:hidden; }
+  .secure-field iframe { display:block; width:100% !important; max-width:100%; height:40px !important; border:0; }
+  .stack { display:grid; gap:15px; }
+  .row { display:grid; grid-template-columns:minmax(0,1fr); gap:15px; }
+  @media (min-width:480px) { .row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; } }
+  .note { color:var(--muted); font-size:14px; line-height:1.5; margin:0; }
+  button { min-height:48px; border:0; border-radius:25px; background:#ffd43b; color:#181a1f; font:650 16px system-ui,sans-serif; cursor:pointer; }
   button:disabled { opacity:.56; cursor:default; }
   [role=alert] { margin:0; font-size:14px; color:#a62c20; } [data-theme=dark] [role=alert] { color:#ffada5; }
 </style>
@@ -37,17 +40,17 @@ PAGE = """<!doctype html>
   <form id="save">
     <label>País del titular<select id="country" name="country"><option value="DO">República Dominicana</option><option value="UY">Uruguay</option></select></label>
     <div><span class="field-label" id="number-label">Número de tarjeta</span><div id="card-number" class="secure-field" aria-labelledby="number-label"></div></div>
-    <div class="row">
+    <div class="stack">
       <div><span class="field-label" id="expiry-label">Vencimiento</span><div id="card-expiry" class="secure-field" aria-labelledby="expiry-label"></div></div>
       <div><span class="field-label" id="cvv-label">Código de seguridad</span><div id="card-cvv" class="secure-field" aria-labelledby="cvv-label"></div></div>
     </div>
     <div class="row">
-      <label>Nombre<input name="cardholder_first_name" maxlength="128" autocomplete="given-name" required></label>
-      <label>Apellido<input name="cardholder_last_name" maxlength="128" autocomplete="family-name" required></label>
+      <label>Nombre<input name="cardholder_first_name" maxlength="128" autocomplete="given-name" inputmode="text" required></label>
+      <label>Apellido<input name="cardholder_last_name" maxlength="128" autocomplete="family-name" inputmode="text" required></label>
     </div>
     <div class="row">
       <label>Documento<select id="document-type" name="cardholder_document_type"></select></label>
-      <label>Número de documento<input name="cardholder_document" maxlength="30" autocomplete="off" required></label>
+      <label>Número de documento<input name="cardholder_document" maxlength="30" autocomplete="off" inputmode="numeric" required></label>
     </div>
     <label>Correo del titular<input name="cardholder_email" type="email" maxlength="255" autocomplete="email" required></label>
     <p class="note">Guardarla te permite seleccionarla al reservar. Agregar una tarjeta no genera un cobro.</p>
