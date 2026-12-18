@@ -175,7 +175,7 @@ def test_evaluator_can_ignore_saved_hours_and_coverage_without_allowing_overlap(
 
 
 def test_evaluator_profile_persists_and_is_private(marketplace):
-    client, _, _, actors, *_ = marketplace
+    client, _, _, actors, market, *_ = marketplace
     path = "/evaluator/profile"
     evaluator = actors["independent"]
     workspace = path + "/workspace"
@@ -186,7 +186,8 @@ def test_evaluator_profile_persists_and_is_private(marketplace):
     pins = {"shortcuts": ["notifications", "agenda", "settings"]}
     assert expect(call(client, workspace, pins, auth=evaluator, method="PUT")) == pins
     assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": None}
-    profile = {"full_name": "Evaluador de prueba", "phone": "8090000000", "city": "Santo Domingo", "bio": "Precompra"}
+    profile = {"full_name": "Evaluador de prueba", "phone": "8090000000", "city": "Santo Domingo", "bio": "Precompra",
+               "address": "Dirección particular", "experience_years": 7, "service_languages": ["es", "en"]}
     saved = expect(call(client, path, profile, auth=evaluator, method="PUT"))
     assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": saved}
     assert expect(call(client, workspace, auth=evaluator, method="GET")) == pins
@@ -197,3 +198,12 @@ def test_evaluator_profile_persists_and_is_private(marketplace):
     assert expect(call(client, path, auth=evaluator, method="GET")) == {"details": saved}
     assert expect(call(client, path, auth=actors["other"], method="GET")) == {"details": None}
     assert call(client, path, auth=actors["customer"], method="GET").status_code == 403
+    provider = expect(call(client, "/me/provider", {"market_id": market, "display_name": "Evaluador de prueba"},
+                           auth=evaluator, method="PUT"))
+    public_path = f"/providers/{provider['id']}/profile"
+    public = expect(call(client, public_path, method="GET"))
+    assert public["experience_years"] == 7 and public["service_languages"] == ["es", "en"]
+    assert {"phone", "address", "email"}.isdisjoint(public)
+    legacy = {key: value for key, value in profile.items() if key not in ("service_languages", "experience_years")}
+    expect(call(client, path, legacy, auth=evaluator, method="PUT"))
+    assert expect(call(client, public_path, method="GET"))["service_languages"] == ["es", "en"]

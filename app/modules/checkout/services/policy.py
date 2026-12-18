@@ -30,13 +30,15 @@ def policy_view(policy: CheckoutPolicy) -> dict:
 
 async def publish(
     db: AsyncSession, market_id: UUID, service_id: UUID, vehicle_id: UUID, modality: str,
-    rules: Rules, actor_id: UUID,
+    rules: Rules, actor_id: UUID | None,
 ) -> CheckoutPolicy:
     market = await db.get(Market, market_id, with_for_update=True)
     if not market or not await db.get(ServiceType, service_id) or not await db.get(VehicleClass, vehicle_id):
         raise HTTPException(404, detail={"code": "CHECKOUT_CATALOG_NOT_FOUND"})
     current = await current_policy(db, market_id, service_id, vehicle_id, modality)
     data = rules.model_dump(mode="json", exclude_none=True)
+    if not rules.enforce_home_coverage:
+        data.pop("enforce_home_coverage")
     data["required_capabilities"] = sorted(rules.required_capabilities)
     data["required_technician_capabilities"] = sorted(rules.required_technician_capabilities)
     if current and current.rules == data:

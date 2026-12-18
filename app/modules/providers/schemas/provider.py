@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -33,12 +34,23 @@ class IndependentProviderView(ProviderView):
     accept_any_request: bool
 
 
+class PublicProviderReview(BaseModel):
+    stars: int
+    comment: str
+    date: date
+
+
 class PublicProviderProfile(ProviderView):
     city: str | None
     bio: str | None
     photo: str | None
     rating: float | None
     rating_count: int
+    completed_inspections: int
+    experience_years: int | None
+    service_languages: list[str]
+    specialties: list[str]
+    recent_reviews: list[PublicProviderReview]
 
 
 class ProviderDirectoryCard(ProviderView):

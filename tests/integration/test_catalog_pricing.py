@@ -95,13 +95,19 @@ def test_company_quotes_center_capacity_distance_versions_and_ownership(marketpl
 
     fields = center_fields(service)
     instructions = "Entrada por el parqueo lateral"
-    center = expect(call(client, prefix + "/centers", {**fields, "entrance_instructions": f"  {instructions}  "},
+    center = expect(call(client, prefix + "/centers", {**fields, "entrance_instructions": f"  {instructions}  ",
+                         "public_entrance_instructions": "Usa la entrada principal."},
                          auth=actor["owner"]), 201)
     assert center["entrance_instructions"] == instructions
     assert call(client, f"{prefix}/centers/{center['id']}", fields, method="PUT",
                 auth=actor["outsider"]).status_code == 404
     [public_center] = expect(call(client, prefix + "/centers", method="GET"))
     assert public_center["id"] == center["id"] and public_center["entrance_instructions"] is None
+    assert public_center["public_entrance_instructions"] == "Usa la entrada principal."
+    directions_path = f"{prefix}/centers/{center['id']}/public-directions"
+    directions = {"public_entrance_instructions": "Sigue la señal de recepción."}
+    assert call(client, directions_path, directions, method="PATCH", auth=actor["outsider"]).status_code == 404
+    assert expect(call(client, directions_path, directions, method="PATCH", auth=actor["owner"])) == directions
     expect(call(client, "/me/availability", {"company_id": str(ids["company"]), "hours": HOURS},
                 auth=actor["team"], method="PUT"))
 
@@ -133,6 +139,7 @@ def test_company_quotes_center_capacity_distance_versions_and_ownership(marketpl
     saved_center = expect(call(client, f"{prefix}/centers/{center['id']}", {**fields, "address": "Otra dirección"},
                                method="PUT", auth=actor["owner"]))
     assert saved_center["entrance_instructions"] == instructions
+    assert saved_center["public_entrance_instructions"] == directions["public_entrance_instructions"]
     assert expect(call(client, quote_path, method="GET", auth=actor["customer"])) == original
 
     async def occupy(db):

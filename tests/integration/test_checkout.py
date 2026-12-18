@@ -18,7 +18,7 @@ from app.modules.bookings.models.booking import Booking
 from app.modules.catalog.models.service_type import VehicleClass
 from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
-from app.modules.checkout.services.fulfillment import purge_expired_quote_addresses, run_round
+from app.modules.checkout.services.fulfillment import prepare_round, purge_expired_quote_addresses, run_round
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.services import inspection
@@ -273,6 +273,30 @@ def test_flexible_evaluator_receives_live_offer_without_coverage_or_hours(live_h
     assert booking["status"] == "assigned" and booking["route"]["distance_meters"] == 50_000
 
 
+def test_strict_coverage_excludes_uncovered_and_distant_live_evaluators(live_home_market):
+    client, _, actors, slot, reviewers = live_home_market
+    uncovered, distant, nearby = (reviewers[f"reviewer-{index}"] for index in range(3))
+    publish(client, actors, slot, "home", enforce_home_coverage=True, round_seconds=120, round_size=7)
+
+    provider = expect(call(client, "/me/provider", auth=uncovered, method="GET"))
+    expect(call(client, "/me/provider", {
+        "market_id": slot["market_id"], "display_name": provider["display_name"], "accept_any_request": True,
+    }, auth=uncovered, method="PUT"))
+    assert call(client, f"/providers/{provider['id']}/coverage", auth=uncovered, method="DELETE").status_code == 204
+
+    for token in (uncovered, nearby):
+        expect(call(client, "/evaluator/search/start", LOCATION, auth=token))
+    expect(call(client, "/evaluator/search/start", {"latitude": 19.45, "longitude": -70.7}, auth=distant))
+
+    checkout = open_home_checkout(client, slot, actors["customer"])
+    assert checkout["payment"]["mode"] == "simulated"
+    for token in (uncovered, distant):
+        state = expect(call(client, "/evaluator/search", auth=token, method="GET"))
+        assert state["requests"] == []
+    state = expect(call(client, "/evaluator/search", auth=nearby, method="GET"))
+    assert len(state["requests"]) == 1
+
+
 LOCATION = {"latitude": 18.49, "longitude": -69.93}
 RULES = {
     "base_minor": 200_000, "variation_bps": 2000, "commission_bps": 1500, "service_minor": 12_000,
@@ -306,6 +330,34 @@ def confirm(client, checkout_id, actor, method="sim_approved", *, meeting_addres
     if meeting_address is not None:
         data["meeting_address"] = meeting_address
     return call(client, f"/checkout-quotes/{checkout_id}/confirm", data, auth=actor)
+
+
+def test_empty_automatic_search_expires_and_releases_the_authorization(live_home_market):
+    client, run, actors, slot, _ = live_home_market
+
+    async def unpublish_providers(db):
+        await db.execute(update(Provider).values(active=False))
+
+    run(unpublish_providers)
+    checkout = open_home_checkout(client, slot, actors["customer"])
+    assert checkout["status"] == "searching"
+    assert checkout["payment"]["status"] == "authorized"
+    assert checkout["price"]["total_minor"] == 226_000
+
+    async def expire(db):
+        row = await db.get_one(Checkout, UUID(checkout["id"]))
+        row.deadline = row.next_action_at = now() - timedelta(seconds=1)
+
+    run(expire)
+    prepared = run(prepare_round)
+    assert prepared is not None and prepared.candidates is None
+
+    async def finish(db):
+        assert await run_round(db, prepared)
+
+    run(finish)
+    status = expect(call(client, f"/checkouts/{checkout['id']}", method="GET", auth=actors["customer"]))
+    assert status["status"] == "unfulfilled" and status["payment"]["status"] == "released"
 
 
 def test_customer_test_cards_are_isolated_idempotent_and_usable_at_checkout(dispatch_market):
@@ -1103,12 +1155,28 @@ def test_automatic_company_chooses_only_qualified_technician(company_offer):
     provider_path = f"/admin/providers/{local['provider_id']}/dispatch-profile"
     expect(call(client, provider_path, {"capabilities": ["scanner"], "reputation_bps": 9000,
         "experience_bps": 8000, "fulfillment_bps": 8500}, method="PUT", auth=admin))
-    assert call(client, "/checkout-quotes", data, auth=customer).json()["code"] == "NO_ELIGIBLE_PROVIDER"
+    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
+    assert quote["price_is_maximum"] and quote["location_options"] == []
+    checkout = expect(confirm(client, quote["id"], customer), 201)
+    assert checkout["status"] == "searching" and checkout["payment"]["status"] == "authorized"
+    assert expect(call(client, "/me/checkout-offers", auth=owner, method="GET")) == []
     path = f"/admin/evaluators/{ids['team']}/checkout-capabilities"
     assert call(client, path, {"capabilities": ["certified"]}, method="PUT", auth=owner).status_code == 403
     expect(call(client, path, {"capabilities": ["certified"]}, method="PUT", auth=admin))
-    quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
-    expect(confirm(client, quote["id"], customer), 201)
+
+    async def wake(db):
+        row = await db.get_one(Checkout, UUID(quote["id"]))
+        row.next_action_at = now() - timedelta(seconds=1)
+
+    run(wake)
+    prepared = run(prepare_round)
+    assert prepared is not None and len(prepared.candidates) == 1
+
+    async def dispatch(db):
+        assert await run_round(db, prepared)
+        assert not await run_round(db, prepared)
+
+    run(dispatch)
     [offer] = expect(call(client, "/me/checkout-offers", auth=owner, method="GET"))
     offer_path = f"/checkout-offers/{offer['id']}"
     [evaluator] = expect(call(client, offer_path + "/eligible-evaluators", auth=owner, method="GET"))
@@ -1116,12 +1184,15 @@ def test_automatic_company_chooses_only_qualified_technician(company_offer):
     assert call(client, offer_path + "/accept", {"evaluator_id": str(ids["busy"])}, auth=owner).status_code == 409
     assert call(client, offer_path + "/accept", auth=owner).status_code == 422
     booking = expect(call(client, offer_path + "/accept", {"evaluator_id": evaluator["id"]}, auth=owner))
-    request_id = expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))["request_id"]
+    assigned = expect(call(client, f"/checkouts/{quote['id']}", method="GET", auth=customer))
+    assert assigned["location_options"][0]["center_id"] == local["center_id"]
+    assert assigned["price"]["total_minor"] <= checkout["payment"]["amount_minor"]
+    request_id = assigned["request_id"]
     assert expect(call(client, f"/bookings/{booking['booking_id']}", auth=actors["team"],
                        method="GET"))["company_id"] == company_id
     expect(call(client, f"/companies/{company_id}/inspection-requests/{request_id}/cancel", auth=owner))
     status = expect(call(client, f"/checkouts/{quote['id']}", auth=customer, method="GET"))
-    assert status["status"] == "unfulfilled" and status["payment"]["status"] == "released"
+    assert status["status"] == "searching" and status["payment"]["status"] == "authorized"
 
 
 @pytest.mark.parametrize("winner", ["company", "independent"])

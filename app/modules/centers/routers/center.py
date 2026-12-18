@@ -1,15 +1,16 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import exists, select
 
 from app.api.dependencies import Database
+from app.modules.auth.repositories.authentication import audit
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.catalog.models.service_type import ServiceType
 from app.modules.centers.models.center import Center, CenterService
-from app.modules.centers.schemas.center import CenterInput, CenterView
+from app.modules.centers.schemas.center import CenterInput, CenterView, PublicCenterDirections
 from app.modules.centers.services.center import center_views, save_center
 from app.modules.providers.services.provider import get_public_provider, manage_provider
 
@@ -56,3 +57,17 @@ async def replace_center(provider_id: UUID, center_id: UUID, data: CenterInput, 
     actor = await confirm_current_session(db, identity)
     await manage_provider(db, provider_id, actor.id, lock=True)
     return await save_center(db, provider_id, data, actor.id, center_id)
+
+
+@router.patch("/centers/{center_id}/public-directions", response_model=PublicCenterDirections)
+async def update_public_directions(
+    provider_id: UUID, center_id: UUID, data: PublicCenterDirections, db: Database, identity: CurrentUser,
+):
+    actor = await confirm_current_session(db, identity)
+    await manage_provider(db, provider_id, actor.id, lock=True)
+    row = await db.scalar(select(Center).where(Center.id == center_id, Center.provider_id == provider_id).with_for_update())
+    if row is None:
+        raise HTTPException(404, detail={"code": "CENTER_NOT_FOUND"})
+    row.public_entrance_instructions = data.public_entrance_instructions
+    audit(db, "center_public_directions_updated", actor.id, center_id)
+    return data

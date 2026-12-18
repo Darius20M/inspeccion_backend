@@ -22,6 +22,8 @@ class PersonalDetails(Input):
     city: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
     address: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] = ""
     bio: Annotated[str, StringConstraints(strip_whitespace=True, max_length=280)] = ""
+    service_languages: Annotated[list[Literal["es", "en", "fr", "ht", "pt"]], Field(max_length=5)] = Field(default_factory=list)
+    experience_years: Annotated[int, Field(ge=0, le=80, strict=True)] | None = None
     photo: Annotated[str, StringConstraints(max_length=MAX_PROFILE_PHOTO_LENGTH)] | None = None
 
 
@@ -74,6 +76,11 @@ async def save_profile(data: PersonalDetails, db: Database, identity: CurrentUse
     stored_phone = user.phone or (previous or {}).get("phone", "")
     if "phone" in data.model_fields_set and data.phone != stored_phone:
         await set_contact_phone(db, user, data.phone)
+    for field in ("service_languages", "experience_years"):
+        if field not in data.model_fields_set:
+            details.pop(field)
+    if "service_languages" in details:
+        details["service_languages"] = list(dict.fromkeys(details["service_languages"]))
     if "photo" in data.model_fields_set:
         details["photo"] = (await asyncio.to_thread(sanitize_profile_photo, data.photo, "EVALUATOR_PROFILE_PHOTO_INVALID")
                             if data.photo is not None else None)

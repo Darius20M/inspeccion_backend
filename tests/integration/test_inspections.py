@@ -468,6 +468,23 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     published = expect(call(client, f"/bookings/{rated_booking}/inspection", auth=evaluator, method="GET"))
     assert published["id"] == delivered["id"] and published["status"] == "submitted"
     assert expect(call(client, summary_path, auth=actor["busy"], method="GET")) == empty_summary
+    public_path = f"/providers/{local['provider_id']}/profile"
+    public = expect(call(client, public_path, method="GET"))
+    assert public["completed_inspections"] == 1
+    assert public["rating_count"] == 1 and public["recent_reviews"] == []
+
+    review_data = {"stars": saved["stars"], "comment": saved["comment"]}
+    assert call(client, rating_path, {**review_data, "publish_comment": True, "comment": "cliente@example.com"},
+                auth=customer, method="PUT").status_code == 422
+    assert call(client, rating_path, {**review_data, "publish_comment": True},
+                auth=actor["outsider"], method="PUT").status_code == 404
+    assert expect(call(client, rating_path, {**review_data, "publish_comment": True},
+                       auth=customer, method="PUT"))["publish_comment"] is True
+    [review] = expect(call(client, public_path, method="GET"))["recent_reviews"]
+    assert review == {"stars": saved["stars"], "comment": saved["comment"], "date": saved["created_at"][:10]}
+    assert expect(rate(saved["stars"]))["publish_comment"] is True
+    expect(call(client, rating_path, {**review_data, "publish_comment": False}, auth=customer, method="PUT"))
+    assert expect(call(client, public_path, method="GET"))["recent_reviews"] == []
 
 
 def test_independent_booking_can_be_inspected_by_its_assigned_provider(dispatch_market, fake_storage, monkeypatch):

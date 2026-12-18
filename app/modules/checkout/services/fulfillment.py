@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -25,7 +26,7 @@ from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
-from app.modules.checkout.schemas.checkout import CheckoutQuoteView, Rules, SearchInput
+from app.modules.checkout.schemas.checkout import CheckoutQuoteView, PriceView, Rules, SearchInput
 from app.modules.checkout.services import cancellation, search
 from app.modules.companies.models.company import Company
 from app.modules.dispatch.services.invitation import close_dispatch, require_collecting
@@ -39,6 +40,7 @@ from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
 from app.modules.platform.settings import ensure_module
 from app.modules.pricing.models.rate import ProviderRate, Quote, RateVersion
+from app.modules.pricing.schemas.rate import ServiceSlot
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -49,10 +51,11 @@ from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.repositories.catalog import published_models
 from app.modules.vehicles.services.catalog_photos import photo_url
 from app.roles.evaluator.models import SearchPresence
-from app.roles.evaluator.presence import active_searches
+from app.roles.evaluator.presence import active_searches, in_search_radius
 
 MANAGERS = ("OWNER", "ADMIN")
 LIVE_DISPATCH_RECHECK = timedelta(seconds=5)
+SCHEDULED_CANDIDATE_RECHECK = timedelta(minutes=2)
 
 
 def unavailable() -> HTTPException:
@@ -103,6 +106,8 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
             booking_quote = await db.get(Quote, offer.booking_quote_id)
             view["location_options"] = [option for option in quote.details["location_options"]
                                         if str(option["center_id"]) == str(booking_quote.center_id)]
+            if not view["location_options"] and (location := offer.details.get("location_option")):
+                view["location_options"] = [location]
             view["price"] = offer.details.get("price", view["price"])
             view["price_is_maximum"] = False
             view["duration_minutes"] = (booking_quote.ends_at - booking_quote.starts_at) // timedelta(minutes=1)
@@ -154,6 +159,7 @@ async def schedule_retry(db: AsyncSession, quote: CheckoutQuote) -> dict | None:
 
 async def immediate_providers(
     db: AsyncSession, offers: list[CheckoutOffer], timestamp: datetime,
+    *, home_destination: dict | None = None,
 ) -> dict[UUID, bool]:
     """Companies receive offers through their inbox. Independent evaluators must be online."""
     if not offers:
@@ -163,7 +169,8 @@ async def immediate_providers(
     ))).all()
     evaluators = [evaluator_id for _, evaluator_id in providers if evaluator_id is not None]
     positions = await db.scalars(active_searches(timestamp).where(SearchPresence.user_id.in_(evaluators)))
-    online = {presence.user_id for presence in positions}
+    online = {presence.user_id for presence in positions
+              if home_destination is None or in_search_radius(presence, **home_destination)}
     return {provider_id: evaluator_id is not None for provider_id, evaluator_id in providers
             if evaluator_id is None or evaluator_id in online}
 
@@ -212,6 +219,10 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
         return
 
     queued = await offer_rows(db, checkout.id, CheckoutOffer.status == "queued")
+    if checkout.deadline > timestamp and not queued and not live and quote.details.get("wait_for_candidates"):
+        interval = SCHEDULED_CANDIDATE_RECHECK if quote.timing == "scheduled" else LIVE_DISPATCH_RECHECK
+        checkout.next_action_at = min(checkout.deadline, timestamp + interval)
+        return
     if checkout.deadline <= timestamp or (not queued and not live):
         for offer in queued:
             offer.status = "withdrawn"
@@ -223,7 +234,8 @@ async def advance(db: AsyncSession, checkout: Checkout, quote: CheckoutQuote) ->
     rules = quote.details["rules"]
     candidates = queued
     if immediate:
-        ready = await immediate_providers(db, live + queued, timestamp)
+        destination = quote.details["location"] if not center and rules.get("enforce_home_coverage") else None
+        ready = await immediate_providers(db, live + queued, timestamp, home_destination=destination)
         for offer in live:
             if offer.provider_id not in ready:
                 offer.status = "queued"
@@ -278,9 +290,12 @@ async def materialize(
     current_rate = await db.get(RateVersion, (rate.id, rate.current_version))
     if not current_rate.active:
         raise unavailable()
-    if quote.center_id is None and not (provider.evaluator_id is not None and provider.accept_any_request):
+    enforce_coverage = checkout_quote.details["rules"].get("enforce_home_coverage", False)
+    flexible = provider.evaluator_id is not None and provider.accept_any_request
+    if quote.center_id is None and (enforce_coverage or not flexible):
         coverage = await db.get(HomeCoverage, provider.id)
-        if not coverage or [coverage.latitude, coverage.longitude] != offer.details["origin"]:
+        if (not coverage or [coverage.latitude, coverage.longitude] != offer.details["origin"]
+                or (enforce_coverage and quote.distance_meters > coverage.max_drive_meters)):
             raise HTTPException(409, detail={"code": "HOME_COVERAGE_CHANGED"})
     proposal = None
     if "proposal_id" in checkout_quote.details:
@@ -566,6 +581,10 @@ async def respond(
         return {"status": "declined"}
     if provider.company_id is None:
         await ensure_module(db, "evaluator_agenda" if quote.timing == "scheduled" else "evaluator_search")
+        if quote.timing == "now" and quote.details["modality"] == "home" and quote.details["rules"].get("enforce_home_coverage"):
+            destination = quote.details["location"]
+            if provider.id not in await immediate_providers(db, [offer], now(), home_destination=destination):
+                raise unavailable()
     if (provider.company_id is not None) != (evaluator_id is not None):
         raise HTTPException(422, detail={"code": "COMPANY_TECHNICIAN_REQUIRED" if provider.company_id
                                          else "INDEPENDENT_TECHNICIAN_FIXED"})
@@ -727,13 +746,74 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     return {"status": "withdrawn"}
 
 
-async def run_round(db: AsyncSession) -> bool:
-    checkout = await db.scalar(select(Checkout).where(
-        Checkout.next_action_at <= now(),
-    ).order_by(Checkout.next_action_at, Checkout.id).limit(1).with_for_update(skip_locked=True))
+@dataclass
+class PreparedRound:
+    checkout_id: UUID
+    slot: ServiceSlot | None = None
+    candidates: list[tuple[search.Match, PriceView]] | None = None
+
+
+def due_checkouts():
+    return select(Checkout).where(Checkout.next_action_at <= now()).order_by(Checkout.next_action_at, Checkout.id).limit(1)
+
+
+async def prepare_round(db: AsyncSession) -> PreparedRound | None:
+    checkout = await db.scalar(due_checkouts())
+    if checkout is None:
+        return None
+    prepared = PreparedRound(checkout.id)
+    quote = await db.get_one(CheckoutQuote, checkout.id)
+    if checkout.status != "searching" or checkout.deadline <= now() or not quote.details.get("wait_for_candidates"):
+        return prepared
+    existing = await offer_rows(db, checkout.id)
+    if any(offer.status == "queued" or (offer.status == "offered" and offer.expires_at > now()) for offer in existing):
+        return prepared
+
+    details = quote.details
+    starts_at = quote.starts_at
+    rules = Rules.model_validate(details["rules"])
+    criteria = SearchInput(
+        **{key: details[key] for key in ("market_id", "service_type_id", "vehicle_class_id", "modality", "location")},
+        timing=quote.timing, starts_at=starts_at if quote.timing == "scheduled" else None,
+    )
+    slot = search.service_slot(criteria, rules, starts_at=starts_at)
+    excluded = {offer.provider_id for offer in existing}
+    extras = set(details["extras"])
+    latest_end = starts_at + timedelta(minutes=details["duration_minutes"])
+    authorized_total = quote.price["total_minor"]
+    matches = await search.load_candidates(db, criteria, slot, rules, automatic=True, excluded_provider_ids=excluded)
+    await db.commit()  # Road routing does not hold a database connection or dispatch lock.
+    try:
+        ranked = await search.rank_matches(slot, rules, [
+            match for match in matches if match.basis.ends_at <= latest_end
+        ], restrict_radius=True)
+    except HTTPException as error:
+        if error.status_code < 500:
+            raise
+        return prepared
+    candidates = [(match, search.price_match(rules, criteria, match, automatic=True, extras=extras)) for match in ranked]
+    prepared.slot = slot
+    prepared.candidates = [(match, price) for match, price in candidates if price.total_minor <= authorized_total]
+    return prepared
+
+
+async def run_round(db: AsyncSession, prepared: PreparedRound | None = None) -> bool:
+    query = due_checkouts()
+    if prepared is not None:
+        query = query.where(Checkout.id == prepared.checkout_id)
+    checkout = await db.scalar(query.with_for_update(skip_locked=True))
     if checkout is None:
         return False
     quote = await db.get(CheckoutQuote, checkout.id)
+    if (prepared and prepared.slot and prepared.candidates and checkout.status == "searching"
+            and checkout.deadline > now() and quote.details.get("wait_for_candidates")):
+        offers = await offer_rows(db, checkout.id)
+        if not any(offer.status == "queued" or (offer.status == "offered" and offer.expires_at > now()) for offer in offers):
+            prior = {offer.provider_id for offer in offers}
+            candidates = [(match, price) for match, price in prepared.candidates if match.basis.provider_id not in prior]
+            if candidates:
+                await search.store_offers(db, quote, prepared.slot, candidates, first_rank=len(offers), deadline=checkout.deadline)
+                await db.flush()
     if checkout.status == scheduled_payment.STATUS:
         if now() >= checkout.deadline:
             await finish_unfulfilled(db, checkout, quote)

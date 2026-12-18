@@ -140,14 +140,15 @@ async def choose_center(
 async def candidate(
     db: AsyncSession, slot: ServiceSlot, row, starts_at: datetime, center_id: UUID | None = None,
     *, duration_minutes: int | None = None, near: maps.Point | None = None,
-    require_availability: bool = True,
+    require_availability: bool = True, allow_unrestricted_coverage: bool = True,
 ) -> QuoteBasis | None:
     provider, market, rate, revision, policy = row
     ends_at = starts_at + timedelta(minutes=duration_minutes or revision.duration_minutes)
     origin = None
     max_drive_meters = None
     center_snapshot = None
-    accept_any_request = slot.modality == "home" and provider.evaluator_id is not None and provider.accept_any_request
+    accept_any_request = (allow_unrestricted_coverage and slot.modality == "home"
+                          and provider.evaluator_id is not None and provider.accept_any_request)
     if slot.modality == "home":
         coverage = await db.get(HomeCoverage, provider.id)
         if coverage is None and not accept_any_request:

@@ -94,3 +94,11 @@ Las pruebas de catálogo usan PostgreSQL temporal y simulan la API externa de ma
 TEST_DATABASE_URL='postgresql://localhost/inspeccion_catalog_test' \
   python -m pytest tests/integration/test_catalog_pricing.py tests/unit/test_maps.py
 ```
+
+## Perfil público del proveedor
+
+La ruta `GET /api/v1/providers/{provider_id}/profile` muestra el total de inspecciones completadas con ese proveedor, los años de experiencia declarados, los idiomas de atención y las capacidades técnicas reconocidas por Chequeao. Los idiomas y la experiencia se editan en Información pública del evaluador.
+
+Cada centro puede tener indicaciones públicas de llegada separadas de las que recibe un cliente con reserva. El gestor puede guardar o quitar el texto público mediante `PATCH /api/v1/providers/{provider_id}/centers/{center_id}/public-directions`. Envía `public_entrance_instructions` como texto o como `null` para retirarlo.
+
+El perfil devuelve hasta cinco comentarios recientes que sus autores han elegido publicar. Cada reseña pública contiene estrellas, fecha y comentario. El cliente puede cambiar la visibilidad desde la calificación de su cita. Los comentarios existentes comienzan en privado.
