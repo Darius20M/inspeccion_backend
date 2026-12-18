@@ -619,7 +619,7 @@ async def cancel_owned(
         booking = await db.scalar(select(Booking).where(Booking.request_id == request.id))
         block = await db.get(CalendarBlock, booking.calendar_block_id) if booking else None
         realtime_wait = checkout.status == "awaiting_customer"
-        cancel_inspection(db, request, quote.starts_at, actor_id, "customer", reason, block=block, force=realtime_wait)
+        await cancel_inspection(db, request, quote.starts_at, actor_id, "customer", reason, block=block, force=realtime_wait)
     else:
         realtime_wait = False
     await payments.cancel_checkout(db, checkout, "customer", waive_fee=realtime_wait, accepted_fee_minor=accepted_fee_minor)
@@ -705,7 +705,7 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     immediate = quote.channel == "automatic" and quote.timing == "now"
     if immediate and await db.scalar(select(Inspection.id).where(Inspection.booking_id == booking.id)):
         raise HTTPException(409, detail={"code": "BOOKING_NOT_CANCELLABLE"})
-    cancel_inspection(db, request, quote.starts_at, actor_id, "company" if provider.company_id else "evaluator",
+    await cancel_inspection(db, request, quote.starts_at, actor_id, "company" if provider.company_id else "evaluator",
                       reason, block=block, force=immediate)
     if immediate and await replace_live_assignment(db, request, booking, await db.get(BookingJourney, booking.id)):
         await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
@@ -748,7 +748,7 @@ async def run_round(db: AsyncSession) -> bool:
             return False
         booking = await db.scalar(select(Booking).where(Booking.request_id == request.id))
         block = await db.get(CalendarBlock, booking.calendar_block_id)
-        cancel_inspection(db, request, quote.starts_at, None, "system", "Venció el plazo de confirmación.",
+        await cancel_inspection(db, request, quote.starts_at, None, "system", "Venció el plazo de confirmación.",
                           block, force=True)
         await payments.cancel_checkout(db, checkout, "system", waive_fee=True)
         await finish_unfulfilled(db, checkout, quote)

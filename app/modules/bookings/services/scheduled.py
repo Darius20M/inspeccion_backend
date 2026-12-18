@@ -197,7 +197,7 @@ async def release_booking(db: AsyncSession, row: ScheduledRequest, actor_id: UUI
         return
     booking = await db.get(Booking, row.booking_id)
     record = await read_request(db, booking.request_id, InspectionRequest.scheduled_publication.is_(True), lock=True)
-    cancel_inspection(db, record.request, row.starts_at, actor_id, kind, reason, record.block)
+    await cancel_inspection(db, record.request, row.starts_at, actor_id, kind, reason, record.block)
 
 
 async def edit(db: AsyncSession, request_id: UUID, actor_id: UUID, data: ScheduledSlot) -> ScheduledView:

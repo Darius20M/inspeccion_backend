@@ -209,8 +209,8 @@ async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: D
     kind = "customer" if journey.customer else "evaluator"
     if kind == "evaluator" and not (data.reason or "").strip():
         raise HTTPException(422, detail={"code": "CANCELLATION_REASON_REQUIRED"})
-    cancel_inspection(db, journey.record.request, journey.record.quote.starts_at, actor.id, kind,
-                      data.reason, journey.record.block, force=True)
+    await cancel_inspection(db, journey.record.request, journey.record.quote.starts_at, actor.id, kind,
+                            data.reason, journey.record.block, force=True)
     if not (kind == "evaluator" and journey.inspection is None and await replace_live_assignment(
         db, journey.record.request, journey.record.booking, journey.state,
     )):

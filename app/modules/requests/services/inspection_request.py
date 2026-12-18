@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
@@ -12,6 +12,7 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
 from app.modules.checkout.services.policy import current_policy
 from app.modules.eligibility.schemas.coverage import Coordinates
+from app.modules.notifications.services.push import enqueue_push
 from app.modules.payments.services import payment as payments
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import ProviderRate, Quote
@@ -148,12 +149,12 @@ async def cancel_request(
                 await relinquish(db, actor_id, offer_id, reason)
                 return request_view(record)
 
-    cancel_inspection(db, record.request, record.quote.starts_at, actor_id, kind, reason, record.block)
+    await cancel_inspection(db, record.request, record.quote.starts_at, actor_id, kind, reason, record.block)
     await payments.cancel_request_payment(db, record.request.id, kind)
     return request_view(record)
 
 
-def cancel_inspection(
+async def cancel_inspection(
     db: AsyncSession, request: InspectionRequest, starts_at: datetime, actor_id: UUID | None,
     kind: ActorKind, reason: str | None, block: CalendarBlock | None = None, *, force: bool = False,
 ) -> None:
@@ -172,4 +173,9 @@ def cancel_inspection(
     request.cancellation_reason = reason
     if block:
         block.status = "cancelled"
+        if kind == "customer":
+            booking_id = await db.scalar(select(Booking.id).where(Booking.calendar_block_id == block.id))
+            if booking_id is not None:
+                await enqueue_push(db, {block.evaluator_id}, "evaluator_booking_cancelled", booking_id)
+                await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     audit(db, "inspection_cancelled", actor_id, request.id)

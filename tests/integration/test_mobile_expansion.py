@@ -76,6 +76,9 @@ def test_move_scheduled_booking_preserves_payment_and_notifies(dispatch_market, 
     checkout = expect(call(client, checkout_path, method="GET", auth=customer))
     assert checkout["payment"] == original_checkout["payment"]
     assert datetime.fromisoformat(checkout["starts_at"]) == datetime.fromisoformat(payload["starts_at"])
+    [notice] = expect(call(client, "/evaluator/notifications", method="GET", auth=reviewers[winner]))["events"]
+    assert notice["kind"] == "rescheduled" and notice["booking_id"] == booking_id
+    assert datetime.fromisoformat(notice["starts_at"]) == datetime.fromisoformat(payload["starts_at"])
 
     async def inspect(db):
         history = await db.scalar(select(BookingReschedule).where(BookingReschedule.booking_id == UUID(booking_id)))

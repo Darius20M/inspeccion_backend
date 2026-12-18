@@ -136,8 +136,10 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     from app.roles.evaluator.schemas import DrivingRoute
     client, run, actors, slot, reviewers = live_home_market
     exact = {"latitude": 18.492645, "longitude": -69.931728}
+    fresh_origin = {"latitude": 18.476231, "longitude": -69.924817}
 
     async def route(origin, destination):
+        assert origin.model_dump() == fresh_origin
         assert destination.model_dump() == exact
         if not routing_available:
             raise HTTPException(503, detail={"code": "MAPS_UNAVAILABLE"})
@@ -164,6 +166,9 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
     assert item["source"] == "checkout" and item["approximate"] and item["position"] != exact
     evaluator_offer = f'/evaluator/requests/{item["id"]}/accept'
     search_command = {"search_id": state["search_id"]}
+    updated_position = expect(call(client, "/evaluator/search/location", {**search_command, **fresh_origin},
+                                   method="PUT", auth=token))
+    assert updated_position["position"] == fresh_origin
     active_path = "/customer/active-state"
     monkeypatch.setenv("REALTIME_SNAPSHOT_SECONDS", "25")
     get_settings.cache_clear()
@@ -1024,8 +1029,27 @@ def test_directory_provider_receives_only_their_direct_scheduled_offer(dispatch_
     for _ in range(2):
         assert call(client, read_path, payload, method="PUT", auth=evaluator).status_code == 204
     assert expect(call(client, notifications, method="GET", auth=evaluator)) == {
-        "account_seen": [account_key], "appointments": [], "appointment_count": 0,
+        "account_seen": [account_key], "appointments": [], "appointment_count": 0, "events": [], "event_count": 0,
     }
+    booking_path = f"/bookings/{notice['id']}"
+    messages = booking_path + "/messages"
+    expect(call(client, messages, {"body": "Voy en camino."}, auth=evaluator), 201)
+    assert expect(call(client, notifications, method="GET", auth=evaluator))["event_count"] == 0
+    inbound = expect(call(client, messages, {"body": "Estoy en el punto acordado."}, auth=customer), 201)
+    [event] = expect(call(client, notifications, method="GET", auth=evaluator))["events"]
+    assert event["key"] == f"message-{inbound['id']}"
+    assert event["booking_id"] == notice["id"] and event["open_chat"] is True
+    assert event["preview"] == "Estoy en el punto acordado."
+    assert expect(call(client, notifications, method="GET", auth=other))["event_count"] == 0
+    assert call(client, messages + "/read", {"through_message_id": inbound["id"]}, auth=evaluator).status_code == 204
+    assert expect(call(client, notifications, method="GET", auth=evaluator))["events"] == []
+
+    preview = expect(call(client, booking_path + "/cancellation-preview", method="GET", auth=customer))
+    expect(call(client, booking_path + "/cancel-live", {"accepted_fee_minor": preview["fee_minor"]}, auth=customer))
+    [event] = expect(call(client, notifications, method="GET", auth=evaluator))["events"]
+    assert event["key"] == f"cancelled-{notice['id']}" and event["open_chat"] is False
+    assert call(client, read_path, {"keys": [event["key"]]}, method="PUT", auth=evaluator).status_code == 204
+    assert expect(call(client, notifications, method="GET", auth=evaluator))["event_count"] == 0
 
 
 def test_direct_now_and_proposal_conversion(dispatch_market):

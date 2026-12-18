@@ -29,6 +29,7 @@ COPY = {
     "arrival": ("Tu evaluador llegó", "Abre el seguimiento de tu evaluación."),
     "customer_message": ("Nuevo mensaje de tu evaluación", "Abre el seguimiento para leer el mensaje."),
     "evaluator_message": ("Nuevo mensaje de tu evaluación", "Abre la cita para leer el mensaje."),
+    "evaluator_booking_cancelled": ("El cliente canceló la cita", "Consulta la cancelación en tus notificaciones."),
     "report": ("Tu informe está disponible", "Abre CHEQUEAO para consultar el resultado."),
     "rescheduled": ("Cambió el horario de una cita", "Consulta el nuevo horario en tu agenda."),
     "booking_updated": ("Tu cita cambió de horario", "Consulta el nuevo horario de tu evaluación."),

@@ -128,7 +128,7 @@ async def cancel_independent(db: AsyncSession, customer_id: UUID, request_id: UU
     if booking_id is not None:
         record = await read_request(db, request_id, InspectionRequest.company_id.is_(None))
         block = record.block
-    cancel_inspection(db, request, details.starts_at, customer_id, "customer", reason, block)
+    await cancel_inspection(db, request, details.starts_at, customer_id, "customer", reason, block)
     await cancel_request_payment(db, request_id, "customer")
     await close_dispatch(db, request_id, status="closed")
     return independent_view(request, details, booking_id)
