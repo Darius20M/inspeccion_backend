@@ -529,3 +529,37 @@ def test_attempt_limits_include_unknown_tokens_and_otp_requests(runtime, monkeyp
     assert call(client, "/auth/password-reset/request", mailbox).status_code == 202
     assert call(client, "/auth/email-verification/resend", mailbox).status_code == 202
     assert call(client, "/auth/password-reset/resend", mailbox).status_code == 429
+
+
+def test_customer_can_delete_account_and_reuse_email(runtime):
+    client, run, messages = runtime
+    email = "leaving@example.com"
+    verified(client, messages, email)
+    token = login(client, email)["access_token"]
+    other = login(client, email)["access_token"]
+
+    wrong = call(client, "/auth/delete-account", {"password": "not the password"}, auth=token)
+    assert wrong.status_code == 401
+    assert call(client, "/auth/delete-account", {"password": PASSWORD}, auth=token).status_code == 204
+    for previous in (token, other):
+        assert call(client, "/me", method="GET", auth=previous).status_code == 401
+    assert call(client, "/auth/login", {"email": email, "password": PASSWORD, "client": "mobile"}).status_code == 401
+    notice = [body for recipient, title, body in messages() if recipient == email and title == "Aviso de seguridad"]
+    assert notice and "Eliminaste tu cuenta" in notice[-1]
+
+    async def account(db):
+        return (await db.execute(text(
+            "SELECT email, full_name, phone, active FROM users WHERE full_name = 'Cuenta eliminada'"))).one()
+    deleted = run(account)
+    assert deleted.email.endswith("@deleted.chequeao.invalid") and deleted.phone is None and deleted.active is False
+    verified(client, messages, email)
+    assert login(client, email)["access_token"]
+
+
+def test_evaluator_cannot_delete_account_from_app(runtime):
+    client, _, messages = runtime
+    email = "inspector-leaving@example.com"
+    verified(client, messages, email, account_type="evaluator")
+    token = login(client, email)["access_token"]
+    refused = call(client, "/auth/delete-account", {"password": PASSWORD}, auth=token)
+    assert refused.status_code == 409 and refused.json()["code"] == "ACCOUNT_DELETE_NOT_CUSTOMER"

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import select
 
@@ -90,6 +91,14 @@ def test_customer_care_plan_tracks_findings_and_reminds_once(company_offer, monk
     monkeypatch.setattr(care_service, "_next_scan", None)
     run(send_care_reminders)
     assert run(lambda db: db.scalar(select(InspectionFindingProgress.reminded_at))) == first
+    me = expect(call(client, "/me", method="GET", auth=customer))["id"]
+    overview = run(lambda db: care_service.customer_care_overview(db, UUID(me)))
+    assert overview["care_pending"] == [{"booking_id": UUID(delivered["booking_id"]), "vehicle_description": None,
+                                         "pending": 1, "next_due_at": submitted + timedelta(days=90)}]
+    assert [row["label"] for row in overview["care_reminders"]] == ["Frenos"]
+    resolved = expect(call(client, finding, {"resolved": True}, method="PUT", auth=customer))
+    overview = run(lambda db: care_service.customer_care_overview(db, UUID(me)))
+    assert overview == {"care_pending": [], "care_reminders": []}
     reopened = expect(call(client, finding, {"resolved": False}, method="PUT", auth=customer))
     assert reopened["items"][0]["resolved_at"] is None
 

@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.config import get_settings
 from app.core.security import now
@@ -288,3 +289,47 @@ async def send_care_reminders(db: AsyncSession) -> bool:
                 set_={"reminded_at": timestamp}, where=and_(InspectionFindingProgress.reminded_at.is_(None)),
             ))
     return False
+
+
+async def customer_care_overview(db: AsyncSession, customer_id: UUID) -> dict:
+    """Pending repairs per recent report and the reminders already sent, for the home snapshot."""
+    timestamp = now()
+    reservation_checkout = aliased(Checkout)
+    rows = (await db.execute(
+        request_records().with_only_columns(
+            Inspection, InspectionCarePlan.reminders,
+            CheckoutQuote.details["vehicle_description"].as_string().label("vehicle_description"),
+        ).join(Inspection, Inspection.booking_id == Booking.id)
+        .outerjoin(InspectionCarePlan, InspectionCarePlan.inspection_id == Inspection.id)
+        .outerjoin(reservation_checkout, reservation_checkout.request_id == Booking.request_id)
+        .outerjoin(CheckoutQuote, CheckoutQuote.id == reservation_checkout.id)
+        .where(Quote.customer_id == customer_id, Inspection.status == "submitted",
+               Inspection.submitted_at >= timestamp - REMINDER_WINDOW, InspectionRequest.status == "confirmed",
+               ~awaiting_customer_confirmation(InspectionRequest.id))
+        .order_by(Inspection.submitted_at.desc()).limit(10)
+    )).all()
+    pending, reminders = [], []
+    templates: dict[UUID, InspectionTemplate] = {}
+    for inspection, enabled, vehicle in rows:
+        template = templates.get(inspection.template_id) or await db.get(InspectionTemplate, inspection.template_id)
+        templates[inspection.template_id] = template
+        findings = failed_checks(template.fields, inspection.answers)
+        if not findings:
+            continue
+        progress = {row.field_key: row for row in await db.scalars(select(InspectionFindingProgress).where(
+            InspectionFindingProgress.inspection_id == inspection.id))}
+        open_items = []
+        for field, answer in findings:
+            row = progress.get(field["key"])
+            if row is not None and row.resolved_at:
+                continue
+            due = due_at(inspection.submitted_at, answer.get("severity"))
+            open_items.append(due)
+            if enabled is not False and row is not None and row.reminded_at:
+                reminders.append({"booking_id": inspection.booking_id, "label": field["label"],
+                                  "due_at": utc(due), "reminded_at": utc(row.reminded_at)})
+        if open_items:
+            pending.append({"booking_id": inspection.booking_id, "vehicle_description": vehicle,
+                            "pending": len(open_items), "next_due_at": utc(min(open_items))})
+    reminders.sort(key=lambda item: item["reminded_at"], reverse=True)
+    return {"care_pending": pending, "care_reminders": reminders[:20]}

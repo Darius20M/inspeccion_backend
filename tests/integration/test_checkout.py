@@ -228,7 +228,7 @@ def test_evaluator_realtime_accepts_existing_checkout_offer_without_a_second_boo
         assert pool.submit(socket.receive_json).result(timeout=7) == initial
         assert expect(call(client, booking_path + "/cancel-live", {}, auth=customer))["status"] == "cancelled"
         assert pool.submit(socket.receive_json).result(timeout=7) == {
-            "type": "customer_snapshot", "flow": None, "reservations": [], "published_reports": [], "payment_reminders": [],
+            "type": "customer_snapshot", "flow": None, "reservations": [], "published_reports": [], "payment_reminders": [], "care_pending": [], "care_reminders": [],
         }
 
     with client.websocket_connect("/api/v1/customer/realtime") as replay:

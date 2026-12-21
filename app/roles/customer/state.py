@@ -9,6 +9,7 @@ from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.checkout.services.fulfillment import active_customer_flow
 from app.modules.checkout.services.scheduled_payment import STATUS
 from app.modules.inspections.repositories.customer import active_reservations, recently_published_reports
+from app.modules.inspections.services.care import customer_care_overview
 from app.modules.pricing.services.quote import require_customer
 from app.roles.socket_tickets import require_socket_session
 
@@ -30,4 +31,5 @@ async def load_snapshot(db: AsyncSession, user_id: UUID, session_id: UUID) -> di
         "reservations": [dict(row) for row in await active_reservations(db, user_id)],
         "published_reports": [dict(row) for row in await recently_published_reports(db, user_id)],
         "payment_reminders": [dict(row) for row in payment_reminders.mappings()],
+        **await customer_care_overview(db, user_id),
     })

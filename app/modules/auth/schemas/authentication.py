@@ -84,6 +84,10 @@ class ChangePassword(PasswordPair):
     current_password: ExistingPassword
 
 
+class DeleteAccount(Input):
+    password: ExistingPassword
+
+
 class Refresh(Input):
     refresh_token: Opaque
 

@@ -10,11 +10,12 @@ from app.modules.auth.repositories.authentication import (
     audit, close_challenges, is_approved_evaluator, is_platform_admin, revoke,
 )
 from app.modules.auth.schemas.authentication import (
-    ChangePassword, ChallengeProof, ChallengeToken, EmailInput, Factor, Login, MfaChallenge,
+    ChangePassword, ChallengeProof, ChallengeToken, DeleteAccount, EmailInput, Factor, Login, MfaChallenge,
     MfaSetupComplete, MfaSetupProgress, Profile, RecoveryProof, Refresh, Register, ResetPassword,
     Setup, SetupAuthorization, SetupProof, SetupToken, Tokens, VerifyEmail,
 )
 from app.modules.auth.services import mfa, otp
+from app.modules.auth.services.account_deletion import delete_customer_account
 from app.modules.auth.services.authentication import (
     authenticate, change_password, confirm_current_session, create_session, delete_cookies,
     evaluator_application, login_challenge, refresh_session, register, request_ip,
@@ -167,6 +168,12 @@ async def password_change(data: ChangePassword, response: Response, db: Database
     await change_password(db, identity, data.current_password, data.password1)
     delete_cookies(response)
     return {"next_action": "login"}
+
+
+@auth.post("/delete-account", status_code=204)
+async def account_delete(data: DeleteAccount, response: Response, db: Database, identity: CurrentUser):
+    await delete_customer_account(db, identity, data.password)
+    delete_cookies(response)
 
 
 @auth.post("/mfa/verify", response_model=Tokens, response_model_exclude_none=True)
