@@ -31,6 +31,7 @@ COPY = {
     "evaluator_message": ("Nuevo mensaje de tu evaluación", "Abre la cita para leer el mensaje."),
     "evaluator_booking_cancelled": ("El cliente canceló la cita", "Consulta la cancelación en tus notificaciones."),
     "report": ("Tu informe está disponible", "Abre CHEQUEAO para consultar el resultado."),
+    "care_reminder": ("Se acerca una reparación pendiente", "Revisa tu plan de cuidado en CHEQUEAO."),
     "rescheduled": ("Cambió el horario de una cita", "Consulta el nuevo horario en tu agenda."),
     "booking_updated": ("Tu cita cambió de horario", "Consulta el nuevo horario de tu evaluación."),
     "booking_cancelled": ("Se canceló tu evaluación", "El evaluador canceló la cita. No se aplicará ningún cargo por la cancelación."),

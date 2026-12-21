@@ -189,6 +189,6 @@ def test_paypal_sandbox_checkout(live_home_market, monkeypatch, finish):
 
     detail = expect(call(client, f"/me/activity-checkouts/{quote_id}/payment", auth=customer, method="GET"))
     assert detail["mode"] == "paypal_sandbox" and detail["method_brand"] == "paypal"
-    assert detail["status"] == expected and detail["receipt_available"] is False
+    assert detail["status"] == expected and detail["receipt_available"] is (expected == "captured")
     assert detail["paypal_usd_minor"] == captured_usd_minor
     assert call(client, f"/admin/simulated-payments/{quote_id}", auth=actors["admin"], method="GET").status_code == 404

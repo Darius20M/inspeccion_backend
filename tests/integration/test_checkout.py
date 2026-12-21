@@ -925,6 +925,7 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     assert detail["payment_summary"] == {
         "status": "refunded", "mode": "simulated", "amount_minor": 222_000,
         "captured_minor": 222_000, "currency": "DOP", "occurred_at": refund_movement["created_at"],
+        "pending_operation": None,
     }
     assert customer_payment["status"] == "refunded" and customer_payment["receipt_available"] is True
     assert {row["kind"] for row in customer_payment["movements"]} == {"authorization", "capture", "refund"}
@@ -1149,7 +1150,7 @@ def test_direct_now_and_proposal_conversion(dispatch_market):
     assert movements["release"] + movements["cancellation_fee"] == movements["authorization"]
     receipt = call(client, customer_payment_path + "/receipt", auth=customer, method="GET")
     assert receipt.status_code == 200
-    assert "Cargo de cancelación simulado" in PdfReader(BytesIO(receipt.content)).pages[0].extract_text()
+    assert "Cargo por cancelación" in PdfReader(BytesIO(receipt.content)).pages[0].extract_text()
 
     request = expect(call(client, "/independent-requests", {**slot, "modality": "center"}, auth=customer,
                           extra={"Idempotency-Key": "managed-proposal-conversion"}), 201)

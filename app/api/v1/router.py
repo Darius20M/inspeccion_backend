@@ -18,6 +18,7 @@ from app.modules.dispatch.routers.invitation import router as dispatch
 from app.modules.eligibility.routers.coverage import router as coverage
 from app.modules.inspections.routers.inspection import router as inspections
 from app.modules.inspections.routers.rating import router as ratings
+from app.modules.inspections.routers.care import router as inspection_care
 from app.modules.markets.routers.market import router as markets
 from app.modules.notifications.routers.push import router as push_devices
 from app.modules.payments.routers.payment import router as payments
@@ -71,6 +72,7 @@ router.include_router(dispatch)
 router.include_router(proposals)
 router.include_router(inspections)
 router.include_router(ratings)
+router.include_router(inspection_care)
 router.include_router(evidence)
 router.include_router(checkout)
 router.include_router(payments)
