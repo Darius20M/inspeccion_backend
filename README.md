@@ -204,6 +204,8 @@ Para usar Neon al ejecutar la API en la máquina local, configura los campos `DB
 
 Aplica `alembic upgrade head`. Para enviar avisos por Expo activa `EXPO_PUSH_ENABLED`, configura `EXPO_PUSH_ACCESS_TOKEN` si el proyecto exige autenticación y ejecuta `python -m app.workers.push_tasks` junto a la API y el worker de despacho. Con Compose puedes ejecutar `docker compose --profile push up -d push-worker`. El worker consulta los recibos y retira los tokens que Expo marca como `DeviceNotRegistered`. Los avisos nacen de ofertas y citas autorizadas y no incluyen dirección, importe ni texto del chat. [Servicio Push de Expo](https://docs.expo.dev/push-notifications/sending-notifications/)
 
+Para activar los avisos solo para evaluadores aprobados, configura `EXPO_PUSH_EVALUATOR_ONLY=true` junto con `EXPO_PUSH_ENABLED=true` en la API y los workers. Este modo limita el registro y el envío a ofertas inmediatas o programadas, asignaciones, mensajes del cliente, cancelaciones y cambios de horario. Los usuarios pueden desactivar su dispositivo en cualquier momento.
+
 El worker de inspecciones encola el push de informe cuando termina de guardar el PDF. El aviso usa el identificador de la cita para que el cliente abra su informe. El detalle del pago y Actividad muestran una liberación o un cargo de cancelación pendiente hasta que el worker de la pasarela confirme la operación. Tras un cobro confirmado, el titular puede descargar el comprobante de prueba, también para pagos en PayPal Sandbox y dLocal Go Sandbox.
 
 En una búsqueda inmediata, el cliente puede recibir avisos de asignación, búsqueda de reemplazo y cierre sin asignación. Cada aviso abre la solicitud vigente. El worker omite los avisos de asignaciones y reemplazos que cambiaron mientras esperaban el envío.

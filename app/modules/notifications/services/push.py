@@ -13,8 +13,12 @@ from app.modules.notifications.models.push import PushDelivery, PushDevice
 from app.modules.providers.models.provider import Provider
 from app.modules.users.models.user import User
 
+EVALUATOR_ALERTS = frozenset({
+    "offer", "scheduled_offer", "assigned", "evaluator_message", "evaluator_booking_cancelled", "rescheduled",
+})
+
 COPY = {
-    "offer": ("Nueva solicitud de evaluación", "Abre CHEQUEAO para revisar la oferta."),
+    "offer": ("Cliente disponible", "Abre CHEQUEAO para revisar la solicitud antes de que venza."),
     "scheduled_offer": ("Nueva solicitud programada", "Consulta el horario en tu agenda."),
     "scheduled_payment_due": ("Autoriza el pago de tu evaluación", "Abre la reserva en CHEQUEAO para completar la autorización."),
     "company_offer": ("Nueva solicitud para tu empresa", "Consulta la oferta en la bandeja de la empresa."),
@@ -42,7 +46,8 @@ async def enqueue_push(
     db: AsyncSession, users: set[UUID], kind: str, target_id: UUID, *, event_id: UUID | None = None,
     expires_at: datetime | None = None,
 ) -> None:
-    if not users or not get_settings().expo_push_enabled:
+    settings = get_settings()
+    if not users or not settings.expo_push_enabled or (settings.expo_push_evaluator_only and kind not in EVALUATOR_ALERTS):
         return
     timestamp = now()
     expiry = expires_at or timestamp + timedelta(hours=24)

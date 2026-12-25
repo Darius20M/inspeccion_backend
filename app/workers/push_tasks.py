@@ -21,7 +21,8 @@ from app.modules.bookings.models.journey import BookingJourney
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.notifications.models.push import PushDelivery, PushDevice
-from app.modules.notifications.services.push import COPY
+from app.modules.notifications.services.push import COPY, EVALUATOR_ALERTS
+from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.users.models.user import User
 
@@ -69,6 +70,11 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
         job.next_attempt = None
         return True
     if job.ticket is None:
+        if get_settings().expo_push_evaluator_only:
+            profile = await db.get(EvaluatorProfile, job.user_id)
+            if job.kind not in EVALUATOR_ALERTS or profile is None or profile.status != "approved":
+                job.next_attempt = None
+                return True
         if job.expires_at <= timestamp:
             job.next_attempt = None
             return True
@@ -92,7 +98,7 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
             response = await client.post(BASE + "send", json={
                 "to": job.token, "title": title, "body": body, "sound": "default", "channelId": "citas",
                 "ttl": max(1, int((job.expires_at - timestamp).total_seconds())),
-                "priority": "high" if job.kind in {"offer", "scheduled_offer", "company_offer"} else "default",
+                "priority": "high" if job.kind in EVALUATOR_ALERTS or job.kind == "company_offer" else "default",
                 "data": {"kind": job.kind, "target": str(job.target_id), "recipient": str(job.user_id)},
             })
             response.raise_for_status()

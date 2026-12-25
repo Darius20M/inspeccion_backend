@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     realtime_snapshot_seconds: int = Field(default=10, ge=1, le=30)
     realtime_lease_seconds: int = Field(default=75, ge=30, le=180)
     expo_push_enabled: bool = False
+    expo_push_evaluator_only: bool = False
     expo_push_access_token: SecretStr | None = None
     social_callback_origin: HttpUrl | None = None
     social_web_return_url: HttpUrl | None = None

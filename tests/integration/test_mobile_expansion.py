@@ -252,6 +252,49 @@ def test_legal_and_social_callback_are_versioned_and_single_use(runtime, monkeyp
     run(inspect)
 
 
+def test_evaluator_push_only_on_live_offer(live_home_market, monkeypatch):
+    client, run, actors, slot, reviewers = live_home_market
+    monkeypatch.setenv("EXPO_PUSH_ENABLED", "true")
+    monkeypatch.setenv("EXPO_PUSH_EVALUATOR_ONLY", "true")
+    get_settings.cache_clear()
+    customer = actors["customer"]
+    evaluator = next(iter(reviewers.values()))
+    for actor, enabled in [(customer, False), (evaluator, True)]:
+        assert expect(call(client, "/me/push-devices/availability", auth=actor, method="GET")) == {"available": enabled}
+        registration = call(client, f"/me/push-devices/{uuid4()}", {"token": "ExpoPushToken[androidtest]"},
+                            method="PUT", auth=actor)
+        assert registration.status_code == (204 if enabled else 403)
+
+    presence = expect(call(client, "/evaluator/search/start", LOCATION, auth=evaluator))
+    fresh = expect(call(client, "/evaluator/search/location", {**LOCATION, "search_id": presence["search_id"]},
+                        method="PUT", auth=evaluator))
+    assert fresh["active"] and fresh["search_id"] == presence["search_id"]
+    checkout = open_home_checkout(client, slot, customer)
+    sent = []
+
+    def expo_transport(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"status": "ok", "id": "test-ticket"}})
+
+    async def drain(db):
+        from app.modules.notifications.services.push import enqueue_push
+        offer = await db.scalar(select(PushDelivery).where(PushDelivery.kind == "offer"))
+        assert offer is not None
+        await enqueue_push(db, {offer.user_id}, "customer_message", uuid4())
+        assert await db.scalar(select(func.count()).select_from(PushDelivery)) == 1
+        async with httpx.AsyncClient(transport=httpx.MockTransport(expo_transport)) as expo:
+            assert await deliver_one(db, expo)
+            await db.flush()
+            assert not await deliver_one(db, expo)
+
+    run(drain)
+    assert len(sent) == 1
+    assert sent[0]["data"]["target"] == checkout["id"] and sent[0]["data"]["kind"] == "offer"
+    assert sent[0]["priority"] == "high" and sent[0]["channelId"] == "citas"
+    assert sent[0]["to"] == "ExpoPushToken[androidtest]"
+    assert set(sent[0]["data"]) == {"kind", "target", "recipient"}
+
+
 def test_live_push_follows_latest_booking_and_expires_without_duplicates(live_home_market, monkeypatch):
     client, run, actors, slot, reviewers = live_home_market
     monkeypatch.setenv("EXPO_PUSH_ENABLED", "true")
