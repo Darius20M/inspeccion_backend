@@ -35,7 +35,7 @@ from app.modules.requests.services.independent import owned_independent
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
-from app.modules.notifications.services.push import checkout_offer_push, enqueue_push
+from app.modules.notifications.services.push import checkout_offer_push, enqueue_push, journey_push
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
 from app.modules.platform.settings import ensure_module
@@ -271,6 +271,7 @@ async def finish_unfulfilled(db: AsyncSession, checkout: Checkout, quote: Checko
     checkout.next_action_at = None
     if quote.timing == "now" and quote.channel == "automatic":
         await enqueue_push(db, {quote.customer_id}, "live_unfulfilled", checkout.id)
+        await journey_push(db, quote.customer_id, checkout.id, f"unfulfilled:{int(now().timestamp())}")
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
 
 
@@ -493,6 +494,8 @@ async def confirm(
     await payments.authorize(db, checkout, method, quote)
     if automatic:
         await advance(db, checkout, quote)
+        if quote.timing == "now" and checkout.status == "searching":
+            await journey_push(db, customer_id, checkout.id, "searching", expires_at=checkout.deadline)
     else:
         await materialize(db, checkout, direct_offer, customer_id, None)
     audit(db, "checkout_authorized", customer_id, checkout_id)
@@ -642,6 +645,8 @@ async def cancel_owned(
     else:
         realtime_wait = False
     await payments.cancel_checkout(db, checkout, "customer", waive_fee=realtime_wait, accepted_fee_minor=accepted_fee_minor)
+    if quote.timing == "now":
+        await journey_push(db, actor_id, checkout.id, f"ended:{int(now().timestamp())}")
     if realtime_wait:
         await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     await db.flush()
@@ -698,6 +703,7 @@ async def replace_live_assignment(db: AsyncSession, request: InspectionRequest, 
     if checkout.status == "searching":
         await enqueue_push(db, {quote.customer_id}, "live_replacing", checkout.id,
                            event_id=booking.id, expires_at=checkout.deadline)
+        await journey_push(db, quote.customer_id, checkout.id, f"searching:{booking.id}")
     return True
 
 

@@ -7,8 +7,10 @@ from fastapi import HTTPException
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.security import digest, now
 from app.modules.auth.models.authentication import AuthSession
+from app.modules.auth.repositories.authentication import limit
 from app.modules.auth.services.authentication import active_session
 from app.modules.users.models.user import User
 from app.roles.evaluator.models import SocketTicket
@@ -24,6 +26,7 @@ async def require_socket_session(db: AsyncSession, user_id: UUID, session_id: UU
 
 
 async def issue_ticket(db: AsyncSession, user_id: UUID, session_id: UUID, scope: SocketScope) -> dict:
+    await limit(db, f"{scope}_ticket_user", str(user_id), get_settings().realtime_ticket_user_limit, 60)
     await db.execute(delete(SocketTicket).where(SocketTicket.expires_at < now()))
     await db.execute(delete(SocketTicket).where(SocketTicket.session_id == session_id, SocketTicket.scope == scope))
     token = token_urlsafe(32)

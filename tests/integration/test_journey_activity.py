@@ -128,3 +128,38 @@ def test_expired_iphone_token_is_forgotten_and_outages_retry(iphone):
     # The channel created before the outage is reused.
     assert [entry[2] for entry in drain()[0]] == [start]
     assert run(lambda db: db.scalar(select(PushDevice.activity_token).where(PushDevice.token == "ExpoPushToken[iphone]"))) is None
+
+
+def test_offer_activity_opens_and_ends_with_the_answer(iphone, monkeypatch):
+    from app.modules.checkout.models.checkout import CheckoutOffer
+    from app.modules.notifications.services.journey_activity import close_offer, deliver_offer
+
+    run, calls = iphone.run if hasattr(iphone, "run") else iphone[1], []
+
+    class Recorder:
+        async def create_channel(self):
+            return "canal"
+
+        async def start(self, token, aps, expires_at):
+            calls.append(aps)
+
+        async def broadcast(self, channel, aps, expires_at, *, urgent):
+            calls.append(aps)
+
+    async def scenario(db):
+        device = await db.scalar(select(PushDevice).where(PushDevice.activity_token.is_not(None)))
+        offer = await db.scalar(select(CheckoutOffer).where(CheckoutOffer.status == "accepted"))
+        job = PushDelivery(token=device.token, event_key=f"offer:{offer.id}", user_id=device.user_id, kind="offer",
+                           target_id=offer.checkout_id, expires_at=now() + timedelta(seconds=45), attempts=0)
+        card = {"stage": "offer", "offer": str(offer.id), "vehicle": "Hyundai Tucson", "answer": "secreto", "offered_at": 1, "expires_at": 2}
+        for _ in range(2):
+            assert await deliver_offer(db, Recorder(), job, device, card, now())
+        await db.flush()
+        closing = await db.scalar(select(PushDelivery).where(PushDelivery.kind == "offer_closed"))
+        await close_offer(db, Recorder(), closing, device, now())
+        await db.rollback()
+
+    run(scenario)
+    start, end = calls
+    assert start["event"] == "start" and "secreto" not in json.dumps(start) and start["stale-date"] == 2
+    assert end["event"] == "end" and "offer_accepted" in json.dumps(end)

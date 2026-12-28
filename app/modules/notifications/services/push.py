@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, false, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,11 +15,16 @@ from app.modules.users.models.user import User
 
 EVALUATOR_ALERTS = frozenset({
     "offer", "scheduled_offer", "assigned", "evaluator_message", "evaluator_booking_cancelled", "rescheduled",
+    "customer_ready", "offer_closed",
 })
 
 # Android devices with the tracking card receive these moments as a new stage of the card instead of a second notice.
 # An iPhone keeps the notice because the customer may have dismissed the card.
 JOURNEY_CARD_KINDS = frozenset({"arrival", "report", "booking_cancelled"})
+# The search, the assignment and the reminder joined the card in its second version.
+CARD_VERSION = 2
+SEARCH_CARD_KINDS = frozenset({"live_booking", "live_unfulfilled", "visit_reminder"})
+SEARCH_MOMENTS = frozenset({"searching", "assigned", "unfulfilled", "ended"})
 
 COPY = {
     "offer": ("Cliente disponible", "Abre CHEQUEAO para revisar la solicitud antes de que venza."),
@@ -35,6 +40,8 @@ COPY = {
     "live_unfulfilled": ("Tu búsqueda terminó sin asignación", "Abre CHEQUEAO para programar tu evaluación para más tarde."),
     "assigned": ("Tienes una cita asignada", "Consulta los detalles de tu evaluación."),
     "arrival": ("Tu evaluador llegó", "Abre el seguimiento de tu evaluación."),
+    "visit_reminder": ("Tu cita es en una hora", "Prepara las llaves, la matrícula y el espacio."),
+    "customer_ready": ("El cliente ya preparó el carro", "Todo está listo para tu cita."),
     "customer_message": ("Nuevo mensaje de tu evaluación", "Abre el seguimiento para leer el mensaje."),
     "evaluator_message": ("Nuevo mensaje de tu evaluación", "Abre la cita para leer el mensaje."),
     "evaluator_booking_cancelled": ("El cliente canceló la cita", "Consulta la cancelación en tus notificaciones."),
@@ -60,9 +67,16 @@ async def enqueue_push(
     event_key = f"{kind}:{event_id or target_id}" + (f":{moment}" if moment else "")
     query = select(PushDevice.token, PushDevice.user_id).where(PushDevice.user_id.in_(users))
     if kind == "journey":
-        query = query.where(or_(PushDevice.journey_card, PushDevice.activity_token.is_not(None)))
+        name = (moment or "").split(":")[0]
+        # The reminder is an ordinary notice on iPhone, where an activity only follows something in progress.
+        activity = PushDevice.activity_token.is_not(None) if name not in {"upcoming", "ready"} else false()
+        query = query.where(or_(PushDevice.journey_card, activity))
+        if name in SEARCH_MOMENTS or name in {"upcoming", "ready"}:
+            query = query.where(PushDevice.card_version >= CARD_VERSION)
     elif kind in JOURNEY_CARD_KINDS:
         query = query.where(PushDevice.journey_card.is_(False))
+    elif kind in SEARCH_CARD_KINDS:
+        query = query.where(~and_(PushDevice.journey_card, PushDevice.card_version >= CARD_VERSION))
     devices = await db.execute(query.order_by(PushDevice.token).with_for_update(read=True, key_share=True))
     rows = [
         {"token": token, "user_id": user, "event_key": event_key, "kind": kind, "target_id": target_id,
@@ -74,12 +88,13 @@ async def enqueue_push(
 
 
 async def journey_push(
-    db: AsyncSession, customer_id: UUID, booking_id: UUID, moment: str, *, delay: timedelta = timedelta(),
+    db: AsyncSession, customer_id: UUID, target_id: UUID, moment: str, *, delay: timedelta = timedelta(),
+    expires_at: datetime | None = None,
 ) -> None:
     """Pide actualizar la tarjeta. El worker lee la etapa vigente al enviar, por lo que aquí solo viaja el momento."""
     ttl = {"eta": timedelta(minutes=5), "progress": timedelta(minutes=10), "en_route": timedelta(minutes=30),
            "arrived": timedelta(hours=2), "in_progress": timedelta(hours=2)}.get(moment.split(":")[0], timedelta(hours=24))
-    await enqueue_push(db, {customer_id}, "journey", booking_id, moment=moment, delay=delay, expires_at=now() + ttl)
+    await enqueue_push(db, {customer_id}, "journey", target_id, moment=moment, delay=delay, expires_at=expires_at or now() + ttl)
 
 
 async def company_push_users(db: AsyncSession, company_id: UUID) -> set[UUID]:
@@ -96,6 +111,7 @@ async def customer_booking_push(db: AsyncSession, customer_id: UUID, booking_id:
     quote = await db.get(CheckoutQuote, checkout_id) if checkout_id else None
     if quote and quote.timing == "now":
         await enqueue_push(db, {customer_id}, "live_booking", checkout_id, event_id=booking_id)
+        await journey_push(db, customer_id, checkout_id, f"assigned:{booking_id}")
     else:
         await enqueue_push(db, {customer_id}, "booking", booking_id)
 

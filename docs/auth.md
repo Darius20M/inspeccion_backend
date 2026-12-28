@@ -48,6 +48,7 @@ Las respuestas de autenticación incluyen `Cache-Control: no-store`. Un error es
 | Configuración y reenvío MFA | 30 solicitudes por IP por hora para iniciar, reenviar o cancelar. Hay límites adicionales por usuario y de entrega. |
 | Renovación | 120 solicitudes por IP y 60 renovaciones por sesión en 15 minutos. La detección de reutilización se mantiene. |
 | Cambio de contraseña y otras operaciones de cuenta | 30 intentos de cambio por IP y 5 por cuenta en 15 minutos. Las demás escrituras comparten 60 solicitudes por IP en 15 minutos. |
+| Conexión en vivo | 30 tickets por usuario por minuto, separados para cliente y evaluador (`REALTIME_TICKET_USER_LIMIT`). No cuenta por IP: varias personas en la misma red no comparten el cupo. |
 
 Cuando hay un proxy inverso, configura `FORWARDED_ALLOW_IPS` con las IP o redes de los proxies que controlas. La API usa la IP de cliente resuelta por Uvicorn. Conserva el acceso al backend restringido al proxy en el despliegue.
 

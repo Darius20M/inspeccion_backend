@@ -27,6 +27,8 @@ class PushRegistration(BaseModel):
     token: str = Field(max_length=255, pattern=r"^(Expo|Exponent)PushToken\[[A-Za-z0-9_\-]+\]$")
     journey_card: bool = False
     journey_vehicle: bool = False
+    journey_result: bool = False
+    card_version: int = Field(default=0, ge=0, le=100)
     journey_activity: JourneyActivityRegistration | None = None
 
 
@@ -54,6 +56,7 @@ async def register_push(installation_id: UUID, data: PushRegistration, db: Datab
     ))
     values = {"installation_id": installation_id, "user_id": actor.id, "session_id": identity.session.id,
               "journey_card": data.journey_card, "journey_vehicle": data.journey_vehicle,
+              "journey_result": data.journey_result, "card_version": data.card_version,
               "activity_token": data.journey_activity.token if data.journey_activity else None,
               "activity_language": data.journey_activity.language if data.journey_activity else None,
               "activity_assets": data.journey_activity.assets if data.journey_activity else None}

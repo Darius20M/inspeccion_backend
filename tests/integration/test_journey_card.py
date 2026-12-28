@@ -14,7 +14,7 @@ from app.modules.bookings.models.journey import BookingJourney
 from app.roles.evaluator import service as evaluator_search
 from app.modules.inspections.models.report import InspectionReport
 from app.modules.notifications.models.push import PushDelivery
-from app.modules.notifications.services import journey_card
+from app.modules.bookings.services import visit_details
 from app.workers.push_tasks import deliver_one
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
@@ -41,7 +41,7 @@ def trip(live_home_market, monkeypatch):
         return DrivingRoute(5_000, 661, [origin, destination])
 
     monkeypatch.setattr(evaluator_search, "shortest_driving_route", shortest)
-    monkeypatch.setattr(journey_card, "driving_route", driving)
+    monkeypatch.setattr(visit_details, "driving_route", driving)
     expect(call(client, "/evaluator/search/start", checkout.LOCATION, auth=evaluator))
     checkout.open_home_checkout(client, slot, customer)
     search = expect(call(client, "/evaluator/search", method="GET", auth=evaluator))
@@ -138,7 +138,7 @@ def test_card_closes_with_the_booking_and_respects_the_device(trip, monkeypatch)
     async def offline(origin, destination):
         raise HTTPException(503)
 
-    monkeypatch.setattr(journey_card, "driving_route", offline)
+    monkeypatch.setattr(visit_details, "driving_route", offline)
     expect(call(client, path_booking(booking) + "/location", fix(ORIGIN), method="PUT", auth=evaluator))
     [message] = drain()[CARD]
     assert message["data"]["stage"] == "en_route" and "minutes" not in message["data"]
@@ -157,5 +157,5 @@ def test_card_is_not_queued_when_push_is_only_for_evaluators(trip, monkeypatch):
 
 
 def test_short_name_and_vehicle_never_expose_the_vin():
-    assert [journey_card.short_name(name) for name in ("Omar Méndez Tejada", "Omar", "")] == ["Omar M.", "Omar", ""]
-    assert journey_card.VIN.search("Toyota 1HGCM82633A004352") and not journey_card.VIN.search("Hyundai Tucson 2021")
+    assert [visit_details.short_name(name) for name in ("Omar Méndez Tejada", "Omar", "")] == ["Omar M.", "Omar", ""]
+    assert visit_details.VIN.search("Toyota 1HGCM82633A004352") and not visit_details.VIN.search("Hyundai Tucson 2021")

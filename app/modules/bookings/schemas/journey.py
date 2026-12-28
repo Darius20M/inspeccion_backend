@@ -65,6 +65,11 @@ class JourneyView(BaseModel):
     modality: Literal["home", "center"]
     status: JourneyStatus
     evaluator_name: str
+    evaluator_rating: float | None = None
+    evaluator_photo_url: str | None = None
+    meeting_address: str | None = None
+    scheduled: bool = False
+    timezone: str | None = None
     destination: Coordinates | None
     position: Coordinates | None
     position_at: datetime | None

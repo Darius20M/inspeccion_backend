@@ -17,6 +17,8 @@ from app.modules.bookings.schemas.journey import (
 )
 from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, stop_sharing
 from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
+from app.modules.bookings.services.visit import market_timezone
+from app.modules.bookings.services.visit_details import evaluator_card, meeting_address
 from app.modules.bookings.services.presence import nearby_presence, publish_presence, remove_presence
 from app.modules.checkout.schemas.checkout import CancellationPreview, SearchInput
 from app.modules.checkout.models.checkout import CheckoutQuote
@@ -57,7 +59,15 @@ async def checkout_availability(data: SearchInput, db: Database, identity: Curre
 @router.get("/bookings/{booking_id}/journey", response_model=JourneyView)
 async def journey_state(booking_id: UUID, db: Database, identity: CurrentUser):
     journey = await read_journey(db, booking_id, identity.user.id, include_progress=True)
-    return journey.view(now())
+    view = journey.view(now())
+    if journey.customer:
+        evaluator = await evaluator_card(db, journey.record.block.evaluator_id)
+        view.evaluator_rating, view.evaluator_photo_url = evaluator.rating, evaluator.photo
+        view.scheduled = not journey.immediate
+        view.timezone = await market_timezone(db, journey)
+        if journey.home:
+            view.meeting_address = await meeting_address(db, journey.record.request.id)
+    return view
 
 
 @router.put("/bookings/{booking_id}/journey/location", response_model=JourneyView)
@@ -216,6 +226,9 @@ async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: D
     )):
         await payments.cancel_request_payment(db, journey.record.request.id, kind, legacy_live=True,
                                               accepted_fee_minor=data.accepted_fee_minor)
+        if journey.immediate and (checkout := await payments.request_checkout(db, journey.record.request.id)):
+            # Before the trip starts the visible card still belongs to the search.
+            await journey_push(db, journey.record.quote.customer_id, checkout.id, f"ended:{int(now().timestamp())}")
         if kind == "evaluator":
             await enqueue_push(db, {journey.record.quote.customer_id}, "booking_cancelled", booking_id)
             await journey_push(db, journey.record.quote.customer_id, booking_id, "cancelled")

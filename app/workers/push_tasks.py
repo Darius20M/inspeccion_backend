@@ -22,10 +22,12 @@ from app.modules.bookings.models.journey import BookingJourney
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.notifications.models.push import PushDelivery, PushDevice
-from app.modules.notifications.services.journey_activity import close_channel, deliver_activity
+from app.modules.notifications.services.journey_activity import close_channel, close_offer, deliver_activity, deliver_offer
 from app.modules.notifications.services.journey_card import journey_card
-from app.modules.notifications.services.push import COPY, EVALUATOR_ALERTS
+from app.modules.notifications.services.offer_card import offer_card, ready_card
+from app.modules.notifications.services.push import CARD_VERSION, COPY, EVALUATOR_ALERTS
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.users.models.user import User
 
@@ -34,6 +36,15 @@ BASE = "https://exp.host/--/api/v2/push/"
 
 def backoff(attempts: int) -> timedelta:
     return timedelta(seconds=min(900, 15 * 2 ** attempts))
+
+
+async def reminder_current(db: AsyncSession, job: PushDelivery) -> bool:
+    starts_at = await db.scalar(select(Quote.starts_at).join(InspectionRequest, InspectionRequest.quote_id == Quote.id)
+                                .join(Booking, Booking.request_id == InspectionRequest.id)
+                                .outerjoin(BookingJourney, BookingJourney.booking_id == Booking.id)
+                                .where(Booking.id == job.target_id, InspectionRequest.status == "confirmed",
+                                       BookingJourney.departed_at.is_(None)))
+    return starts_at is not None and job.event_key.endswith(f":{int(starts_at.timestamp())}")
 
 
 LIVE_KINDS = {"live_booking", "live_replacing", "live_unfulfilled"}
@@ -78,6 +89,7 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient, apns: Apns | 
     ):
         job.next_attempt = None
         return True
+    card: dict | None = None
     if job.ticket is None:
         if get_settings().expo_push_evaluator_only:
             profile = await db.get(EvaluatorProfile, job.user_id)
@@ -90,11 +102,29 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient, apns: Apns | 
         if job.kind in LIVE_KINDS and not await live_notice_current(db, job):
             job.next_attempt = None
             return True
+        if job.kind in {"visit_reminder", "customer_ready"} and not await reminder_current(db, job):
+            job.next_attempt = None
+            return True
+        if job.kind == "offer_closed":
+            if apns:
+                await close_offer(db, apns, job, device, timestamp)
+            job.next_attempt = None
+            return True
         if job.kind in {"offer", "scheduled_offer", "company_offer"}:
             offer = await db.get(CheckoutOffer, UUID(job.event_key.split(":", 1)[1]))
             if offer is None or offer.status != "offered" or not offer.expires_at or offer.expires_at <= timestamp:
                 job.next_attempt = None
                 return True
+        if job.kind in {"offer", "customer_ready"} and device.card_version >= CARD_VERSION:
+            if job.kind == "offer":
+                card = await offer_card(db, job, device)
+                if card and device.activity_token:
+                    if apns and await deliver_offer(db, apns, job, device, card, timestamp):
+                        job.next_attempt = None
+                        return True
+                    card = None
+            elif not device.activity_token:
+                card = await ready_card(db, job)
         if job.kind == "journey":
             wanted = device.journey_card or (apns and device.activity_token)
             card = await journey_card(db, job, device, timestamp) if wanted else None
@@ -118,7 +148,7 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient, apns: Apns | 
                 "to": job.token, "ttl": max(1, int((job.expires_at - timestamp).total_seconds())),
                 "data": {"kind": job.kind, "target": str(job.target_id), "recipient": str(job.user_id)},
             }
-            if job.kind == "journey":
+            if card is not None:
                 # Without title or body Android hands the data to the app, which draws the card.
                 message["priority"] = "high"
                 message["data"] |= card

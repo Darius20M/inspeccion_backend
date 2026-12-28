@@ -48,6 +48,9 @@ async def auth_ip_budget(
         return
     settings = get_settings()
     name = request.scope["route"].name
+    if name in {"customer_realtime_ticket", "realtime_ticket"}:
+        # People behind the same network reconnect at once; issue_ticket limits each account instead.
+        return
     scope, quota, window = "auth_write_ip", settings.auth_write_ip_limit, 900
     if name == "login":
         scope, quota, window = "login_ip", settings.login_ip_limit, settings.login_window_seconds
@@ -65,8 +68,6 @@ async def auth_ip_budget(
         scope, quota = "refresh_ip", settings.refresh_ip_limit
     elif name == "password_change":
         scope, quota = "password_change_ip", settings.login_ip_limit
-    elif name in {"customer_realtime_ticket", "realtime_ticket"}:
-        scope = "realtime_ticket_ip"
     elif name == "cancel_order":
         scope = "card_payment_cancel_ip"
     elif name in {"quote_inspection", "preview_proposal", "preview_checkout"}:

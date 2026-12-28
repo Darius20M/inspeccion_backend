@@ -19,6 +19,7 @@ from app.modules.bookings.models.reschedule import BookingReschedule
 from app.modules.bookings.models.scheduled import ScheduledRequest
 from app.modules.bookings.schedule_rules import MIN_SCHEDULE_LEAD, validate_scheduled_start
 from app.modules.bookings.services.booking import booking_view, current_provider
+from app.modules.bookings.services.visit import forget_preparation
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.calendar.repositories.calendar_block import fits_center_capacity, overlapping_blocks
 from app.modules.catalog.models.service_type import ServiceType
@@ -195,6 +196,7 @@ async def move_booking(db: AsyncSession, booking_id: UUID, customer_id: UUID, st
     await db.execute(update(ScheduledRequest).where(ScheduledRequest.booking_id == booking_id).values(
         starts_at=start, updated_at=timestamp,
     ))
+    await forget_preparation(db, booking_id)
     audit(db, "booking_rescheduled", customer_id, booking_id)
     await enqueue_push(db, {record.block.evaluator_id}, "rescheduled", booking_id, event_id=event.id)
     await enqueue_push(db, {customer_id}, "booking_updated", booking_id, event_id=event.id)

@@ -318,3 +318,18 @@ def test_rejects_cross_origin_socket_before_consuming_ticket(workspace):
     with client.websocket_connect("/api/v1/evaluator/realtime", headers={"origin": "https://testserver"}) as socket:
         socket.send_json({"type": "authenticate", "ticket": issued})
         assert socket.receive_json()["type"] == "snapshot"
+
+
+def test_connection_limit_counts_each_user_even_on_the_same_network(workspace, monkeypatch):
+    client, _, tokens, _ = workspace
+    monkeypatch.setenv("REALTIME_TICKET_USER_LIMIT", "2")
+    monkeypatch.setenv("AUTH_WRITE_IP_LIMIT", "1")
+    get_settings.cache_clear()
+    path = "/evaluator/realtime-ticket"
+    assert auth.call(client, path).status_code == 401
+    for _ in range(2):
+        request(client, tokens["evaluator"], "/realtime-ticket")
+    blocked = auth.call(client, path, auth=tokens["evaluator"])
+    assert blocked.status_code == 429 and 1 <= int(blocked.headers["retry-after"]) <= 60
+    request(client, tokens["other"], "/realtime-ticket")
+    assert auth.call(client, "/customer/realtime-ticket", auth=tokens["customer"]).status_code == 200

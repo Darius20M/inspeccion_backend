@@ -6,6 +6,7 @@ from app.modules.auth.routers.social import router as social
 from app.modules.availability.routers.availability import router as availability
 from app.modules.bookings.routers.booking import router as bookings
 from app.modules.bookings.routers.journey import router as journeys
+from app.modules.bookings.routers.visit import photos as evaluator_photos, router as visits
 from app.modules.bookings.routers.scheduled import router as scheduled_requests
 from app.modules.bookings.routers.support_case import router as booking_support
 from app.modules.calendar.routers.calendar_block import router as calendar
@@ -66,6 +67,8 @@ router.include_router(inspection_requests)
 router.include_router(bookings)
 router.include_router(booking_support)
 router.include_router(journeys)
+router.include_router(visits)
+router.include_router(evaluator_photos)
 router.include_router(scheduled_requests)
 router.include_router(independent_requests)
 router.include_router(dispatch)

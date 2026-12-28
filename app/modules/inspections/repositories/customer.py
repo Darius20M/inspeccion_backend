@@ -11,7 +11,7 @@ from app.modules.catalog.models.service_type import VehicleClass
 from app.modules.checkout.models.checkout import Checkout, CheckoutQuote
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
-from app.modules.inspections.models.inspection import Inspection
+from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.vehicles.models.vehicle import VehicleModel
@@ -79,3 +79,22 @@ async def recently_published_reports(db: AsyncSession, user_id: UUID):
         .limit(20)
     )
     return (await db.execute(statement)).mappings().all()
+
+
+async def latest_report(db: AsyncSession, user_id: UUID) -> dict | None:
+    """Resumen del informe más reciente para el widget de la pantalla de inicio."""
+    reservation_checkout = aliased(Checkout)
+    row = (await db.execute(
+        customer_reservation_status(user_id)
+        .with_only_columns(Booking.id, Inspection.answers, InspectionTemplate.fields, Inspection.vehicle_class_name,
+                           CheckoutQuote.details["vehicle_description"].as_string().label("vehicle"))
+        .join(InspectionTemplate, InspectionTemplate.id == Inspection.template_id)
+        .outerjoin(reservation_checkout, reservation_checkout.request_id == Booking.request_id)
+        .outerjoin(CheckoutQuote, CheckoutQuote.id == reservation_checkout.id)
+        .where(Inspection.status == "submitted").order_by(Inspection.submitted_at.desc(), Inspection.id.desc()).limit(1)
+    )).one_or_none()
+    if row is None:
+        return None
+    values = [row.answers.get(field["key"], {}).get("value") for field in row.fields if field["kind"] == "check"]
+    return {"booking_id": row.id, "vehicle_description": row.vehicle or row.vehicle_class_name,
+            "vehicle_class": row.vehicle_class_name, "passed": values.count("pass"), "failed": values.count("fail")}

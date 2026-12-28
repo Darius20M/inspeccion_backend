@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     realtime_test_requests_enabled: bool = False
     realtime_listen_enabled: bool = True
     realtime_snapshot_seconds: int = Field(default=10, ge=1, le=30)
+    realtime_ticket_user_limit: int = Field(default=30, ge=1)
     realtime_lease_seconds: int = Field(default=75, ge=30, le=180)
     expo_push_enabled: bool = False
     expo_push_evaluator_only: bool = False

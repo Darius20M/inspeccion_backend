@@ -1,10 +1,12 @@
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, Depends, Request, Response, WebSocket
 
 from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.modules.notifications.services.offer_card import OfferAnswer, answer_offer
 from app.modules.platform.settings import require_module
 from app.roles.evaluator import notifications, service
 from app.roles.evaluator.realtime import serve
@@ -85,6 +87,20 @@ async def decline_request(request_id: UUID, data: SearchCommand, db: Database, i
     await service.decline(db, identity.user.id, identity.session.id, request_id, data.search_id)
     await changed(db, request)
     return await service.snapshot(db, identity.user.id, identity.session.id)
+
+
+class OfferAnswerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=20, max_length=2048)
+    accept: bool
+
+
+@http.post("/offer-answers", response_model=OfferAnswer, dependencies=[Depends(require_module("evaluator_search"))])
+async def answer_offer_card(data: OfferAnswerInput, db: Database, request: Request):
+    """Responde desde la pantalla bloqueada. El permiso es el token que viajó en la tarjeta, no la sesión."""
+    result = await answer_offer(db, data.token, data.accept)
+    await changed(db, request)
+    return result
 
 
 @router.websocket("/realtime")
