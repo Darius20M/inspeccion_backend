@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.security import now
 from app.db.session import get_engine
+from app.integrations.apns import Apns, apns_ready
 from app.modules.auth.models.authentication import AuthSession
 from app.modules.auth.services.authentication import active_session
 from app.modules.bookings.models.booking import Booking
@@ -21,12 +22,20 @@ from app.modules.bookings.models.journey import BookingJourney
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.notifications.models.push import PushDelivery, PushDevice
+from app.modules.notifications.services.journey_activity import close_channel, deliver_activity
+from app.modules.notifications.services.journey_card import journey_card
 from app.modules.notifications.services.push import COPY, EVALUATOR_ALERTS
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.users.models.user import User
 
 BASE = "https://exp.host/--/api/v2/push/"
+
+
+def backoff(attempts: int) -> timedelta:
+    return timedelta(seconds=min(900, 15 * 2 ** attempts))
+
+
 LIVE_KINDS = {"live_booking", "live_replacing", "live_unfulfilled"}
 
 
@@ -57,7 +66,7 @@ async def live_notice_current(db: AsyncSession, job: PushDelivery) -> bool:
     return latest == event_id
 
 
-async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
+async def deliver_one(db: AsyncSession, client: httpx.AsyncClient, apns: Apns | None = None) -> bool:
     timestamp = now()
     job = await db.scalar(select(PushDelivery).where(PushDelivery.next_attempt <= timestamp)
         .order_by(PushDelivery.next_attempt).limit(1).with_for_update(skip_locked=True))
@@ -86,6 +95,17 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
             if offer is None or offer.status != "offered" or not offer.expires_at or offer.expires_at <= timestamp:
                 job.next_attempt = None
                 return True
+        if job.kind == "journey":
+            wanted = device.journey_card or (apns and device.activity_token)
+            card = await journey_card(db, job, device, timestamp) if wanted else None
+            if card is None:
+                job.next_attempt = None
+                return True
+            if not device.journey_card:
+                job.attempts += 1
+                delivered = await deliver_activity(db, apns, job, device, card, timestamp)
+                job.next_attempt = None if delivered or job.attempts >= 8 else timestamp + backoff(job.attempts)
+                return True
 
     job.attempts += 1
     try:
@@ -94,19 +114,27 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
             response.raise_for_status()
             result = response.json().get("data", {}).get(job.ticket)
         else:
-            title, body = COPY[job.kind]
-            response = await client.post(BASE + "send", json={
-                "to": job.token, "title": title, "body": body, "sound": "default", "channelId": "citas",
-                "ttl": max(1, int((job.expires_at - timestamp).total_seconds())),
-                "priority": "high" if job.kind in EVALUATOR_ALERTS or job.kind == "company_offer" else "default",
+            message = {
+                "to": job.token, "ttl": max(1, int((job.expires_at - timestamp).total_seconds())),
                 "data": {"kind": job.kind, "target": str(job.target_id), "recipient": str(job.user_id)},
-            })
+            }
+            if job.kind == "journey":
+                # Without title or body Android hands the data to the app, which draws the card.
+                message["priority"] = "high"
+                message["data"] |= card
+            else:
+                title, body = COPY[job.kind]
+                message |= {
+                    "title": title, "body": body, "sound": "default", "channelId": "citas",
+                    "priority": "high" if job.kind in EVALUATOR_ALERTS or job.kind == "company_offer" else "default",
+                }
+            response = await client.post(BASE + "send", json=message)
             response.raise_for_status()
             result = response.json().get("data")
     except (httpx.HTTPError, ValueError):
         result = None
     if not isinstance(result, dict):
-        job.next_attempt = timestamp + timedelta(seconds=min(900, 15 * 2 ** job.attempts)) if job.attempts < 8 else None
+        job.next_attempt = timestamp + backoff(job.attempts) if job.attempts < 8 else None
     elif result.get("status") == "ok" and not job.ticket and isinstance(result.get("id"), str):
         job.ticket = result["id"]
         job.attempts = 0
@@ -117,7 +145,7 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient) -> bool:
             await db.delete(device)
         elif error == "MessageRateExceeded" and job.attempts < 8:
             job.ticket = None
-            job.next_attempt = timestamp + timedelta(seconds=min(900, 15 * 2 ** job.attempts))
+            job.next_attempt = timestamp + backoff(job.attempts)
         else:
             job.next_attempt = None
     return True
@@ -128,11 +156,12 @@ async def run() -> None:
     if not settings.expo_push_enabled:
         return
     headers = {"Authorization": "Bearer " + settings.expo_push_access_token.get_secret_value()} if settings.expo_push_access_token else {}
-    async with httpx.AsyncClient(headers=headers, timeout=8) as client:
+    async with httpx.AsyncClient(headers=headers, timeout=8) as client, httpx.AsyncClient(http2=True, timeout=8) as apple:
+        apns = Apns(apple) if apns_ready() else None
         while True:
             try:
                 async with AsyncSession(get_engine()) as db, db.begin():
-                    handled = await deliver_one(db, client)
+                    handled = await deliver_one(db, client, apns) or bool(apns and await close_channel(db, apns))
                     if not handled:
                         await db.execute(delete(PushDelivery).where(PushDelivery.next_attempt.is_(None),
                             PushDelivery.expires_at < now() - timedelta(days=2)))

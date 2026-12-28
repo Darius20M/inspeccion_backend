@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -12,7 +12,7 @@ from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
 from app.modules.checkout.services.policy import current_policy
 from app.modules.eligibility.schemas.coverage import Coordinates
-from app.modules.notifications.services.push import enqueue_push
+from app.modules.notifications.services.push import enqueue_push, journey_push
 from app.modules.payments.services import payment as payments
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.pricing.models.rate import ProviderRate, Quote
@@ -173,9 +173,13 @@ async def cancel_inspection(
     request.cancellation_reason = reason
     if block:
         block.status = "cancelled"
-        if kind == "customer":
-            booking_id = await db.scalar(select(Booking.id).where(Booking.calendar_block_id == block.id))
-            if booking_id is not None:
+        booking_id = await db.scalar(select(Booking.id).where(Booking.calendar_block_id == block.id))
+        if booking_id is not None:
+            customer_id = await db.scalar(select(Quote.customer_id).where(Quote.id == request.quote_id))
+            if customer_id is not None:
+                # A cancellation the customer must read goes first and keeps its card.
+                await journey_push(db, customer_id, booking_id, "closed", delay=timedelta(seconds=5))
+            if kind == "customer":
                 await enqueue_push(db, {block.evaluator_id}, "evaluator_booking_cancelled", booking_id)
                 await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     audit(db, "inspection_cancelled", actor_id, request.id)

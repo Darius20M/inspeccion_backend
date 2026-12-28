@@ -56,9 +56,10 @@ def test_linking_s4_parts_requires_the_matching_model_and_zone():
 
 def test_draft_saves_and_clears_a_part_link_without_inventing_a_piece(monkeypatch):
     async def exercise():
-        row = SimpleNamespace(id=uuid4(), template_id=uuid4(), answers={}, status="draft",
+        row = SimpleNamespace(id=uuid4(), booking_id=uuid4(), template_id=uuid4(), answers={}, status="draft",
                               revision=1, twin_model="sedan-v1", vehicle_class_name="Sedán", vin=None)
-        access = SimpleNamespace(inspection=row, record=SimpleNamespace(block=SimpleNamespace(status="in_progress")))
+        access = SimpleNamespace(inspection=row, record=SimpleNamespace(
+            block=SimpleNamespace(status="in_progress"), quote=SimpleNamespace(customer_id=uuid4())))
         db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(fields=[{"key": "frenos", "kind": "check"}])))
         actor = uuid4()
 
@@ -77,5 +78,6 @@ def test_draft_saves_and_clears_a_part_link_without_inventing_a_piece(monkeypatc
         assert "part_id" not in row.answers["frenos"]
 
     monkeypatch.setattr(service, "notify_progress", AsyncMock())
+    monkeypatch.setattr(service, "journey_push", AsyncMock())
     monkeypatch.setattr(service, "audit", lambda *args: None)
     asyncio.run(exercise())

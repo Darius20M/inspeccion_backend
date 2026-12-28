@@ -1,4 +1,4 @@
-from datetime import UTC
+from datetime import UTC, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -20,12 +20,15 @@ from app.modules.inspections.schemas.inspection import (
     TemplateView,
 )
 from app.modules.inspections.twin import mapped, model_key, part_matches
+from app.modules.notifications.services.push import journey_push
 from app.modules.payments.services.payment import capture_request
 from app.modules.storage.models.evidence import Evidence
 from app.modules.vehicles.schemas.intelligence import VehicleIntelligence
 from app.modules.vehicles.services.intelligence import cached_intelligence, lookup_intelligence
 from app.modules.vehicles.services.intelligence_data import related_findings, with_recommendations
 
+# Saved answers are grouped so the tracking card changes at most once per minute.
+CARD_PROGRESS_SECONDS = 60
 CHECK_VALUES = {"pass", "fail", "not_applicable"}
 
 
@@ -111,6 +114,7 @@ async def start_inspection(db: AsyncSession, access: InspectionAccess, actor_id:
     record.block.status = "in_progress"
     db.add(inspection)
     await db.flush()
+    await journey_push(db, record.quote.customer_id, record.booking.id, "in_progress")
     audit(db, "inspection_started", actor_id, inspection.id)
     return inspection, True
 
@@ -198,6 +202,7 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
             raise HTTPException(422, detail={"code": "INVALID_LIVE_FIELD"})
         inspection.live_field = data.live_field
     inspection.progress_at = now()
+    recorded_changed = answers.keys() != inspection.answers.keys()
     inspection.answers = answers
     if "notes" in data.model_fields_set:
         inspection.notes = data.notes
@@ -218,6 +223,10 @@ async def save_draft(db: AsyncSession, access: InspectionAccess, data: DraftUpda
         inspection.odometer_km = data.odometer_km
     inspection.revision += 1
     await notify_progress(db)
+    if recorded_changed:
+        window, elapsed = divmod(int(inspection.progress_at.timestamp()), CARD_PROGRESS_SECONDS)
+        await journey_push(db, access.record.quote.customer_id, inspection.booking_id, f"progress:{window}",
+                           delay=timedelta(seconds=CARD_PROGRESS_SECONDS - elapsed))
     audit(db, "inspection_draft_saved", actor_id, inspection.id)
     return inspection
 

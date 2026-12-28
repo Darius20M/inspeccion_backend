@@ -94,6 +94,11 @@ class Settings(BaseSettings):
     expo_push_enabled: bool = False
     expo_push_evaluator_only: bool = False
     expo_push_access_token: SecretStr | None = None
+    apns_bundle_id: str | None = None
+    apns_team_id: str | None = None
+    apns_key_id: str | None = None
+    apns_private_key: SecretStr | None = None
+    apns_sandbox: bool = False
     social_callback_origin: HttpUrl | None = None
     social_web_return_url: HttpUrl | None = None
     google_client_id: str | None = None

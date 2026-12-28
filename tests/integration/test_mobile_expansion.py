@@ -260,7 +260,8 @@ def test_evaluator_push_only_on_live_offer(live_home_market, monkeypatch):
     customer = actors["customer"]
     evaluator = next(iter(reviewers.values()))
     for actor, enabled in [(customer, False), (evaluator, True)]:
-        assert expect(call(client, "/me/push-devices/availability", auth=actor, method="GET")) == {"available": enabled}
+        assert expect(call(client, "/me/push-devices/availability", auth=actor, method="GET")) == {
+            "available": enabled, "journey_activity": False}
         registration = call(client, f"/me/push-devices/{uuid4()}", {"token": "ExpoPushToken[androidtest]"},
                             method="PUT", auth=actor)
         assert registration.status_code == (204 if enabled else 403)

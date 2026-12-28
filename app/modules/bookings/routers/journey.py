@@ -27,7 +27,7 @@ from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.payments.services import payment as payments
 from app.modules.payments.models.payment import Payment
-from app.modules.notifications.services.push import enqueue_push
+from app.modules.notifications.services.push import enqueue_push, journey_push
 from sqlalchemy import select, text, tuple_, update
 
 router = APIRouter(tags=["booking journey"], dependencies=[Depends(require_app_key)])
@@ -218,5 +218,6 @@ async def cancel_live_booking(booking_id: UUID, data: BookingCancellation, db: D
                                               accepted_fee_minor=data.accepted_fee_minor)
         if kind == "evaluator":
             await enqueue_push(db, {journey.record.quote.customer_id}, "booking_cancelled", booking_id)
+            await journey_push(db, journey.record.quote.customer_id, booking_id, "cancelled")
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     return journey.view(now())

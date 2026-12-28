@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -9,14 +10,24 @@ from app.api.dependencies import Database
 from app.core.config import get_settings
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
+from app.integrations.apns import apns_ready
 from app.modules.notifications.models.push import PushDevice
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 
 router = APIRouter(prefix="/me/push-devices", tags=["push"], dependencies=[Depends(auth_ip_budget)])
 
 
+class JourneyActivityRegistration(BaseModel):
+    token: str = Field(min_length=32, max_length=400, pattern=r"^[0-9a-f]+$")
+    language: Literal["es", "en"] = "es"
+    assets: str | None = Field(default=None, max_length=400, pattern=r"^file:///[^\s?#]+/$")
+
+
 class PushRegistration(BaseModel):
     token: str = Field(max_length=255, pattern=r"^(Expo|Exponent)PushToken\[[A-Za-z0-9_\-]+\]$")
+    journey_card: bool = False
+    journey_vehicle: bool = False
+    journey_activity: JourneyActivityRegistration | None = None
 
 
 async def enabled_for(db: Database, identity: CurrentUser) -> bool:
@@ -29,7 +40,8 @@ async def enabled_for(db: Database, identity: CurrentUser) -> bool:
 
 @router.get("/availability")
 async def push_availability(db: Database, identity: CurrentUser):
-    return {"available": await enabled_for(db, identity)}
+    # The app hides the iPhone setting until the server can reach Apple.
+    return {"available": await enabled_for(db, identity), "journey_activity": apns_ready()}
 
 
 @router.put("/{installation_id}", status_code=204)
@@ -40,7 +52,11 @@ async def register_push(installation_id: UUID, data: PushRegistration, db: Datab
     await db.execute(delete(PushDevice).where(
         PushDevice.installation_id == installation_id, PushDevice.token != data.token,
     ))
-    values = {"installation_id": installation_id, "user_id": actor.id, "session_id": identity.session.id}
+    values = {"installation_id": installation_id, "user_id": actor.id, "session_id": identity.session.id,
+              "journey_card": data.journey_card, "journey_vehicle": data.journey_vehicle,
+              "activity_token": data.journey_activity.token if data.journey_activity else None,
+              "activity_language": data.journey_activity.language if data.journey_activity else None,
+              "activity_assets": data.journey_activity.assets if data.journey_activity else None}
     await db.execute(insert(PushDevice).values(token=data.token, **values).on_conflict_do_update(
         index_elements=[PushDevice.token], set_=values,
     ))

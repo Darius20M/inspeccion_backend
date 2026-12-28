@@ -29,7 +29,7 @@ from app.modules.inspections.services.inspection import (
     get_latest_report,
     require_inspection,
 )
-from app.modules.notifications.services.push import enqueue_push
+from app.modules.notifications.services.push import enqueue_push, journey_push
 from app.modules.requests.repositories.inspection_request import request_records
 from app.modules.storage.models.evidence import Evidence
 from app.modules.storage.services.evidence import photo_key, unavailable_storage
@@ -281,4 +281,5 @@ async def render_pending_report(db: AsyncSession) -> bool:
         report.ready_at = now()
         audit(db, "inspection_report_ready", None, report.id)
         await enqueue_push(db, {quote.customer_id}, "report", booking.id)
+        await journey_push(db, quote.customer_id, booking.id, "report")
     return True

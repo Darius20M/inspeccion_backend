@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,10 @@ from app.modules.users.models.user import User
 EVALUATOR_ALERTS = frozenset({
     "offer", "scheduled_offer", "assigned", "evaluator_message", "evaluator_booking_cancelled", "rescheduled",
 })
+
+# Android devices with the tracking card receive these moments as a new stage of the card instead of a second notice.
+# An iPhone keeps the notice because the customer may have dismissed the card.
+JOURNEY_CARD_KINDS = frozenset({"arrival", "report", "booking_cancelled"})
 
 COPY = {
     "offer": ("Cliente disponible", "Abre CHEQUEAO para revisar la solicitud antes de que venza."),
@@ -44,7 +48,7 @@ COPY = {
 
 async def enqueue_push(
     db: AsyncSession, users: set[UUID], kind: str, target_id: UUID, *, event_id: UUID | None = None,
-    expires_at: datetime | None = None,
+    expires_at: datetime | None = None, moment: str | None = None, delay: timedelta = timedelta(),
 ) -> None:
     settings = get_settings()
     if not users or not settings.expo_push_enabled or (settings.expo_push_evaluator_only and kind not in EVALUATOR_ALERTS):
@@ -53,16 +57,29 @@ async def enqueue_push(
     expiry = expires_at or timestamp + timedelta(hours=24)
     if expiry <= timestamp:
         return
-    event_key = f"{kind}:{event_id or target_id}"
-    devices = await db.execute(select(PushDevice.token, PushDevice.user_id).where(PushDevice.user_id.in_(users))
-                               .order_by(PushDevice.token).with_for_update(read=True, key_share=True))
+    event_key = f"{kind}:{event_id or target_id}" + (f":{moment}" if moment else "")
+    query = select(PushDevice.token, PushDevice.user_id).where(PushDevice.user_id.in_(users))
+    if kind == "journey":
+        query = query.where(or_(PushDevice.journey_card, PushDevice.activity_token.is_not(None)))
+    elif kind in JOURNEY_CARD_KINDS:
+        query = query.where(PushDevice.journey_card.is_(False))
+    devices = await db.execute(query.order_by(PushDevice.token).with_for_update(read=True, key_share=True))
     rows = [
         {"token": token, "user_id": user, "event_key": event_key, "kind": kind, "target_id": target_id,
-         "expires_at": expiry, "next_attempt": timestamp, "attempts": 0}
+         "expires_at": expiry, "next_attempt": timestamp + delay, "attempts": 0}
         for token, user in devices
     ]
     if rows:
         await db.execute(insert(PushDelivery).values(rows).on_conflict_do_nothing())
+
+
+async def journey_push(
+    db: AsyncSession, customer_id: UUID, booking_id: UUID, moment: str, *, delay: timedelta = timedelta(),
+) -> None:
+    """Pide actualizar la tarjeta. El worker lee la etapa vigente al enviar, por lo que aquí solo viaja el momento."""
+    ttl = {"eta": timedelta(minutes=5), "progress": timedelta(minutes=10), "en_route": timedelta(minutes=30),
+           "arrived": timedelta(hours=2), "in_progress": timedelta(hours=2)}.get(moment.split(":")[0], timedelta(hours=24))
+    await enqueue_push(db, {customer_id}, "journey", booking_id, moment=moment, delay=delay, expires_at=now() + ttl)
 
 
 async def company_push_users(db: AsyncSession, company_id: UUID) -> set[UUID]:

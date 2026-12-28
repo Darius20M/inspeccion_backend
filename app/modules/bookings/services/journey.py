@@ -19,7 +19,7 @@ from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.inspections.twin import progress
 from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.markets.models.market import Market
-from app.modules.notifications.services.push import enqueue_push
+from app.modules.notifications.services.push import enqueue_push, journey_push
 from app.modules.pricing.models.rate import Quote
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.models.inspection_request import InspectionRequest
@@ -34,6 +34,7 @@ SHARING_LEAD = timedelta(minutes=90)
 MIN_FIX_INTERVAL = timedelta(seconds=3)
 ARRIVAL_METERS = 150
 MIN_VERIFIED_PROGRESS_METERS = 200
+CARD_ETA_SECONDS = 120
 
 
 def coordinates(point: Point) -> Coordinates:
@@ -216,6 +217,7 @@ async def record_arrival(db: AsyncSession, journey: Journey, row: BookingJourney
     row.arrived_at = at
     if journey.home:
         await enqueue_push(db, {journey.record.quote.customer_id}, "arrival", journey.record.booking.id)
+        await journey_push(db, journey.record.quote.customer_id, journey.record.booking.id, "arrived")
     await notify_progress(db)
 
 
@@ -241,6 +243,8 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
         db.add(row)
         journey.state = row
     first_fix = row.departed_at is None
+    window = int(at.timestamp()) // CARD_ETA_SECONDS
+    new_window = row.received_at is None or int(row.received_at.timestamp()) // CARD_ETA_SECONDS != window
     row.departed_at = row.departed_at or at
     distance = great_circle_meters(point, destination)
     if journey.home and row.travel_verified_at is None:
@@ -259,6 +263,9 @@ async def publish_fix(db: AsyncSession, journey: Journey, fix: JourneyFix) -> Jo
         await notify_progress(db)
     if journey.home:
         row.latitude, row.longitude = (None, None) if row.arrived_at else point
+        if not row.arrived_at and (first_fix or new_window):
+            await journey_push(db, journey.record.quote.customer_id, journey.record.booking.id,
+                               "en_route" if first_fix else f"eta:{window}")
     return journey.view(at)
 
 
