@@ -15,6 +15,7 @@ from app.modules.checkout.repositories.customer_confirmation import awaiting_cus
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.inspections.models.rating import InspectionRating
 from app.modules.inspections.schemas.rating import EvaluatorRatingView, InspectionRatingInput, InspectionRatingView
+from app.modules.notifications.services.push import enqueue_push
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import request_records
@@ -67,6 +68,7 @@ async def submit_rating(db: AsyncSession, booking_id: UUID, customer_id: UUID, d
     created = await db.scalar(statement)
     if created is not None:
         audit(db, "inspection_rating_submitted", customer_id, booking_id)
+        await enqueue_push(db, {evaluator_id}, "rating", booking_id)
         return rating_view(created), True
     existing = await db.get_one(InspectionRating, booking_id, with_for_update=True)
     if (existing.stars, existing.comment) != (data.stars, data.comment):

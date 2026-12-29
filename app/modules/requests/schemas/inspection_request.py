@@ -52,6 +52,16 @@ class RequestView(FulfillmentView):
     evaluator: EvaluatorView | None
 
 
+class CompanyRequestView(RequestView):
+    customer_name: str | None = None
+    vehicle_description: str | None = None
+    vehicle_photo_url: str | None = None
+    service_name: str | None = None
+    timezone: str | None = None
+    meeting_address: str | None = None
+    can_reassign: bool = False
+
+
 class CustomerRequestView(RequestView):
     updated_at: datetime | None = None
     checkout_id: UUID | None = None

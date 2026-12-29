@@ -310,6 +310,8 @@ def test_immediate_inspection_can_start_after_arrival_before_estimated_time(live
     monkeypatch.setattr(inspection, "now", lambda: early)
     assert not expect(call(client, endpoint, method="GET", auth=evaluator))["can_start_inspection"]
     assert call(client, start, auth=evaluator).status_code == 409
+    far = call(client, endpoint + "/arrival", fix({**ORIGIN, "latitude": ORIGIN["latitude"] + .5}), auth=evaluator)
+    assert far.status_code == 409 and far.json()["code"] == "ARRIVAL_TOO_FAR"
     arrived = expect(call(client, endpoint + "/arrival", auth=evaluator))
     assert arrived["status"] == "arrived" and arrived["can_start_inspection"]
     assert arrived["position"] is None and not arrived["can_share"]

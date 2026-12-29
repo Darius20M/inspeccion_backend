@@ -15,7 +15,7 @@ from app.modules.bookings.schemas.journey import (
     BookingCancellation, ChatMessageCreate, ChatMessageRead, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView,
     JourneyTrackingState, JourneyTrackingToken, JourneyView,
 )
-from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, stop_sharing
+from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, require_nearby, stop_sharing
 from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
 from app.modules.bookings.services.visit import market_timezone
 from app.modules.bookings.services.visit_details import evaluator_card, meeting_address
@@ -106,7 +106,7 @@ async def journey_stop(booking_id: UUID, db: Database, identity: CurrentUser):
 
 
 @router.post("/bookings/{booking_id}/journey/arrival", response_model=JourneyView)
-async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser):
+async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser, data: JourneyFix | None = None):
     actor = await confirm_current_session(db, identity)
     journey = await read_journey(db, booking_id, actor.id, lock=True)
     if not journey.evaluator or journey.record.request.status != "confirmed":
@@ -116,6 +116,7 @@ async def journey_arrival(booking_id: UUID, db: Database, identity: CurrentUser)
         raise HTTPException(409, detail={"code": "JOURNEY_NOT_ACTIVE"})
     if journey.inspection:
         raise HTTPException(409, detail={"code": "INSPECTION_ALREADY_STARTED"})
+    require_nearby(journey, data)
     row = journey.state
     if row is None:
         row = BookingJourney(booking_id=booking_id)

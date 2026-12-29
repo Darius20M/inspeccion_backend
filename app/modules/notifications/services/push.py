@@ -15,7 +15,7 @@ from app.modules.users.models.user import User
 
 EVALUATOR_ALERTS = frozenset({
     "offer", "scheduled_offer", "assigned", "evaluator_message", "evaluator_booking_cancelled", "rescheduled",
-    "customer_ready", "offer_closed",
+    "customer_ready", "offer_closed", "booking_reassigned", "rating",
 })
 
 # Android devices with the tracking card receive these moments as a new stage of the card instead of a second notice.
@@ -48,6 +48,9 @@ COPY = {
     "report": ("Tu informe está disponible", "Abre CHEQUEAO para consultar el resultado."),
     "care_reminder": ("Se acerca una reparación pendiente", "Revisa tu plan de cuidado en CHEQUEAO."),
     "rescheduled": ("Cambió el horario de una cita", "Consulta el nuevo horario en tu agenda."),
+    "booking_reassigned": ("La empresa reasignó una cita", "Otro evaluador de tu equipo la atenderá."),
+    "rating": ("Tienes una nueva calificación", "Un cliente calificó tu evaluación."),
+    "evaluator_changed": ("Cambió tu evaluador", "Consulta quién atenderá tu evaluación."),
     "booking_updated": ("Tu cita cambió de horario", "Consulta el nuevo horario de tu evaluación."),
     "booking_cancelled": ("Se canceló tu evaluación", "El evaluador canceló la cita. No se aplicará ningún cargo por la cancelación."),
 }

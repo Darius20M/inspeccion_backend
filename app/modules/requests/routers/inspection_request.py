@@ -11,6 +11,7 @@ from app.modules.bookings.schemas.booking import BookingView
 from app.modules.bookings.services.booking import (
     confirm_booking,
     list_eligible_evaluators,
+    reassign_booking,
 )
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
@@ -19,10 +20,12 @@ from app.modules.companies.services.company import company_access
 from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
+from app.modules.requests.repositories.company import company_request_views
 from app.modules.requests.repositories.inspection_request import request_page
 from app.modules.requests.schemas.inspection_request import (
     AssignEvaluator,
     CancelRequest,
+    CompanyRequestView,
     CreateRequest,
     CustomerRequestView,
     EvaluatorView,
@@ -79,13 +82,13 @@ async def customer_cancel_request(
     return await cancel_request(db, record, user.id, "customer", data.reason if data else None)
 
 
-@router.get("/companies/{company_id}/inspection-requests", response_model=list[RequestView])
+@router.get("/companies/{company_id}/inspection-requests", response_model=list[CompanyRequestView])
 async def company_requests(
     company_id: UUID, db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30,
 ):
     await company_access(db, company_id, identity.user.id, manage=True)
     records = await request_page(db, InspectionRequest.company_id == company_id, before, limit)
-    return [request_view(record) for record in records]
+    return await company_request_views(db, records)
 
 
 @router.get(COMPANY_REQUEST, response_model=RequestView)
@@ -108,6 +111,9 @@ async def company_assign(
     user = await confirm_current_session(db, identity)
     await company_access(db, company_id, user.id, manage=True, lock=True)
     record = await read_request(db, request_id, InspectionRequest.company_id == company_id, lock=True)
+    if record.request.status == "confirmed":
+        response.status_code = 200
+        return await reassign_booking(db, record, data.evaluator_id, user.id)
     result, created = await confirm_booking(db, record, data.evaluator_id, user.id)
     if not created:
         response.status_code = 200

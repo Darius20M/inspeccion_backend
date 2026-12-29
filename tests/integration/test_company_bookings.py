@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -119,7 +119,22 @@ def test_company_team_manages_invitations_and_assigns_new_evaluator(company_offe
     assert evaluator_id in {row["id"] for row in expect(call(client, eligible, method="GET", auth=owner))}
     booking = expect(call(client, request_path + "/assign", {"evaluator_id": evaluator_id}, auth=owner), 201)
     assert booking["status"] == "confirmed" and booking["evaluator"]["id"] == evaluator_id
-    assert expect(call(client, "/me/assigned-bookings", method="GET", auth=evaluator)) == [booking]
+    [assigned] = expect(call(client, "/me/assigned-bookings", method="GET", auth=evaluator))
+    assert booking.items() <= assigned.items() and assigned["inspection_status"] is None
+    assert assigned["evaluator_details"]["customer"]["full_name"] and assigned["evaluator_details"]["service_name"]
+
+    listing = f"/companies/{company_id}/inspection-requests"
+    [row] = [item for item in expect(call(client, listing, method="GET", auth=owner)) if item["id"] == request["id"]]
+    assert row["customer_name"] and row["service_name"] and row["can_reassign"]
+    others = expect(call(client, eligible, method="GET", auth=owner))
+    assert others and evaluator_id not in {item["id"] for item in others}
+    other = others[0]
+    assert call(client, request_path + "/assign", {"evaluator_id": str(uuid4())}, auth=owner).status_code == 409
+    moved = expect(call(client, request_path + "/assign", {"evaluator_id": other["id"]}, auth=owner))
+    assert moved["id"] == booking["id"] and moved["evaluator"] == other
+    assert expect(call(client, "/me/assigned-bookings", method="GET", auth=evaluator)) == []
+    expect(call(client, request_path + "/assign", {"evaluator_id": evaluator_id}, auth=owner))
+    assert len(expect(call(client, "/me/assigned-bookings", method="GET", auth=evaluator))) == 1
     team = expect(call(client, members, method="GET", auth=owner))
     assert {member["user_id"]: member["evaluator_status"] for member in team}[evaluator_id] == "approved"
 
@@ -180,12 +195,15 @@ def test_book_home_from_quote_preserving_price_and_permissions(company_offer):
     assert booking["destination"] == home["destination"]
     assert booking["evaluator"]["id"] == selected["evaluator_id"]
     assert expect(call(client, path + "/assign", selected, auth=actor["owner"])) == booking
-    assert call(client, path + "/assign", {"evaluator_id": str(ids["busy"])},
+    assert call(client, path + "/assign", {"evaluator_id": str(ids["independent"])},
                 auth=actor["owner"]).status_code == 409
+    assert call(client, path + "/assign", {"evaluator_id": str(ids["busy"])},
+                auth=actor["team"]).status_code == 403
 
     booking_url = f"/bookings/{booking['id']}"
     assert expect(call(client, booking_url, method="GET", auth=actor["team"])) == booking
-    assert expect(call(client, "/me/assigned-bookings", method="GET", auth=actor["team"])) == [booking]
+    [assigned] = expect(call(client, "/me/assigned-bookings", method="GET", auth=actor["team"]))
+    assert booking.items() <= assigned.items()
     assert expect(call(client, "/bookings", method="GET", auth=actor["customer"])) == [booking]
     assert expect(call(client, f"/bookings?before={booking['id']}", method="GET", auth=actor["customer"])) == []
     assert expect(call(client, f"/inspection-requests?before={pending['id']}", method="GET",

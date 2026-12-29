@@ -49,3 +49,9 @@ class EvaluatorBookingDetails(BaseModel):
 
 class BookingDetailView(CustomerBookingView):
     evaluator_details: EvaluatorBookingDetails | None = None
+
+
+class AssignedBookingView(BookingView):
+    evaluator_details: EvaluatorBookingDetails | None = None
+    vehicle_photo_url: str | None = None
+    inspection_status: Literal["draft", "submitted"] | None = None

@@ -466,6 +466,12 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
         "average": saved["stars"], "count": 1, "recent_comments": [saved],
         "recent_ratings": [{**saved, "booking_id": booking["id"]}],
     }
+    feed = "/evaluator/notifications"
+    assert expect(call(client, feed, auth=evaluator, method="GET"))["events"] == []
+    [notice] = expect(call(client, feed + "?include_ratings=true", auth=evaluator, method="GET"))["events"]
+    assert notice["kind"] == "rating" and notice["stars"] == saved["stars"] and notice["booking_id"] == booking["id"]
+    assert call(client, feed + "/read", {"keys": [notice["key"]]}, auth=evaluator, method="PUT").status_code == 204
+    assert expect(call(client, feed + "?include_ratings=true", auth=evaluator, method="GET"))["events"] == []
     rated_booking = summary["recent_ratings"][0]["booking_id"]
     published = expect(call(client, f"/bookings/{rated_booking}/inspection", auth=evaluator, method="GET"))
     assert published["id"] == delivered["id"] and published["status"] == "submitted"

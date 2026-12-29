@@ -33,6 +33,8 @@ FIX_TTL = timedelta(seconds=45)
 SHARING_LEAD = timedelta(minutes=90)
 MIN_FIX_INTERVAL = timedelta(seconds=3)
 ARRIVAL_METERS = 150
+# Declaring the arrival by hand tolerates poor signal and imprecise pins, not a different neighbourhood.
+MANUAL_ARRIVAL_METERS = 500
 MIN_VERIFIED_PROGRESS_METERS = 200
 CARD_ETA_SECONDS = 120
 
@@ -209,6 +211,14 @@ async def read_journey(
                 points=[Coordinates(latitude=lat, longitude=lng) for lng, lat in route["coordinates"]],
             )
     return journey
+
+
+def require_nearby(journey: Journey, fix: JourneyFix | None) -> None:
+    destination = journey.destination
+    if fix is None or destination is None or not journey.home:
+        return
+    if great_circle_meters((fix.latitude, fix.longitude), destination) > MANUAL_ARRIVAL_METERS + fix.accuracy_meters:
+        raise HTTPException(409, detail={"code": "ARRIVAL_TOO_FAR"})
 
 
 async def record_arrival(db: AsyncSession, journey: Journey, row: BookingJourney, at: datetime) -> None:

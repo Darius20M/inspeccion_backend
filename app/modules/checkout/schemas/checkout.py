@@ -398,3 +398,6 @@ class ScheduledCheckoutOfferView(BaseModel):
     currency: str
     booking_id: UUID | None
     can_withdraw: bool
+    modality: Literal["home", "center"] | None = None
+    place_name: str | None = None
+    customer_name: str | None = None

@@ -29,6 +29,7 @@ from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import assigned_evaluator_access, reservation_activity_at
 from app.modules.requests.schemas.inspection_request import CancellationView
+from app.modules.users.models.user import User
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.services.catalog_photos import photo_url
 
@@ -161,9 +162,9 @@ async def customer_appointment_detail(db: AsyncSession, actor_id: UUID, checkout
 
 async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: bool, after: UUID | None,
                                  limit: int) -> list[ScheduledCheckoutOfferView]:
-    query = appointments().add_columns(CheckoutOffer, Provider.evaluator_id).join(
+    query = appointments().add_columns(CheckoutOffer, Provider.evaluator_id, User.full_name).join(
         CheckoutOffer, CheckoutOffer.checkout_id == Checkout.id,
-    ).join(Provider, Provider.id == CheckoutOffer.provider_id)
+    ).join(Provider, Provider.id == CheckoutOffer.provider_id).join(User, User.id == CheckoutQuote.customer_id)
     if assigned:
         query = query.join(CalendarBlock, CalendarBlock.id == Booking.calendar_block_id).where(
             CheckoutOffer.status == "accepted", Checkout.status.in_(("assigned", "awaiting_customer")),
@@ -189,5 +190,6 @@ async def evaluator_appointments(db: AsyncSession, actor_id: UUID, assigned: boo
         status=("awaiting_customer" if checkout.status == "awaiting_customer" else "accepted")
         if assigned else "published", amount_minor=offer.details.get("price", quote.price)["provider_net_minor"],
         currency=quote.price["currency"], booking_id=booking.id if assigned else None,
-        can_withdraw=assigned and evaluator_id == actor_id,
-    ) for checkout, quote, market, service, booking, _, _, offer, evaluator_id in rows]
+        can_withdraw=assigned and evaluator_id == actor_id, modality=quote.details.get("modality"),
+        place_name=(center or {}).get("name"), customer_name=customer_name if assigned else None,
+    ) for checkout, quote, market, service, booking, _, center, offer, evaluator_id, customer_name in rows]

@@ -17,8 +17,8 @@ http = APIRouter(dependencies=[Depends(auth_ip_budget)])
 
 
 @http.get("/notifications", response_model=notifications.EvaluatorNotifications)
-async def evaluator_notifications(db: Database, identity: CurrentUser):
-    return await notifications.read_notifications(db, identity.user.id)
+async def evaluator_notifications(db: Database, identity: CurrentUser, include_ratings: bool = False):
+    return await notifications.read_notifications(db, identity.user.id, include_ratings=include_ratings)
 
 
 @http.put("/notifications/read", status_code=204)

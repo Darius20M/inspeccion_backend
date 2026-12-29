@@ -9,7 +9,7 @@ from app.api.dependencies import Database
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.bookings.models.booking import Booking
-from app.modules.bookings.schemas.booking import BookingDetailView, BookingView, CustomerBookingView
+from app.modules.bookings.schemas.booking import AssignedBookingView, BookingDetailView, BookingView, CustomerBookingView
 from app.modules.bookings.services.booking import booking_view, evaluator_booking_details
 from app.modules.bookings.services.reschedule import move_booking, reschedule_slots
 from app.modules.calendar.models.calendar_block import CalendarBlock
@@ -61,7 +61,7 @@ async def customer_bookings(db: Database, identity: CurrentUser, before: UUID | 
     return result
 
 
-@router.get("/me/assigned-bookings", response_model=list[BookingView])
+@router.get("/me/assigned-bookings", response_model=list[AssignedBookingView], response_model_exclude_unset=True)
 async def assigned_bookings(
     db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30, history: bool = False,
 ):
@@ -74,7 +74,17 @@ async def assigned_bookings(
         booking_access(identity.user.id, include_cancelled=history),
     )
     records = await request_page(db, scope, before, limit, booking_cursor=True)
-    return [booking_view(record) for record in records]
+    confirmed = [record for record in records if record.request.status == "confirmed"]
+    details = await evaluator_booking_details(db, confirmed)
+    vehicles = await activity_vehicles(db, [record.quote.id for record in confirmed])
+    reports = dict((await db.execute(select(Inspection.booking_id, Inspection.status).where(
+        Inspection.booking_id.in_([record.booking.id for record in records]),
+    ))).tuples().all())
+    return [{
+        **booking_view(record).model_dump(), "inspection_status": reports.get(record.booking.id),
+        "evaluator_details": details.get(record.booking.id),
+        "vehicle_photo_url": vehicles.get(record.quote.id, {}).get("vehicle_photo_url"),
+    } for record in records]
 
 
 @router.get("/bookings/{booking_id}", response_model=BookingDetailView, response_model_exclude_unset=True)
@@ -93,7 +103,7 @@ async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser, in
         vehicles = await activity_vehicles(db, [record.quote.id])
         result.update(vehicles.get(record.quote.id, {}))
     elif include_evaluator_details and row.assigned:
-        result["evaluator_details"] = await evaluator_booking_details(db, record)
+        result["evaluator_details"] = (await evaluator_booking_details(db, [record]))[booking_id]
         vehicles = await activity_vehicles(db, [record.quote.id])
         if photo := vehicles.get(record.quote.id, {}).get("vehicle_photo_url"):
             result["vehicle_photo_url"] = photo
