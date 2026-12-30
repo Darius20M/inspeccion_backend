@@ -25,7 +25,8 @@ async def company_request_views(db: AsyncSession, records: list[RequestRecord]) 
         select(InspectionRequest.id, User.full_name, ServiceType.name.label("service"), Market.timezone,
                func.coalesce(Checkout.meeting_address, CheckoutQuote.details["meeting_address"].as_string()).label("address"),
                CheckoutQuote.details["vehicle_description"].as_string().label("vehicle"),
-               BookingJourney.departed_at, BookingJourney.arrived_at, Inspection.id.label("inspection_id"))
+               BookingJourney.departed_at, BookingJourney.arrived_at, Inspection.id.label("inspection_id"),
+               Inspection.status.label("inspection_status"), Inspection.started_at)
         .join(Quote, Quote.id == InspectionRequest.quote_id).join(ProviderRate, ProviderRate.id == Quote.rate_id)
         .join(User, User.id == Quote.customer_id).join(ServiceType, ServiceType.id == ProviderRate.service_type_id)
         .join(Market, Market.id == Quote.market_id)
@@ -48,5 +49,7 @@ async def company_request_views(db: AsyncSession, records: list[RequestRecord]) 
             vehicle_photo_url=vehicle.get("vehicle_photo_url"),
             can_reassign=(record.request.status == "confirmed" and record.quote.starts_at > now()
                           and not (row.departed_at or row.arrived_at or row.inspection_id)),
+            inspection_status=row.inspection_status, departed_at=row.departed_at, arrived_at=row.arrived_at,
+            inspection_started_at=row.started_at,
         ))
     return result

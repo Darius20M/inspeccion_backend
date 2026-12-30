@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.core.security import now
 from app.integrations.maps import client as maps
 from app.modules.auth.models.authentication import AuthAuditEvent
+from app.modules.bookings.models.journey import BookingJourney
 from app.modules.bookings.services import booking as booking_service
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.memberships.models.membership import CompanyInvitation, CompanyMembership
@@ -233,6 +234,41 @@ def test_book_home_from_quote_preserving_price_and_permissions(company_offer):
         ))
         assert event.actor_id == ids["customer"]
     run(inspect)
+
+
+def test_company_summary_follows_requests_and_the_team(company_offer):
+    client, run, ids, actor, company_id, _, home, _ = company_offer
+    path = f"/companies/{company_id}/summary"
+    assert call(client, path, method="GET", auth=actor["outsider"]).status_code == 404
+    assert call(client, path, method="GET", auth=actor["team"]).status_code == 403
+    empty = expect(call(client, path, method="GET", auth=actor["owner"]))
+    assert empty["currency"] == "DOP" and empty["income_this_week_minor"] == empty["requests_today"] == 0
+    assert empty["income_by_day_minor"] == [0] * 7 and empty["appointments_today"] == 0
+    assert {person["id"]: person["status"] for person in empty["team"]} == {str(ids["team"]): "free", str(ids["busy"]): "free"}
+
+    _, request = quote_and_submit(client, home, actor["customer"])
+    waiting = expect(call(client, path, method="GET", auth=actor["owner"]))
+    assert waiting["requests_today"] == waiting["awaiting_assignment"] == 1
+    root = f"/companies/{company_id}/inspection-requests"
+    booking = expect(call(client, f"{root}/{request['id']}/assign", {"evaluator_id": str(ids["team"])}, auth=actor["owner"]), 201)
+    assigned = expect(call(client, path, method="GET", auth=actor["owner"]))
+    assert assigned["awaiting_assignment"] == 0 and all(person["status"] == "free" for person in assigned["team"])
+
+    async def depart(db):
+        db.add(BookingJourney(booking_id=UUID(booking["id"]), departed_at=now(), latitude=18.47, longitude=-69.9, received_at=now()))
+    run(depart)
+    travelling = expect(call(client, path, method="GET", auth=actor["owner"]))["team"][0]
+    assert travelling["id"] == str(ids["team"]) and travelling["status"] == "on_the_way"
+    assert travelling["position"] == {"latitude": 18.47, "longitude": -69.9} and travelling["request_id"] == request["id"]
+    [listed] = expect(call(client, root, method="GET", auth=actor["owner"]))
+    assert listed["departed_at"] and listed["arrived_at"] is None and listed["inspection_started_at"] is None
+
+    async def arrive(db):
+        journey = await db.get(BookingJourney, UUID(booking["id"]))
+        journey.arrived_at, journey.latitude, journey.longitude = now(), None, None
+    run(arrive)
+    arrived = expect(call(client, path, method="GET", auth=actor["owner"]))["team"][0]
+    assert arrived["status"] == "arrived" and arrived["position"] == home["destination"]
 
 
 def test_overlapping_center_assignments_and_cancellation_release_capacity(company_offer, runtime):

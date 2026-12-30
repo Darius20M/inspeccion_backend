@@ -527,18 +527,21 @@ def offer_records(actor_id: UUID):
     )
 
 
-def offer_view(offer: CheckoutOffer, quote: CheckoutQuote, booking_quote: Quote, provider: Provider) -> dict:
+def offer_view(offer: CheckoutOffer, quote: CheckoutQuote, booking_quote: Quote, provider: Provider,
+               service_name: str | None) -> dict:
     approximate_area = None
     if booking_quote.center_id is None:
         approximate_area = {key: round(value, 2) for key, value in quote.details["location"].items()}
     return {
         "id": offer.id, "provider_id": provider.id, "company_id": provider.company_id, "timing": quote.timing,
         "service_type_id": quote.details["service_type_id"], "vehicle_class_id": quote.details["vehicle_class_id"],
+        "service_name": service_name, "vehicle_description": quote.details.get("vehicle_description"),
         "modality": quote.details["modality"], "market_id": quote.details["market_id"],
         "center": booking_quote.center_snapshot, "approximate_area": approximate_area, "distance_meters": offer.details["distance_meters"],
         "starts_at": booking_quote.starts_at, "ends_at": booking_quote.ends_at,
         "duration_minutes": (booking_quote.ends_at - booking_quote.starts_at).total_seconds() // 60,
         "expires_at": offer.expires_at, "notified_at": offer.notified_at,
+        "seconds_left": max(0, int((offer.expires_at - now()).total_seconds())),
         "currency": quote.price["currency"],
         "provider_net_minor": offer.details.get("price", quote.price)["provider_net_minor"],
     }
@@ -551,8 +554,12 @@ async def inbox(db: AsyncSession, actor_id: UUID, limit: int, company_id: UUID |
     )
     if company_id is not None:
         query = query.where(Provider.company_id == company_id)
+    query = query.join(ProviderRate, ProviderRate.id == Quote.rate_id).join(
+        ServiceType, ServiceType.id == ProviderRate.service_type_id,
+    ).add_columns(ServiceType.name)
     rows = await db.execute(query.order_by(CheckoutOffer.expires_at, CheckoutOffer.id).limit(limit))
-    return [offer_view(offer, quote, booking_quote, provider) for offer, _, quote, booking_quote, provider in rows]
+    return [offer_view(offer, quote, booking_quote, provider, service)
+            for offer, _, quote, booking_quote, provider, service in rows]
 
 
 async def respond(

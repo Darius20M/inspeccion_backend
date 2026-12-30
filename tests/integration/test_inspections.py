@@ -431,12 +431,21 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     monkeypatch.setattr(inspection_service, "now", lambda: datetime.fromisoformat(local["starts_at"]) + timedelta(seconds=1))
     draft = expect(call(client, booking_path + "/inspection/start", auth=evaluator), 201)
     assert call(client, rating_path, auth=customer, method="GET").status_code == 409
+    company_path = f"/companies/{company_id}"
+    running = expect(call(client, company_path + "/summary", auth=actor["owner"], method="GET"))
+    assert running["in_progress"] == 1 and running["completed_this_week"] == 0
+    assert running["team"][0]["id"] == str(ids["team"]) and running["team"][0]["status"] == "evaluating"
+    [listed] = expect(call(client, company_path + "/inspection-requests", auth=actor["owner"], method="GET"))
+    assert listed["inspection_status"] == "draft" and listed["inspection_started_at"]
     inspection_path = f"/inspections/{draft['id']}"
     draft = expect(call(client, inspection_path, {"revision": draft["revision"], "answers": {
         "brakes": {"value": "pass"}, "mileage": {"value": 42_100},
     }}, method="PATCH", auth=evaluator))
     delivered = expect(call(client, inspection_path + "/submit", {"revision": draft["revision"]}, auth=evaluator))
     assert delivered["report_status"] == "pending"
+    finished = expect(call(client, company_path + "/summary", auth=actor["owner"], method="GET"))
+    assert finished["in_progress"] == 0 and finished["completed_this_week"] == 1
+    assert finished["team"][0]["status"] == "free"
     assert call(client, rating_path, {"stars": 4}, auth=actor["outsider"], method="PUT").status_code == 404
     assert call(client, rating_path, auth=evaluator, method="GET").status_code == 403
     assert call(client, rating_path, method="GET").status_code == 401

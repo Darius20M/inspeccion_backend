@@ -908,10 +908,16 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     payout = f"/admin/providers/{provider}/simulated-settlements/DOP"
     balance = f"/providers/{provider}/simulated-balance/DOP"
     assert expect(call(client, balance, method="GET", auth=owner))["pending_minor"] == 178_500
+    summary = f"/companies/{company_id}/summary"
+    assert expect(call(client, summary, method="GET", auth=owner))["income_this_week_minor"] == 178_500
+    by_day = expect(call(client, summary, method="GET", auth=owner))["income_by_day_minor"]
+    assert len(by_day) == 7 and sum(by_day) == 178_500
     assert expect(call(client, payout, auth=admin), 201)["amount_minor"] == 178_500
     assert call(client, payout, auth=admin).status_code == 409
     assert expect(call(client, balance, method="GET", auth=owner))["pending_minor"] == 0
+    assert expect(call(client, summary, method="GET", auth=owner))["income_this_week_minor"] == 178_500
     expect(call(client, payment_path + "/refund", auth=admin))
+    assert expect(call(client, summary, method="GET", auth=owner))["income_this_week_minor"] == 0
     expect(call(client, payment_path + "/refund", auth=admin))
     refunded = expect(call(client, payment_path, auth=admin, method="GET"))
     assert refunded["status"] == "refunded"
@@ -1282,6 +1288,8 @@ def test_open_center_dispatch_assigns_at_the_authorized_winning_rate(company_off
     radar = expect(call(client, f"/checkouts/{quote['id']}/availability", auth=customer, method="GET"))
     assert len(radar["centers"]) == 2 and radar["evaluators"] == []
     [company_offer_row] = expect(call(client, inbox_path, auth=owner, method="GET"))
+    assert company_offer_row["service_name"] and "vehicle_description" in company_offer_row
+    assert company_offer_row["seconds_left"] > 0
     assert expect(call(client, inbox_path, auth=actors["outsider"], method="GET")) == []
     search = expect(call(client, "/evaluator/search", method="GET", auth=independent))
     [self_offer] = search["requests"]

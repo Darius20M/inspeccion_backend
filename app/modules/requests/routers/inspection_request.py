@@ -21,11 +21,13 @@ from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.company import company_request_views
+from app.modules.requests.repositories.company_summary import company_summary
 from app.modules.requests.repositories.inspection_request import request_page
 from app.modules.requests.schemas.inspection_request import (
     AssignEvaluator,
     CancelRequest,
     CompanyRequestView,
+    CompanySummary,
     CreateRequest,
     CustomerRequestView,
     EvaluatorView,
@@ -89,6 +91,12 @@ async def company_requests(
     await company_access(db, company_id, identity.user.id, manage=True)
     records = await request_page(db, InspectionRequest.company_id == company_id, before, limit)
     return await company_request_views(db, records)
+
+
+@router.get("/companies/{company_id}/summary", response_model=CompanySummary)
+async def read_company_summary(company_id: UUID, db: Database, identity: CurrentUser):
+    await company_access(db, company_id, identity.user.id, manage=True)
+    return await company_summary(db, company_id)
 
 
 @router.get(COMPANY_REQUEST, response_model=RequestView)
