@@ -59,6 +59,12 @@ def render_test_receipt(
         (text("Método", "Payment method"), method),
         (text("Referencia", "Reference"), str(payment.reference).upper()),
     ]
+    tip = next((movement for movement in payment.movements if movement.kind == "tip"), None)
+    if tip is not None:
+        fields.extend([
+            (text("Propina para el evaluador", "Tip for the evaluator"), _amount(tip.amount_minor, payment.currency)),
+            (text("Total cobrado", "Total charged"), _amount(charge.amount_minor + tip.amount_minor, payment.currency)),
+        ])
     refunded = next((movement for movement in payment.movements if movement.kind == "refund"), None)
     if refunded is not None:
         fields.extend([

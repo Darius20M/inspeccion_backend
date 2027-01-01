@@ -155,6 +155,14 @@ def test_company_inspection_verifies_private_evidence_and_delivers_pdf(company_o
 
     endpoint = f"/inspections/{draft['id']}"
     assert call(client, endpoint, method="GET", auth=actor["customer"]).status_code == 404
+    # The company follows the draft, and only reads it.
+    for path in (endpoint, f"/bookings/{booking['id']}/inspection"):
+        assert expect(call(client, path, method="GET", auth=actor["owner"]))["status"] == "draft"
+        assert call(client, path, method="GET", auth=actor["busy"]).status_code == 404
+        assert call(client, path, method="GET", auth=actor["outsider"]).status_code == 404
+    assert expect(call(client, endpoint + "/evidence", method="GET", auth=actor["owner"])) == []
+    assert call(client, endpoint, {"revision": 1, "notes": "Ajena"}, method="PATCH", auth=actor["owner"]).status_code == 404
+    assert call(client, endpoint + "/submit", {"revision": 1}, auth=actor["owner"]).status_code == 404
     assert call(client, endpoint + "/submit", {"revision": 1}, auth=actor["team"]).json()["code"] == "CHECKLIST_INCOMPLETE"
     assert call(client, endpoint, {"revision": 1, "answers": {"mileage": {"value": "100"}}},
                 method="PATCH", auth=actor["team"]).status_code == 422
@@ -435,6 +443,12 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     running = expect(call(client, company_path + "/summary", auth=actor["owner"], method="GET"))
     assert running["in_progress"] == 1 and running["completed_this_week"] == 0
     assert running["team"][0]["id"] == str(ids["team"]) and running["team"][0]["status"] == "evaluating"
+    assert running["team"][0]["progress"] == {"recorded": 0, "total": len(CHECKLIST["fields"]), "current": None}
+    reviews_path = company_path + "/reviews"
+    nothing = {"count": 0, "average": None, "by_stars": [0] * 5, "evaluators": [], "reviews": []}
+    assert expect(call(client, reviews_path, auth=actor["owner"], method="GET")) == nothing
+    assert call(client, reviews_path, auth=evaluator, method="GET").status_code == 403
+    assert call(client, reviews_path, auth=actor["outsider"], method="GET").status_code == 404
     [listed] = expect(call(client, company_path + "/inspection-requests", auth=actor["owner"], method="GET"))
     assert listed["inspection_status"] == "draft" and listed["inspection_started_at"]
     inspection_path = f"/inspections/{draft['id']}"
@@ -490,6 +504,17 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
     assert public["completed_inspections"] == 1
     assert public["rating_count"] == 1 and public["recent_reviews"] == []
 
+    # The stars reach the company; a comment the customer kept private does not.
+    private = expect(call(client, reviews_path + f"?evaluator_id={ids['team']}", auth=actor["owner"], method="GET"))
+    assert private["count"] == 1 and private["average"] == saved["stars"] and private["by_stars"][5 - saved["stars"]] == 1
+    assert private["evaluators"][0]["evaluator_id"] == str(ids["team"]) and private["evaluators"][0]["latest_comment"] is None
+    [seen] = private["reviews"]
+    assert seen["booking_id"] == booking["id"] and seen["comment"] is None and seen["comment_private"] is True
+    assert expect(call(client, reviews_path + f"?evaluator_id={ids['busy']}", auth=actor["owner"], method="GET"))["reviews"] == []
+    assert expect(call(client, reviews_path + f"?before={booking['id']}", auth=actor["owner"], method="GET"))["reviews"] == []
+    [listed] = expect(call(client, company_path + "/inspection-requests", auth=actor["owner"], method="GET"))
+    assert listed["review"] == {"stars": saved["stars"], "comment": None, "comment_private": True}
+
     review_data = {"stars": saved["stars"], "comment": saved["comment"]}
     assert call(client, rating_path, {**review_data, "publish_comment": True, "comment": "cliente@example.com"},
                 auth=customer, method="PUT").status_code == 422
@@ -497,8 +522,10 @@ def test_only_customer_can_rate_a_delivered_inspection_once(company_offer, monke
                 auth=actor["outsider"], method="PUT").status_code == 404
     assert expect(call(client, rating_path, {**review_data, "publish_comment": True},
                        auth=customer, method="PUT"))["publish_comment"] is True
+    shared = expect(call(client, reviews_path, auth=actor["owner"], method="GET"))
+    assert shared["reviews"][0]["comment"] == saved["comment"] and shared["evaluators"][0]["latest_comment"] == saved["comment"]
     [review] = expect(call(client, public_path, method="GET"))["recent_reviews"]
-    assert review == {"stars": saved["stars"], "comment": saved["comment"], "date": saved["created_at"][:10]}
+    assert review == {"stars": saved["stars"], "comment": saved["comment"], "date": saved["created_at"][:10], "reply": None}
     assert expect(rate(saved["stars"]))["publish_comment"] is True
     expect(call(client, rating_path, {**review_data, "publish_comment": False}, auth=customer, method="PUT"))
     assert expect(call(client, public_path, method="GET"))["recent_reviews"] == []

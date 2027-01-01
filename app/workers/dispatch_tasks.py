@@ -12,6 +12,7 @@ from app.core.security import now
 from app.modules.bookings.services.journey import purge_stale_positions
 from app.modules.bookings.services.presence import purge_expired_presence
 from app.modules.checkout.services.fulfillment import prepare_round, purge_expired_quote_addresses, run_round
+from app.modules.companies.services.alerts import alert_late_visits, send_daily_summaries
 from app.modules.dispatch.services.invitation import run_dispatch_round
 from app.modules.payments.models.payment import DLocalCardSetup
 from app.modules.payments.services.cardnet_qa import expire_sessions
@@ -34,6 +35,9 @@ async def run() -> None:
                         await purge_expired_quote_addresses(db)
                         await expire_sessions(db)
                         await db.execute(delete(DLocalCardSetup).where(DLocalCardSetup.expires_at <= now()))
+                    async with AsyncSession(engine) as db, db.begin():
+                        await alert_late_visits(db)
+                        await send_daily_summaries(db)
                     next_cleanup = loop.time() + 30
                 async with AsyncSession(engine) as db:
                     prepared = await prepare_round(db)

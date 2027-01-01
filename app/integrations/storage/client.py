@@ -85,6 +85,18 @@ def inline_image_url(key: str, expires_in: int) -> str:
         raise StorageUnavailable("R2 image signing failed") from None
 
 
+def read_image(key: str, limit: int = 5_000_000) -> bytes:
+    """A picture of the catalog, whose size nobody wrote down."""
+    try:
+        result = storage_client().get_object(Bucket=get_settings().object_storage_bucket, Key=scoped_key(key))
+        with result["Body"] as body:
+            if result["ContentLength"] > limit:
+                raise ObjectMissing
+            return body.read(limit)
+    except (ClientError, BotoCoreError):
+        raise StorageUnavailable("R2 read failed") from None
+
+
 def read_object(key: str, size: int) -> bytes:
     try:
         result = storage_client().get_object(Bucket=get_settings().object_storage_bucket, Key=scoped_key(key))

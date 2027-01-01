@@ -1,6 +1,8 @@
+from datetime import date
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import and_, or_
 
 from app.api.dependencies import Database
@@ -17,16 +19,21 @@ from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.companies.services.company import company_access
+from app.modules.memberships.permissions import granted
 from app.modules.platform.settings import require_module
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.company import company_request_views
+from app.modules.requests.repositories.company_payments import company_payments
+from app.modules.requests.repositories.company_reviews import company_reviews
 from app.modules.requests.repositories.company_summary import company_summary
 from app.modules.requests.repositories.inspection_request import request_page
 from app.modules.requests.schemas.inspection_request import (
     AssignEvaluator,
     CancelRequest,
+    CompanyPayments,
     CompanyRequestView,
+    CompanyReviews,
     CompanySummary,
     CreateRequest,
     CustomerRequestView,
@@ -88,26 +95,47 @@ async def customer_cancel_request(
 async def company_requests(
     company_id: UUID, db: Database, identity: CurrentUser, before: UUID | None = None, limit: PageLimit = 30,
 ):
-    await company_access(db, company_id, identity.user.id, manage=True)
+    _, member = await company_access(db, company_id, identity.user.id, permission="view")
     records = await request_page(db, InspectionRequest.company_id == company_id, before, limit)
-    return await company_request_views(db, records)
+    views = await company_request_views(db, records)
+    if "payments" not in granted(member):
+        for view in views:
+            view.income_minor = None
+    return views
 
 
 @router.get("/companies/{company_id}/summary", response_model=CompanySummary)
 async def read_company_summary(company_id: UUID, db: Database, identity: CurrentUser):
+    _, member = await company_access(db, company_id, identity.user.id, manage=True)
+    summary = await company_summary(db, company_id)
+    if "payments" not in granted(member):
+        summary.income_this_week_minor, summary.income_by_day_minor = 0, [0] * 7
+    return summary
+
+
+@router.get("/companies/{company_id}/payments", response_model=CompanyPayments)
+async def read_company_payments(company_id: UUID, db: Database, identity: CurrentUser,
+                                week: Annotated[date | None, Query(ge=date(2020, 1, 1), le=date(2100, 1, 1))] = None):
+    await company_access(db, company_id, identity.user.id, permission="payments")
+    return await company_payments(db, company_id, week)
+
+
+@router.get("/companies/{company_id}/reviews", response_model=CompanyReviews)
+async def read_company_reviews(company_id: UUID, db: Database, identity: CurrentUser, evaluator_id: UUID | None = None,
+                               before: UUID | None = None, limit: PageLimit = 30):
     await company_access(db, company_id, identity.user.id, manage=True)
-    return await company_summary(db, company_id)
+    return await company_reviews(db, company_id, evaluator_id, before, limit)
 
 
 @router.get(COMPANY_REQUEST, response_model=RequestView)
 async def company_request(company_id: UUID, request_id: UUID, db: Database, identity: CurrentUser):
-    await company_access(db, company_id, identity.user.id, manage=True)
+    await company_access(db, company_id, identity.user.id, permission="view")
     return request_view(await read_request(db, request_id, InspectionRequest.company_id == company_id))
 
 
 @router.get(COMPANY_REQUEST + "/eligible-evaluators", response_model=list[EvaluatorView])
 async def company_eligible_evaluators(company_id: UUID, request_id: UUID, db: Database, identity: CurrentUser):
-    await company_access(db, company_id, identity.user.id, manage=True)
+    await company_access(db, company_id, identity.user.id, permission="assign")
     record = await read_request(db, request_id, InspectionRequest.company_id == company_id)
     return await list_eligible_evaluators(db, record)
 
@@ -117,8 +145,8 @@ async def company_assign(
     company_id: UUID, request_id: UUID, data: AssignEvaluator, response: Response, db: Database, identity: CurrentUser,
 ):
     user = await confirm_current_session(db, identity)
-    await company_access(db, company_id, user.id, manage=True, lock=True)
-    record = await read_request(db, request_id, InspectionRequest.company_id == company_id, lock=True)
+    await company_access(db, company_id, user.id, permission="assign", lock=True)
+    record = await read_request(db, request_id, InspectionRequest.company_id == company_id, lock=True, lock_customer=True)
     if record.request.status == "confirmed":
         response.status_code = 200
         return await reassign_booking(db, record, data.evaluator_id, user.id)
@@ -133,6 +161,6 @@ async def company_cancel_request(
     company_id: UUID, request_id: UUID, db: Database, identity: CurrentUser, data: CancelRequest | None = None,
 ):
     user = await confirm_current_session(db, identity)
-    await company_access(db, company_id, user.id, manage=True, lock=True)
+    await company_access(db, company_id, user.id, permission="cancel", lock=True)
     record = await read_request(db, request_id, InspectionRequest.company_id == company_id, lock=True)
     return await cancel_request(db, record, user.id, "company", data.reason if data else None)

@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import DateTime, Integer, String, cast, func, literal, null, select, union_all
+from sqlalchemy import DateTime, Integer, String, case, cast, func, literal, null, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,7 +128,7 @@ async def unread_booking_events(db: AsyncSession, evaluator_id: UUID, *, include
         sources.append(
             select(literal("rating-") + cast(InspectionRating.booking_id, String), InspectionRating.booking_id,
                    literal("rating"), InspectionRating.created_at, cast(null(), DateTime(timezone=True)), literal(False),
-                   func.left(InspectionRating.comment, 160), cast(InspectionRating.stars, Integer))
+                   case((InspectionRating.hidden_at.is_(None), func.left(InspectionRating.comment, 160))), cast(InspectionRating.stars, Integer))
             .where(InspectionRating.evaluator_id == evaluator_id,
                    InspectionRating.created_at > now() - RATING_NOTICE_AGE))
     events = union_all(*sources).subquery()

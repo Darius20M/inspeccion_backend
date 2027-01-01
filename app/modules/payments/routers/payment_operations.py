@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,6 +13,7 @@ from app.modules.auth.repositories.authentication import audit
 from app.modules.auth.schemas.authentication import Input
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import PlatformAdmin, auth_ip_budget
+from app.modules.checkout.models.checkout import CheckoutQuote
 from app.modules.payments.models.payment import ManualTestSettlement
 from app.modules.payments.services import routing
 from app.modules.platform.settings import save_setting
@@ -56,14 +57,20 @@ def require_test_environment() -> None:
 @router.get("/admin/test-payment-settlements")
 async def list_settlements(
     db: Database, identity: PlatformAdmin, limit: Annotated[int, Query(ge=1, le=100)] = 25,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0)] = 0, status: Literal["pending", "approved", "paid"] | None = None,
 ):
     require_test_environment()
-    query = (select(ManualTestSettlement, Provider.display_name)
+    approved, paid = ManualTestSettlement.approved_at, ManualTestSettlement.paid_at
+    states = {"pending": (approved.is_(None), paid.is_(None)), "approved": (approved.is_not(None), paid.is_(None)),
+              "paid": (paid.is_not(None),)}
+    query = (select(ManualTestSettlement, Provider.display_name, CheckoutQuote.details["vehicle_description"].as_string())
              .join(Provider, Provider.id == ManualTestSettlement.provider_id)
+             .join(CheckoutQuote, CheckoutQuote.id == ManualTestSettlement.checkout_id)
+             .where(*states.get(status, ()))
              .order_by(ManualTestSettlement.created_at.desc(), ManualTestSettlement.checkout_id)
              .offset(offset).limit(limit))
-    return [{**settlement_view(row), "provider_name": name} for row, name in await db.execute(query)]
+    return [{**settlement_view(row), "provider_name": name, "vehicle": vehicle}
+            for row, name, vehicle in await db.execute(query)]
 
 
 async def locked_settlement(db: Database, checkout_id: UUID) -> ManualTestSettlement:

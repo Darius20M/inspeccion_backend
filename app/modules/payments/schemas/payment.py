@@ -13,7 +13,7 @@ class AddTestCard(Input):
     id: TestCardCode
 
 
-CustomerMovementKind = Literal["authorization", "capture", "release", "cancellation_fee", "refund"]
+CustomerMovementKind = Literal["authorization", "capture", "release", "cancellation_fee", "refund", "tip", "tip_refund"]
 PendingPaymentOperation = Literal["release", "cancellation_fee"]
 
 

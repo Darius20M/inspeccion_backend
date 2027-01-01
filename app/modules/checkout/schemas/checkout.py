@@ -107,12 +107,6 @@ class TechnicianCapabilities(Input):
     capabilities: set[Tag] = Field(max_length=64)
 
 
-class ProfileInput(TechnicianCapabilities):
-    reputation_bps: Bps
-    fulfillment_bps: Bps
-    experience_bps: Bps
-
-
 class SearchInput(Input):
     market_id: UUID
     service_type_id: UUID
@@ -195,6 +189,7 @@ class CustomerPrice(BaseModel):
     service_minor: int
     extras: dict[str, int]
     tax_minor: int
+    coupon_minor: int = 0
     total_minor: int
     billable_meters: int
 

@@ -35,6 +35,12 @@ class AdminSupportCaseView(SupportCaseView):
     service_name: str
     booking_status: str
     evaluator_name: str
+    from_company: bool = False
+    customer_name: str
+    author_name: str
+    vehicle: str | None
+    vehicle_class: str
+    vehicle_photo_url: str | None
 
 
 class AdminSupportCasePage(BaseModel):

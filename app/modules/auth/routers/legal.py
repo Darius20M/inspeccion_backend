@@ -1,5 +1,7 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import HttpUrl, field_validator
+from pydantic import Field, HttpUrl, StringConstraints, field_validator
 from sqlalchemy import text
 
 from app.api.dependencies import Database
@@ -14,10 +16,20 @@ from app.modules.auth.services.legal import PUBLICATION_LOCK, current_publicatio
 router = APIRouter(tags=["legal"], dependencies=[Depends(auth_ip_budget)])
 
 
+class LegalSection(Input):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=20_000)]
+
+
+Sections = Annotated[list[LegalSection], Field(min_length=1, max_length=40)]
+
+
 class PublishLegal(Input):
     version: LegalVersion
     terms_url: HttpUrl
     privacy_url: HttpUrl
+    terms_sections: Sections | None = None
+    privacy_sections: Sections | None = None
 
     @field_validator("terms_url", "privacy_url")
     @classmethod
@@ -39,7 +51,8 @@ async def publish_legal(data: PublishLegal, db: Database, identity: PlatformAdmi
     if await db.get(LegalPublication, data.version):
         raise HTTPException(409, detail={"code": "LEGAL_VERSION_EXISTS"})
     publication = LegalPublication(version=data.version, terms_url=str(data.terms_url), privacy_url=str(data.privacy_url),
-                                   published_at=now(), published_by=actor.id)
+                                   published_at=now(), published_by=actor.id,
+                                   **data.model_dump(include={"terms_sections", "privacy_sections"}))
     db.add(publication)
     audit(db, "legal_publication_created", actor.id)
     return legal_view(publication)

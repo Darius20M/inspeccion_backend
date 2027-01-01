@@ -8,7 +8,7 @@ from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.schemas.checkout import Rules
-from app.modules.checkout.services.policy import current_policy, within_band
+from app.modules.checkout.services.policy import band, current_policy, within_band
 from app.modules.providers.models.provider import Provider
 from app.modules.pricing.models.rate import ProviderRate, RateVersion
 from app.modules.pricing.schemas.rate import RateInput, RateView
@@ -36,8 +36,9 @@ async def store_rate(
     if data.active:
         provider = await db.get(Provider, provider_id)
         policy = await current_policy(db, provider.market_id, service_type_id, vehicle_class_id, modality)
-        if policy and not within_band(data.base_minor, Rules.model_validate(policy.rules)):
-            raise HTTPException(422, detail={"code": "RATE_OUTSIDE_PLATFORM_BAND"})
+        rules = Rules.model_validate(policy.rules) if policy else None
+        if rules and not within_band(data.base_minor, rules):
+            raise HTTPException(422, detail={"code": "RATE_OUTSIDE_PLATFORM_BAND", "currency": currency, **band(rules)})
     rate = await db.scalar(select(ProviderRate).where(
         ProviderRate.provider_id == provider_id, ProviderRate.service_type_id == service_type_id,
         ProviderRate.vehicle_class_id == vehicle_class_id, ProviderRate.modality == modality,

@@ -9,6 +9,7 @@ from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
 from app.modules.inspections.schemas.care import (
     CarePlanInput,
     CarePlanView,
+    CareRequest,
     CreatedReportShare,
     FindingResolutionInput,
     PublicReportView,
@@ -37,25 +38,41 @@ async def owner(db: Database, identity, inspection_id: UUID, *, write: bool = Fa
     return actor, await customer_inspection(db, inspection_id, actor.id, lock=write)
 
 
+async def plan_view(db: Database, inspection) -> CarePlanView:
+    # Imported here: the workshops build on the care plan.
+    from app.modules.workshops.services.requests import plan_requests
+
+    plan, live = await care_plan(db, inspection), await plan_requests(db, inspection.id)
+    for item in plan.items:
+        # A repaired finding keeps its visit, where the warranty is; one reopened later starts over.
+        if (request := live.get(item.key)) and (request["status"] == "done") == (item.resolved_at is not None):
+            item.request = CareRequest(**request)
+    return plan
+
+
 @router.get("/inspections/{inspection_id}/care-plan", response_model=CarePlanView)
 async def read_care_plan(inspection_id: UUID, db: Database, identity: CurrentUser):
     _, inspection = await owner(db, identity, inspection_id)
-    return await care_plan(db, inspection)
+    return await plan_view(db, inspection)
 
 
 @router.put("/inspections/{inspection_id}/care-plan", response_model=CarePlanView)
 async def save_care_plan(inspection_id: UUID, data: CarePlanInput, db: Database, identity: CurrentUser):
     _, inspection = await owner(db, identity, inspection_id, write=True)
     await set_reminders(db, inspection, data.reminders)
-    return await care_plan(db, inspection)
+    return await plan_view(db, inspection)
 
 
 @router.put("/inspections/{inspection_id}/care-plan/findings/{key}", response_model=CarePlanView)
 async def save_finding_resolution(inspection_id: UUID, key: FieldKey, data: FindingResolutionInput,
                                   db: Database, identity: CurrentUser):
-    _, inspection = await owner(db, identity, inspection_id, write=True)
+    from app.modules.workshops.services.requests import close_resolved
+
+    actor, inspection = await owner(db, identity, inspection_id, write=True)
     await resolve_finding(db, inspection, key, data.resolved)
-    return await care_plan(db, inspection)
+    if data.resolved:
+        await close_resolved(db, inspection, actor.id)
+    return await plan_view(db, inspection)
 
 
 @router.post("/inspections/{inspection_id}/report/shares", status_code=201, response_model=CreatedReportShare)

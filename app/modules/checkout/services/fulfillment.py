@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, cast, literal, or_, select, text, update
+from sqlalchemy import Integer, cast, literal, or_, select, text, true, update
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,7 @@ from app.modules.centers.models.center import Center
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.repositories.customer_confirmation import accepted_offer
-from app.modules.checkout.schemas.checkout import CheckoutQuoteView, PriceView, Rules, SearchInput
+from app.modules.checkout.schemas.checkout import CheckoutQuoteView, CustomerPrice, PriceView, Rules, SearchInput
 from app.modules.checkout.services import cancellation, search
 from app.modules.companies.models.company import Company
 from app.modules.dispatch.services.invitation import close_dispatch, require_collecting
@@ -35,6 +35,7 @@ from app.modules.requests.services.independent import owned_independent
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.markets.models.market import Market
 from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.memberships.permissions import holds
 from app.modules.notifications.services.push import checkout_offer_push, enqueue_push, journey_push
 from app.modules.payments.models.payment import Payment
 from app.modules.payments.services import payment as payments
@@ -46,6 +47,8 @@ from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import RequestRecord
 from app.modules.requests.services.inspection_request import cancel_inspection
+from app.modules.rewards.services.coupons import require_coupon
+from app.modules.rewards.services.pricing import final_price, without_coupon
 from app.modules.users.models.user import User
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.repositories.catalog import published_models
@@ -53,7 +56,6 @@ from app.modules.vehicles.services.catalog_photos import photo_url
 from app.roles.evaluator.models import SearchPresence
 from app.roles.evaluator.presence import active_searches, in_search_radius
 
-MANAGERS = ("OWNER", "ADMIN")
 LIVE_DISPATCH_RECHECK = timedelta(seconds=5)
 SCHEDULED_CANDIDATE_RECHECK = timedelta(minutes=2)
 
@@ -108,7 +110,7 @@ async def checkout_view(db: AsyncSession, checkout: Checkout, quote: CheckoutQuo
                                         if str(option["center_id"]) == str(booking_quote.center_id)]
             if not view["location_options"] and (location := offer.details.get("location_option")):
                 view["location_options"] = [location]
-            view["price"] = offer.details.get("price", view["price"])
+            view["price"] = CustomerPrice.model_validate(final_price(quote, offer)).model_dump()
             view["price_is_maximum"] = False
             view["duration_minutes"] = (booking_quote.ends_at - booking_quote.starts_at) // timedelta(minutes=1)
         if checkout.status == "awaiting_customer" and offer:
@@ -450,6 +452,7 @@ async def confirm(
     timestamp = now()
     if quote.expires_at <= timestamp:
         raise HTTPException(409, detail={"code": "CHECKOUT_QUOTE_EXPIRED"})
+    await require_coupon(db, quote)
     automatic = quote.channel == "automatic"
     direct_offer = None
     if not automatic:
@@ -508,19 +511,20 @@ def provider_access(actor_id: UUID):
         User, User.id == CompanyMembership.user_id,
     ).where(
         CompanyMembership.company_id == Provider.company_id, CompanyMembership.user_id == actor_id,
-        CompanyMembership.active.is_(True), CompanyMembership.role.in_(MANAGERS),
+        CompanyMembership.active.is_(True), holds("assign"),
         Company.status == "approved", User.active.is_(True), User.email_verified_at.is_not(None),
     ).correlate(Provider).exists()
     return or_(Provider.evaluator_id == actor_id, manager)
 
 
-def offer_records(actor_id: UUID):
+def offer_records(actor_id: UUID | None):
+    """The offers of whoever asks. The administration, without an actor, reaches all of them."""
     return select(CheckoutOffer, Checkout, CheckoutQuote, Quote, Provider).join(
         Checkout, Checkout.id == CheckoutOffer.checkout_id,
     ).join(CheckoutQuote, CheckoutQuote.id == Checkout.id).join(
         Quote, Quote.id == CheckoutOffer.booking_quote_id,
     ).join(Provider, Provider.id == CheckoutOffer.provider_id).where(
-        provider_access(actor_id), or_(CheckoutQuote.channel == "automatic",
+        provider_access(actor_id) if actor_id else true(), or_(CheckoutQuote.channel == "automatic",
                                       Provider.evaluator_id.is_not(None) & CheckoutQuote.details["proposal_id"].as_string().is_(None)
                                       & or_(CheckoutQuote.timing == "scheduled",
                                             CheckoutQuote.details["modality"].as_string() == "center")),
@@ -567,6 +571,11 @@ async def respond(
     route: dict | None = None,
 ) -> dict:
     query = offer_records(actor_id).where(CheckoutOffer.id == offer_id, CheckoutOffer.notified_at.is_not(None))
+    customer_id = await db.scalar(query.with_only_columns(CheckoutQuote.customer_id))
+    if customer_id is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_OFFER_NOT_FOUND"})
+    # Users go before checkouts: a cancellation already holds the customer when it asks for the checkout.
+    await db.get(User, customer_id, with_for_update=True)
     key = await db.scalar(query.with_only_columns(Checkout.id).with_for_update(of=Checkout))
     if key is None:
         raise HTTPException(404, detail={"code": "CHECKOUT_OFFER_NOT_FOUND"})
@@ -599,7 +608,6 @@ async def respond(
         raise HTTPException(422, detail={"code": "COMPANY_TECHNICIAN_REQUIRED" if provider.company_id
                                          else "INDEPENDENT_TECHNICIAN_FIXED"})
 
-    await db.get(User, quote.customer_id, with_for_update=True)
     if await customer_has_conflicting_checkout(db, quote):
         raise HTTPException(409, detail={"code": "CUSTOMER_HAS_ACTIVE_BOOKING"})
     await payments.require_authorization(db, checkout.id)
@@ -714,7 +722,7 @@ async def replace_live_assignment(db: AsyncSession, request: InspectionRequest, 
     return True
 
 
-async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: str | None = None) -> dict:
+async def relinquish(db: AsyncSession, actor_id: UUID | None, offer_id: UUID, reason: str | None = None) -> dict:
     row = (await db.execute(offer_records(actor_id).where(
         CheckoutOffer.id == offer_id, CheckoutOffer.notified_at.is_not(None),
     ))).one_or_none()
@@ -737,7 +745,8 @@ async def relinquish(db: AsyncSession, actor_id: UUID, offer_id: UUID, reason: s
     immediate = quote.channel == "automatic" and quote.timing == "now"
     if immediate and await db.scalar(select(Inspection.id).where(Inspection.booking_id == booking.id)):
         raise HTTPException(409, detail={"code": "BOOKING_NOT_CANCELLABLE"})
-    await cancel_inspection(db, request, quote.starts_at, actor_id, "company" if provider.company_id else "evaluator",
+    await cancel_inspection(db, request, quote.starts_at, actor_id,
+                      "system" if actor_id is None else "company" if provider.company_id else "evaluator",
                       reason, block=block, force=immediate)
     if immediate and await replace_live_assignment(db, request, booking, await db.get(BookingJourney, booking.id)):
         await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
@@ -793,7 +802,7 @@ async def prepare_round(db: AsyncSession) -> PreparedRound | None:
     excluded = {offer.provider_id for offer in existing}
     extras = set(details["extras"])
     latest_end = starts_at + timedelta(minutes=details["duration_minutes"])
-    authorized_total = quote.price["total_minor"]
+    authorized_total = without_coupon(quote.price)["total_minor"]
     matches = await search.load_candidates(db, criteria, slot, rules, automatic=True, excluded_provider_ids=excluded)
     await db.commit()  # Road routing does not hold a database connection or dispatch lock.
     try:

@@ -3,14 +3,14 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import String, cast, delete, exists, func, literal, select, tuple_, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Database
 from app.core.config import get_settings
-from app.core.security import now
+from app.core.security import cipher, now
 from app.integrations.payments.client import require_simulator
 from app.modules.auth.services.authentication import confirm_current_session
 from app.modules.auth.services.authorization import CurrentUser, auth_ip_budget
@@ -21,15 +21,16 @@ from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.markets.models.market import Market
 from app.modules.payments.models.payment import ManualTestSettlement, Payment
 from app.modules.payments.models.withdrawal import PayoutAccount, Withdrawal, WithdrawalAllocation
-from app.modules.payments.services.balance import allocated_amount, provider_available
+from app.modules.payments.services.balance import allocated_amount, provider_available, tip_amount
 from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
 from app.modules.providers.services.provider import require_independent
 from app.modules.requests.models.inspection_request import InspectionRequest
 
 router = APIRouter(prefix="/evaluator/wallet", tags=["evaluator wallet"], dependencies=[Depends(auth_ip_budget)])
-REQUIRED_EVALUATIONS = 15
-FEE_BPS = 300
+# Bank numbers use the key that already protects the identity documents.
+NUMBER_KEY = "evaluator_document_encryption_key"
+AccountNumber = Annotated[str, StringConstraints(pattern=r"^[0-9]{6,20}$")]
 
 
 class BankAccountInput(BaseModel):
@@ -39,6 +40,14 @@ class BankAccountInput(BaseModel):
     holder: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
     account_type: Literal["savings", "checking"]
     last4: Annotated[str, StringConstraints(pattern=r"^[0-9]{4}$")]
+    # Older apps only send the last four digits.
+    number: AccountNumber | None = None
+
+    @model_validator(mode="after")
+    def same_account(self):
+        if self.number and not self.number.endswith(self.last4):
+            raise ValueError("The number must end in its last four digits")
+        return self
 
 
 class QuoteInput(BaseModel):
@@ -54,10 +63,6 @@ class WithdrawalInput(QuoteInput):
 
 def fail(code: str, status: int = 409) -> HTTPException:
     return HTTPException(status, detail={"code": code})
-
-
-def rounded_fee(amount: int) -> int:
-    return (amount * FEE_BPS + 5_000) // 10_000
 
 
 async def provider_for(db: AsyncSession, user_id: UUID, *, lock: bool = False):
@@ -110,6 +115,7 @@ async def wallet(db: Database, identity: CurrentUser):
     user_id = identity.user.id
     await require_independent(db, user_id)
     provider, currency = await provider_for(db, user_id)
+    criteria = await payout_criteria(db)
     total = 0
     available = 0
     test_settlements = []
@@ -118,7 +124,7 @@ async def wallet(db: Database, identity: CurrentUser):
             Payment, Payment.checkout_id == PaymentEntry.checkout_id,
         ).where(
             Payment.provider_id == provider.id, Payment.currency == currency,
-            PaymentEntry.kind.in_(("capture", "refund")),
+            PaymentEntry.kind.in_(("capture", "refund", "tip", "tip_refund")),
         ))
         available = await provider_available(db, provider.id, currency)
         if get_settings().app_env != "prod":
@@ -130,8 +136,8 @@ async def wallet(db: Database, identity: CurrentUser):
                                 for row in rows]
     return {
         "currency": currency, "earned_minor": int(total), "available_minor": max(0, available),
-        "completed_evaluations": await completed_count(db, user_id), "required_evaluations": REQUIRED_EVALUATIONS,
-        "fee_bps": FEE_BPS,
+        "completed_evaluations": await completed_count(db, user_id), "required_evaluations": criteria.required_evaluations,
+        "fee_bps": criteria.evaluator_fee_bps,
         "simulation_enabled": get_settings().app_env != "prod" and get_settings().payment_simulation_enabled,
         "test_settlements": test_settlements,
     }
@@ -149,11 +155,13 @@ async def accounts(db: Database, identity: CurrentUser):
 async def save_account(data: BankAccountInput, db: Database, identity: CurrentUser):
     actor = await confirm_current_session(db, identity)
     await require_independent(db, actor.id)
+    values = data.model_dump(exclude={"number"})
     await db.execute(insert(PayoutAccount).values(
-        **data.model_dump(), evaluator_id=actor.id, created_at=now(),
+        **values, evaluator_id=actor.id, created_at=now(),
+        encrypted_number=cipher(NUMBER_KEY).encrypt(data.number.encode()).decode() if data.number else None,
     ).on_conflict_do_nothing(index_elements=[PayoutAccount.id]))
     result = account_view(await payout_account(db, actor.id, data.id))
-    if result != data.model_dump():
+    if result != values:
         raise fail("PAYOUT_ACCOUNT_CONFLICT")
     return result
 
@@ -167,22 +175,22 @@ async def remove_account(account_id: UUID, db: Database, identity: CurrentUser):
 
 async def withdrawal_plan(db: AsyncSession, user_id: UUID, provider: Provider | None, currency: str,
                           amount: int, *, lock: bool = False) -> list[tuple[UUID, int, int]]:
-    if await completed_count(db, user_id) < REQUIRED_EVALUATIONS:
+    criteria = await payout_criteria(db)
+    if await completed_count(db, user_id) < criteria.required_evaluations:
         raise fail("WITHDRAWAL_EVALUATIONS_REQUIRED")
     if not provider:
         raise fail("WITHDRAWAL_INSUFFICIENT_BALANCE")
-    criteria = await payout_criteria(db)
     if currency == "DOP" and amount < criteria.minimum_dop_minor:
         raise fail("PAYOUT_MINIMUM_NOT_REACHED")
-    used = allocated_amount()
+    used, tip = allocated_amount(), tip_amount()
     settled = exists(select(PaymentEntry.checkout_id).where(
         PaymentEntry.checkout_id == Payment.checkout_id, PaymentEntry.kind == "settlement",
     )).correlate(Payment)
-    query = select(Payment.checkout_id, PaymentEntry.provider_minor, used).join(
+    query = select(Payment.checkout_id, PaymentEntry.provider_minor + tip, used, tip).join(
         PaymentEntry, (PaymentEntry.checkout_id == Payment.checkout_id) & (PaymentEntry.kind == "capture"),
     ).where(
         Payment.provider_id == provider.id, Payment.currency == currency, Payment.status == "captured",
-        PaymentEntry.provider_minor > used, ~settled,
+        PaymentEntry.provider_minor + tip > used, ~settled,
     ).order_by(PaymentEntry.created_at, Payment.checkout_id)
     if criteria.reconciliation_age_days:
         query = query.where(Payment.reconciled_at <= now() - timedelta(days=criteria.reconciliation_age_days))
@@ -191,11 +199,12 @@ async def withdrawal_plan(db: AsyncSession, user_id: UUID, provider: Provider | 
         raise fail("WITHDRAWAL_INSUFFICIENT_BALANCE")
     allocations = []
     remaining = amount
-    for checkout_id, credit, previous in credits:
-        previous = int(previous)
+    for checkout_id, credit, previous, tipped in credits:
+        previous, tipped = int(previous), int(tipped)
         portion = min(remaining, credit - previous)
         # Cumulative rounding charges the same fee whether one inspection is withdrawn in one part or many.
-        allocations.append((checkout_id, portion, rounded_fee(previous + portion) - rounded_fee(previous)))
+        # The tip goes out first and pays nothing.
+        allocations.append((checkout_id, portion, criteria.fee(max(0, previous + portion - tipped)) - criteria.fee(max(0, previous - tipped))))
         remaining -= portion
         if not remaining:
             break
@@ -241,6 +250,7 @@ async def withdraw(data: WithdrawalInput, db: Database, identity: CurrentUser):
     inserted = await db.scalar(insert(Withdrawal).values(
         id=row.id, provider_id=row.provider_id, account_id=row.account_id, bank=row.bank, last4=row.last4,
         currency=row.currency, gross_minor=row.gross_minor, fee_minor=row.fee_minor, created_at=row.created_at,
+        holder=account.holder, account_type=account.account_type, encrypted_number=account.encrypted_number,
     ).on_conflict_do_nothing(index_elements=[Withdrawal.id]).returning(Withdrawal.id))
     if inserted is None:
         raise fail("WITHDRAWAL_REQUEST_CONFLICT")
@@ -270,7 +280,7 @@ async def transactions(
     )
     withdrawn = select(cast(Withdrawal.id, String), literal("withdrawal"), -Withdrawal.gross_minor,
                        Withdrawal.bank, Withdrawal.last4, Withdrawal.fee_minor, Withdrawal.created_at).where(
-        Withdrawal.provider_id == provider.id, Withdrawal.currency == currency,
+        Withdrawal.provider_id == provider.id, Withdrawal.currency == currency, Withdrawal.rejected_at.is_(None),
     )
     entries = union_all(ledger, withdrawn).subquery()
     query = select(entries).order_by(entries.c.created_at.desc(), entries.c.id.desc()).limit(limit + 1)

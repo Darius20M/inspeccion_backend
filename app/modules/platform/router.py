@@ -4,8 +4,9 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import StrictBool
+from pydantic import Field, StrictBool
 from sqlalchemy import func, or_, select, text
+from sqlalchemy.orm import aliased
 
 from app.api.dependencies import Database
 from app.core.security import now
@@ -13,10 +14,13 @@ from app.modules.auth.models.authentication import AuthAuditEvent
 from app.modules.auth.repositories.authentication import audit, close_challenges, is_platform_admin, revoke
 from app.modules.auth.schemas.authentication import Input
 from app.modules.auth.services.authentication import confirm_current_session
-from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget
+from app.modules.auth.services.authorization import CurrentUser, PlatformAdmin, auth_ip_budget, is_private_admin, staff_areas
+from app.modules.auth.services.staff import Area
 from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.models.inspection import Inspection
+from app.modules.platform.bookings import matches
+from app.modules.platform.search import document_counts, normalize
 from app.modules.platform.settings import MODULES, PlatformSetting, PayoutCriteria, payout_criteria, save_setting
 from app.modules.users.models.user import User, UserRole
 
@@ -26,14 +30,31 @@ Offset = Annotated[int, Query(ge=0, le=100_000)]
 Search = Annotated[str, Query(max_length=120)]
 
 
+AUDIT_GROUPS = {
+    "people": "^(company_(?!team)|evaluator_(?!search|agenda)|account_|admin_|platform_admin|customer_profile|membership|invitation"
+              "|login|logout|session|refresh|mfa|password|email|social)",
+    "payments": "^(payout|payment|test_|checkout_(?!policy|dispatch|technician)|cancellation_)",
+    "inspections": "^(inspection_(?!template)|booking_|independent_|scheduled_|realtime_|journey_|calendar_|provider_cancellation)",
+    "settings": "(_enabled$|_disabled$|^catalog_|^market_|^center_|^provider_(?!cancellation)|^home_|^availability_|^legal_"
+                "|^inspection_template|^message_|^report_|^review_|^workshop_|^checkout_(policy|dispatch|technician)|^payout_criteria|^payment_routing)",
+}
+AUDIT_ROUTINE = "^(login|logout|session|refresh|mfa|password|email|social|inspection_draft|availability)"
+
+
 class Toggle(Input):
     enabled: StrictBool
+
+
+class Access(Toggle):
+    # Without areas the person opens everything.
+    areas: Annotated[set[Area], Field(min_length=1)] | None = None
 
 
 @router.get("/admin/directory/users")
 async def directory_users(
     db: Database, identity: PlatformAdmin, role: Literal["customer", "evaluator", "admin"] | None = None,
     q: Search = "", offset: Offset = 0, limit: Limit = 20, verification_queue: bool = False,
+    id: UUID | None = None,
 ):
     query = select(User, EvaluatorProfile.status, EvaluatorProfile.verification_required,
                    EvaluatorProfile.verification_submitted_at).outerjoin(EvaluatorProfile, EvaluatorProfile.user_id == User.id)
@@ -45,12 +66,16 @@ async def directory_users(
             UserRole.user_id == User.id, UserRole.role == role_code, UserRole.status == "active",
         ).exists())
     if q := q.strip():
-        query = query.where(or_(User.full_name.icontains(q, autoescape=True), User.email.icontains(q, autoescape=True)))
+        query = query.where(or_(User.full_name.icontains(q, autoescape=True), User.email.icontains(q, autoescape=True),
+                                User.phone.contains(q, autoescape=True)))
+    if id:
+        query = query.where(User.id == id)
     if verification_queue:
         query = query.where(EvaluatorProfile.status == "pending", EvaluatorProfile.verification_submitted_at.is_not(None))
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     rows = (await db.execute(query.order_by(func.lower(User.full_name), User.id).offset(offset).limit(limit))).all()
     roles_by_user = {}
+    documents = await document_counts(db, [row[0].id for row in rows])
     if rows:
         for assignment in (await db.scalars(select(UserRole).where(
             UserRole.user_id.in_([row[0].id for row in rows]), UserRole.status == "active",
@@ -61,6 +86,7 @@ async def directory_users(
         "verified": user.email_verified_at is not None, "totp": user.mfa_method == "totp", "phone": user.phone,
         "evaluator_status": evaluator_status, "roles": roles_by_user.get(user.id, []),
         "verification_required": bool(required), "verification_submitted_at": submitted_at,
+        "documents": documents.get(user.id, 0),
     } for user, evaluator_status, required, submitted_at in rows]}
 
 
@@ -83,7 +109,7 @@ async def directory_companies(
 
 
 @router.put("/admin/access/{user_id}")
-async def change_admin_access(user_id: UUID, data: Toggle, db: Database, identity: PlatformAdmin):
+async def change_admin_access(user_id: UUID, data: Access, db: Database, identity: PlatformAdmin):
     # Serialize role changes so concurrent operators cannot revoke each other's access.
     await db.execute(text("SELECT pg_advisory_xact_lock(1793390411)"))
     actor = await confirm_current_session(db, identity)
@@ -98,12 +124,20 @@ async def change_admin_access(user_id: UUID, data: Toggle, db: Database, identit
     if data.enabled:
         if not user.active or not user.email_verified_at or user.mfa_method != "totp":
             raise HTTPException(409, detail={"code": "ADMIN_ACCESS_REQUIREMENTS"})
+        areas = sorted(data.areas) if data.areas else None
         if role is not None and role.status == "active":
-            return {"enabled": True}
+            # Each request reads the areas again, so the open session already obeys the change.
+            if "areas" in data.model_fields_set and role.areas != areas:
+                role.areas = areas
+                audit(db, "admin_access_updated", actor.id, user_id)
+            return {"enabled": True, "areas": role.areas}
+        # Full access has to be asked for with `areas: null`, never by leaving the field out.
+        if "areas" not in data.model_fields_set:
+            raise HTTPException(422, detail={"code": "ADMIN_AREAS_REQUIRED"})
         if role is None:
-            db.add(UserRole(user_id=user_id, role="PLATFORM_ADMIN", status="active"))
+            db.add(UserRole(user_id=user_id, role="PLATFORM_ADMIN", status="active", areas=areas))
         else:
-            role.status = "active"
+            role.status, role.areas = "active", areas
     elif role is None:
         return {"enabled": False}
     else:
@@ -112,6 +146,20 @@ async def change_admin_access(user_id: UUID, data: Toggle, db: Database, identit
     await close_challenges(db, user_id)
     audit(db, "admin_access_granted" if data.enabled else "admin_access_revoked", actor.id, user_id)
     return {"enabled": data.enabled}
+
+
+@router.get("/admin/control/me")
+async def my_areas(db: Database, identity: PlatformAdmin):
+    return {"areas": await staff_areas(db, identity.user.id)}
+
+
+@router.get("/admin/control/staff")
+async def list_staff(db: Database, identity: PlatformAdmin):
+    rows = await db.execute(select(User, UserRole.areas).join(UserRole, UserRole.user_id == User.id).where(
+        UserRole.role == "PLATFORM_ADMIN", UserRole.status == "active").order_by(func.lower(User.full_name), User.id))
+    return [{"id": user.id, "full_name": user.full_name, "email": user.email, "active": user.active,
+             "areas": None if is_private_admin(user.id) else areas, "fixed": is_private_admin(user.id) or user.id == identity.user.id}
+            for user, areas in rows]
 
 
 async def modules_view(db: Database, role: str | None = None):
@@ -155,14 +203,29 @@ async def update_payout_criteria(data: PayoutCriteria, db: Database, identity: P
 
 
 @router.get("/admin/control/audit")
-async def read_audit(db: Database, identity: PlatformAdmin, limit: Limit = 25, offset: Offset = 0):
-    events = (await db.execute(select(AuthAuditEvent, User.full_name).outerjoin(
-        User, User.id == AuthAuditEvent.actor_id,
-    ).order_by(AuthAuditEvent.occurred_at.desc(), AuthAuditEvent.id).offset(offset).limit(limit + 1))).all()
+async def read_audit(
+    db: Database, identity: PlatformAdmin, limit: Limit = 25, offset: Offset = 0, q: Search = "",
+    group: Literal["people", "payments", "inspections", "settings"] | None = None, relevant: bool = False,
+    action: Annotated[list[str] | None, Query(max_length=100)] = None,
+):
+    """`action` carries the codes whose translated label matches the search, because labels live in the panel."""
+    target = aliased(User)
+    query = (select(AuthAuditEvent, User.full_name, func.coalesce(target.full_name, Company.brand_name))
+             .outerjoin(User, User.id == AuthAuditEvent.actor_id)
+             .outerjoin(target, target.id == AuthAuditEvent.target_id)
+             .outerjoin(Company, Company.id == AuthAuditEvent.target_id))
+    if group:
+        query = query.where(AuthAuditEvent.action.regexp_match(AUDIT_GROUPS[group]))
+    if relevant:
+        query = query.where(~AuthAuditEvent.action.regexp_match(AUDIT_ROUTINE))
+    if words := normalize(q).split():
+        named = matches(words, User.full_name, target.full_name, Company.brand_name)
+        query = query.where(or_(named, AuthAuditEvent.action.in_(action)) if action else named)
+    events = (await db.execute(query.order_by(AuthAuditEvent.occurred_at.desc(), AuthAuditEvent.id).offset(offset).limit(limit + 1))).all()
     return {"has_more": len(events) > limit, "items": [{
-        "id": event.id, "action": event.action, "actor": actor, "target_id": event.target_id,
-        "occurred_at": event.occurred_at,
-    } for event, actor in events[:limit]]}
+        "id": event.id, "action": event.action, "actor": actor, "target_id": event.target_id, "target": target,
+        "reason": event.reason, "occurred_at": event.occurred_at,
+    } for event, actor, target in events[:limit]]}
 
 
 @router.get("/admin/control/overview")

@@ -19,7 +19,8 @@ async def current_publication(db: AsyncSession) -> LegalPublication | None:
 def legal_view(publication: LegalPublication | None) -> dict | None:
     if publication is None:
         return None
-    return {key: getattr(publication, key) for key in ("version", "terms_url", "privacy_url", "published_at")}
+    return {key: getattr(publication, key) for key in (
+        "version", "terms_url", "privacy_url", "published_at", "terms_sections", "privacy_sections")}
 
 
 async def registration_consent(db: AsyncSession, version: str | None) -> str | None:

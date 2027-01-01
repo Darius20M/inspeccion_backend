@@ -58,7 +58,7 @@ Los listados ordenan por solicitud más reciente y admiten `before` y `limit`. U
 
 ## Consistencia y pruebas
 
-La base admite una solicitud por cotización, una reserva por solicitud y un bloqueo por reserva. La asignación bloquea la solicitud y, para un local, serializa la comprobación de capacidad. También bloquea el perfil profesional al revalidar su horario. PostgreSQL protege la agenda global con una restricción de exclusión entre intervalos. Una operación fallida revierte toda la asignación. Los eventos de creación, confirmación y cancelación quedan en la auditoría.
+La base admite una solicitud por cotización, una reserva por solicitud y un bloqueo por reserva. La asignación bloquea primero al cliente (`users`) y después la solicitud (`inspection_requests`), el mismo orden que la cancelación, para que ninguna espere a la otra en círculo. Para un local, serializa la comprobación de capacidad. También bloquea el perfil profesional al revalidar su horario. PostgreSQL protege la agenda global con una restricción de exclusión entre intervalos. Una operación fallida revierte toda la asignación. Los eventos de creación, confirmación y cancelación quedan en la auditoría.
 
 Aplica las migraciones con `alembic upgrade head`. La revisión `0008_company_team` registra los motivos de cierre de invitaciones. Las pruebas usan PostgreSQL temporal, datos sintéticos, correo de prueba y transporte de mapas simulado. Cubren el ciclo de invitación hasta la primera asignación, propiedad de cotización y reserva, permisos de empresa, vencimiento, concurrencia, cupo y liberación de agenda.
 

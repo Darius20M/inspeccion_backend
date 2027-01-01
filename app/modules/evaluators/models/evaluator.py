@@ -17,6 +17,7 @@ class EvaluatorProfile(Base):
     personal_details: Mapped[dict | None] = mapped_column(JSON)
     verification_required: Mapped[bool] = mapped_column(server_default=false())
     verification_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verification_corrections: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'approved', 'rejected', 'suspended')", name="ck_evaluator_status"),

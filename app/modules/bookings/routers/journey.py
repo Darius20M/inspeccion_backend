@@ -15,7 +15,7 @@ from app.modules.bookings.schemas.journey import (
     BookingCancellation, ChatMessageCreate, ChatMessageRead, ChatMessageView, JourneyFix, JourneyRouteInput, JourneyRouteView,
     JourneyTrackingState, JourneyTrackingToken, JourneyView,
 )
-from app.modules.bookings.services.journey import coordinates, publish_fix, read_journey, record_arrival, require_nearby, stop_sharing
+from app.modules.bookings.services.journey import Journey, coordinates, publish_fix, read_journey, record_arrival, require_nearby, stop_sharing
 from app.modules.bookings.services.journey_tracking import issue_tracking_token, tracking_evaluator
 from app.modules.bookings.services.visit import market_timezone
 from app.modules.bookings.services.visit_details import evaluator_card, meeting_address
@@ -24,15 +24,23 @@ from app.modules.checkout.schemas.checkout import CancellationPreview, SearchInp
 from app.modules.checkout.models.checkout import CheckoutQuote
 from app.modules.checkout.services import cancellation
 from app.modules.checkout.services.fulfillment import replace_live_assignment
+from app.modules.companies.services.alerts import alert_managers
+from app.modules.companies.services.chat import ChatBooking, latest_messages, message_photo, message_views, save_message
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.pricing.services.quote import great_circle_meters
 from app.modules.requests.services.inspection_request import cancel_inspection
 from app.modules.payments.services import payment as payments
 from app.modules.payments.models.payment import Payment
 from app.modules.notifications.services.push import enqueue_push, journey_push
+from app.modules.rewards.services.coupons import booking_coupon
 from sqlalchemy import select, text, tuple_, update
 
 router = APIRouter(tags=["booking journey"], dependencies=[Depends(require_app_key)])
+
+
+def conversation(journey: Journey) -> ChatBooking:
+    record = journey.record
+    return ChatBooking(record.booking.id, record.request.company_id, record.quote.customer_id, record.block.evaluator_id, True)
 
 
 @router.put("/me/evaluator-presence", status_code=204)
@@ -64,6 +72,7 @@ async def journey_state(booking_id: UUID, db: Database, identity: CurrentUser):
         evaluator = await evaluator_card(db, journey.record.block.evaluator_id)
         view.evaluator_rating, view.evaluator_photo_url = evaluator.rating, evaluator.photo
         view.scheduled = not journey.immediate
+        view.total_minor = max(0, view.total_minor - await booking_coupon(db, journey.record.request.id)) if view.total_minor else view.total_minor
         view.timezone = await market_timezone(db, journey)
         if journey.home:
             view.meeting_address = await meeting_address(db, journey.record.request.id)
@@ -156,10 +165,13 @@ async def journey_route(booking_id: UUID, data: JourneyRouteInput, db: Database,
 
 @router.get("/bookings/{booking_id}/messages", response_model=list[ChatMessageView])
 async def booking_messages(booking_id: UUID, db: Database, identity: CurrentUser):
+    return await latest_messages(db, conversation(await read_journey(db, booking_id, identity.user.id)))
+
+
+@router.get("/bookings/{booking_id}/messages/{message_id}/photo")
+async def booking_message_photo(booking_id: UUID, message_id: UUID, db: Database, identity: CurrentUser):
     await read_journey(db, booking_id, identity.user.id)
-    rows = await db.scalars(select(BookingMessage).where(BookingMessage.booking_id == booking_id)
-                            .order_by(BookingMessage.created_at.desc(), BookingMessage.id.desc()).limit(100))
-    return list(reversed(list(rows)))
+    return await message_photo(db, booking_id, message_id)
 
 
 @router.post("/bookings/{booking_id}/messages/read", status_code=204)
@@ -167,8 +179,10 @@ async def read_booking_messages(booking_id: UUID, data: ChatMessageRead, db: Dat
     actor = await confirm_current_session(db, identity)
     await limit(db, "booking_message_read", str(actor.id), 60, 60)
     journey = await read_journey(db, booking_id, actor.id)
-    sender = journey.record.block.evaluator_id if journey.customer else journey.record.quote.customer_id
-    scope = (BookingMessage.booking_id == booking_id, BookingMessage.sender_id == sender)
+    customer = journey.record.quote.customer_id
+    # The company may also write to the customer; the evaluator only answers for what the customer says.
+    scope = (BookingMessage.booking_id == booking_id,
+             BookingMessage.sender_id != customer if journey.customer else BookingMessage.sender_id == customer)
     marker = (await db.execute(select(BookingMessage.created_at, BookingMessage.id).where(
         *scope, BookingMessage.id == data.through_message_id,
     ))).one_or_none()
@@ -187,14 +201,15 @@ async def send_booking_message(booking_id: UUID, data: ChatMessageCreate, db: Da
     journey = await read_journey(db, booking_id, actor.id, lock=True)
     if journey.record.request.status != "confirmed" or (journey.inspection and journey.inspection.status == "submitted"):
         raise HTTPException(409, detail={"code": "BOOKING_CHAT_CLOSED"})
-    row = BookingMessage(booking_id=booking_id, sender_id=actor.id, body=data.body.strip(), created_at=now())
-    if not row.body:
+    body = data.body.strip()
+    if not body and not data.photo:
         raise HTTPException(422, detail={"code": "MESSAGE_REQUIRED"})
-    db.add(row)
-    await db.flush()
+    row = await save_message(db, booking_id, actor.id, body, data.photo)
     recipient = journey.record.block.evaluator_id if journey.customer else journey.record.quote.customer_id
     await enqueue_push(db, {recipient}, "evaluator_message" if journey.customer else "customer_message", booking_id, event_id=row.id)
-    return row
+    if journey.customer:
+        await alert_managers(db, journey.record.request.company_id, "message", "company_message", row.id)
+    return (await message_views(db, conversation(journey), [row]))[0]
 
 
 @router.get("/bookings/{booking_id}/cancellation-preview", response_model=CancellationPreview)

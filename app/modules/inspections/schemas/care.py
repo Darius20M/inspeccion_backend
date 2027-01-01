@@ -10,6 +10,14 @@ Severity = Literal["minor", "moderate", "critical"]
 Audience = Literal["buyer", "bank", "insurer"]
 
 
+class CareRequest(BaseModel):
+    """The latest request to the workshops for this finding."""
+    id: UUID
+    status: Literal["open", "booked", "done"]
+    quotes: int
+    can_finish: bool
+
+
 class CareItem(BaseModel):
     key: str
     label: str
@@ -18,6 +26,7 @@ class CareItem(BaseModel):
     recommendation: str | None
     due_at: datetime
     resolved_at: datetime | None
+    request: CareRequest | None = None
 
 
 class CarePlanView(BaseModel):
@@ -74,7 +83,8 @@ class PublicReportView(BaseModel):
     code: str
     sha256: str
     sealed_at: datetime
-    expires_at: datetime
+    # None for the QR of a Wallet card, valid until its owner withdraws it.
+    expires_at: datetime | None
     audience: Audience
     vehicle: str | None
     vehicle_class: str

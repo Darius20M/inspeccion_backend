@@ -17,7 +17,8 @@ GATEWAY_KEY = "test-private-gateway-key-" * 3
 
 def request(key=None):
     headers = [(b"x-revvy-admin-gateway", key.encode())] if key else []
-    return Request({"type": "http", "headers": headers})
+    return Request({"type": "http", "method": "GET", "path": "/api/v1/admin/directory/users", "server": ("test", 80), "query_string": b"",
+                    "headers": headers})
 
 
 @pytest.fixture
@@ -65,11 +66,32 @@ def test_admin_operations_require_the_correct_session(admin, private, client, mf
     if not private:
         settings.private_admin_user_id = uuid4()
     user.mfa_method = "totp" if mfa else None
+    db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(areas=None)))
     identity = Principal(user, SimpleNamespace(client=client, mfa_verified=mfa))
-    access = authorization.require_platform_admin(None, identity, request(key))
+    access = authorization.require_platform_admin(db, identity, request(key))
     if allowed:
         assert asyncio.run(access) is identity
     else:
         with pytest.raises(HTTPException) as rejected:
             asyncio.run(access)
         assert rejected.value.status_code == 403
+
+
+@pytest.mark.parametrize("role,code", [
+    (SimpleNamespace(areas=None), None),
+    (SimpleNamespace(areas=["people"]), None),
+    (SimpleNamespace(areas=["payments"]), "ADMIN_AREA_REQUIRED"),
+    (None, "ADMIN_AREA_REQUIRED"),
+])
+def test_limited_administrators_only_open_their_areas(admin, role, code):
+    user, settings = admin
+    settings.private_admin_user_id, user.mfa_method = uuid4(), "totp"
+    db = SimpleNamespace(get=AsyncMock(return_value=role))
+    identity = Principal(user, SimpleNamespace(client="web", mfa_verified=True))
+    access = authorization.require_platform_admin(db, identity, request())
+    if code is None:
+        assert asyncio.run(access) is identity
+    else:
+        with pytest.raises(HTTPException) as rejected:
+            asyncio.run(access)
+        assert rejected.value.detail == {"code": code}

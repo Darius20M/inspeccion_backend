@@ -167,7 +167,8 @@ async def reschedule_slots(db: AsyncSession, booking_id: UUID, customer_id: UUID
             "service_name": service.name, "evaluator_name": schedule.record.booking.evaluator_name}
 
 
-async def move_booking(db: AsyncSession, booking_id: UUID, customer_id: UUID, start: datetime, expected: datetime):
+async def move_booking(db: AsyncSession, booking_id: UUID, customer_id: UUID, start: datetime, expected: datetime,
+                       *, actor_id: UUID | None = None):
     schedule = await load_schedule(db, booking_id, customer_id, lock=True)
     record = schedule.record
     if record.quote.starts_at == start:
@@ -197,11 +198,11 @@ async def move_booking(db: AsyncSession, booking_id: UUID, customer_id: UUID, st
         starts_at=start, updated_at=timestamp,
     ))
     await forget_preparation(db, booking_id)
-    audit(db, "booking_rescheduled", customer_id, booking_id)
+    audit(db, "booking_rescheduled", actor_id or customer_id, booking_id)
     await enqueue_push(db, {record.block.evaluator_id}, "rescheduled", booking_id, event_id=event.id)
     await enqueue_push(db, {customer_id}, "booking_updated", booking_id, event_id=event.id)
     if record.request.company_id and get_settings().expo_push_enabled:
         company_id = record.request.company_id
-        await enqueue_push(db, await company_push_users(db, company_id), "company_update", company_id, event_id=event.id)
+        await enqueue_push(db, await company_push_users(db, company_id, "cancelled"), "company_update", company_id, event_id=event.id)
     await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
     return booking_view(record)

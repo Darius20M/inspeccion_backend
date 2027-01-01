@@ -10,6 +10,8 @@ from app.modules.auth.repositories.authentication import audit
 from app.modules.bookings.services.journey import notify_progress, read_journey
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
+from app.modules.companies.services.alerts import alert_managers
+from app.modules.customers.services.alerts import email_report
 from app.modules.inspections.models.inspection import Inspection, InspectionTemplate
 from app.modules.inspections.models.report import InspectionReport
 from app.modules.inspections.repositories.inspection import InspectionAccess
@@ -150,6 +152,7 @@ async def view_inspection(db: AsyncSession, inspection: Inspection) -> Inspectio
         related_vehicle_findings=related_findings(info, template.fields, inspection.answers) if info and report else [],
         started_at=inspection.started_at.astimezone(UTC),
         submitted_at=inspection.submitted_at.astimezone(UTC) if inspection.submitted_at else None,
+        progress_at=inspection.progress_at.astimezone(UTC) if inspection.progress_at else None,
         verified_photos=await evidence_count(db, inspection.id, "verified"),
         report_status=report.status if report else None,
     )
@@ -262,4 +265,6 @@ async def submit_inspection(
     db.add(InspectionReport(inspection_id=inspection.id, version=1, status="pending", attempts=0,
                             next_attempt_at=timestamp))
     audit(db, "inspection_submitted", actor_id, inspection.id)
+    await email_report(db, access.record.request.id)
+    await alert_managers(db, access.record.request.company_id, "report", "company_report", inspection.id, exclude=actor_id)
     return inspection

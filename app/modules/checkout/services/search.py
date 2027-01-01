@@ -17,6 +17,7 @@ from app.modules.centers.models.center import Center, CenterService
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutPolicy, CheckoutQuote, DispatchProfile
 from app.modules.checkout.schemas.checkout import CheckoutInput, CustomerPrice, LocationOption, PriceView, Rules, SearchInput
 from app.modules.checkout.services.policy import current_policy, price_for_checkout, within_band
+from app.modules.checkout.services.reputation import provider_signals
 from app.modules.eligibility.models.coverage import HomeCoverage
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.markets.models.market import Market
@@ -124,6 +125,7 @@ async def load_candidates(
     profiles = {profile.provider_id: profile.signals for profile in (await db.scalars(
         select(DispatchProfile).where(DispatchProfile.provider_id.in_(matching_ids))
     )).all()}
+    signals = await provider_signals(db, matching_ids)
     counts = dict((await db.execute(
         select(CheckoutOffer.provider_id, func.count()).join(
             Checkout, Checkout.id == CheckoutOffer.checkout_id,
@@ -137,8 +139,8 @@ async def load_candidates(
     matches = []
     for row in rows:
         provider, market, _, rate, _ = row
-        signals = profiles.get(provider.id, {})
-        if not rules.required_capabilities.issubset(signals.get("capabilities", [])):
+        history = signals[provider.id]
+        if not rules.required_capabilities.issubset(profiles.get(provider.id, {}).get("capabilities", [])):
             continue
         if (not automatic or slot.modality == "center") and not within_band(rate.base_minor, rules):
             continue
@@ -161,8 +163,8 @@ async def load_candidates(
                 continue
             warnings = ["price_outside_range"] if automatic and not within_band(rate.base_minor, rules) else []
             matches.append(Match(basis, provider.display_name, provider.company_id,
-                                 signals.get("reputation_bps"), signals.get("experience_bps"),
-                                 signals.get("fulfillment_bps"), 1, counts.get(provider.id, 0), meters,
+                                 history["reputation_bps"], history["experience_bps"],
+                                 history["fulfillment_bps"], 1, counts.get(provider.id, 0), meters,
                                  criteria_warnings=warnings))
             continue
         all_schedules = list(await db.scalars(eligible_evaluator_schedules(provider)))
@@ -198,8 +200,8 @@ async def load_candidates(
             if not within_band(rate.base_minor, rules):
                 warnings.append("price_outside_range")
         matches.append(Match(basis, provider.display_name, provider.company_id,
-                             signals.get("reputation_bps"), signals.get("experience_bps"),
-                             signals.get("fulfillment_bps"), max(1, available_count),
+                             history["reputation_bps"], history["experience_bps"],
+                             history["fulfillment_bps"], max(1, available_count),
                              counts.get(provider.id, 0), meters, criteria_warnings=warnings))
     return matches
 

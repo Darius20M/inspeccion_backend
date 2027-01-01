@@ -15,12 +15,15 @@ from app.modules.checkout.services import cancellation
 from app.modules.ledger.models.entry import PaymentEntry
 from app.modules.payments.models.payment import (DLocalGoSandboxOrder, DLocalSavedCard, DLocalSavedCardAttempt,
                                                  ManualTestSettlement, Payment, PayPalSandboxOrder, Settlement)
-from app.modules.payments.services.balance import allocated_amount, provider_available
+from app.modules.payments.services.balance import allocated_amount, provider_available, tip_amount
 from app.modules.payments.services import paypal_sandbox as paypal
 from app.modules.payments.services import dlocal_go_sandbox as dlocal
 from app.modules.payments.services.test_cards import resolve_simulator_method, simulated_method_display
 from app.modules.platform.settings import payout_criteria
 from app.modules.providers.models.provider import Provider
+from app.modules.rewards.models.reward import InspectionTip
+from app.modules.rewards.services.coupons import reward_inviter
+from app.modules.rewards.services.pricing import final_price
 
 
 def payment_view(payment: Payment) -> dict:
@@ -125,7 +128,8 @@ async def mark_assigned(db: AsyncSession, request_id: UUID, provider_id: UUID, a
     checkout = await request_checkout(db, request_id, lock=True)
     if checkout is not None:
         payment = await require_authorization(db, checkout.id)
-        validate_authorized_amount(payment, amount, currency)
+        quote = await db.get_one(CheckoutQuote, checkout.id)
+        validate_authorized_amount(payment, amount - quote.price.get("coupon_minor", 0), currency)
         payment.provider_id = provider_id
         checkout.status = "assigned"
         checkout.next_action_at = None
@@ -139,7 +143,7 @@ async def capture_request(db: AsyncSession, request_id: UUID) -> None:
     payment = await require_authorization(db, checkout.id)
     quote = await db.get(CheckoutQuote, checkout.id)
     offer = await db.scalar(accepted_offer(checkout.id))
-    price = offer.details.get("price", quote.price) if offer else quote.price
+    price = final_price(quote, offer)
     amount = price["total_minor"]
     validate_authorized_amount(payment, amount, price["currency"])
     if payment.mode == paypal.METHOD:
@@ -165,6 +169,7 @@ async def capture_request(db: AsyncSession, request_id: UUID) -> None:
             ))
     if amount < payment.amount_minor:
         append_entry(db, payment, "release", payment.amount_minor - amount)
+    await reward_inviter(db, quote.customer_id, now())
 
 
 async def release(db: AsyncSession, payment: Payment, cancellation_fee: int = 0, *, provider_fee: int = 0) -> None:
@@ -263,12 +268,28 @@ async def payment_for_admin(db: AsyncSession, checkout_id: UUID) -> Payment:
     return payment
 
 
-async def refund(db: AsyncSession, checkout_id: UUID) -> Payment:
-    payment = await payment_for_admin(db, checkout_id)
+def refundable(payment: Payment) -> bool:
+    # dLocal Go does not document a refund for its payments, so those are returned from its own dashboard.
+    return payment.status == "captured" and payment.mode in {"simulated", paypal.METHOD}
+
+
+async def refund(db: AsyncSession, checkout_id: UUID, *, reason: str | None = None) -> Payment:
+    payment = await db.get(Payment, checkout_id, with_for_update=True)
+    if payment is None:
+        raise HTTPException(404, detail={"code": "PAYMENT_NOT_FOUND"})
     if payment.status == "refunded":
         return payment
-    if payment.status != "captured":
+    if not refundable(payment):
         raise HTTPException(409, detail={"code": "PAYMENT_NOT_REFUNDABLE"})
+    if payment.mode == paypal.METHOD:
+        await paypal.refund(await db.get_one(PayPalSandboxOrder, checkout_id, with_for_update=True), reason)
+        settlement = await db.get(ManualTestSettlement, checkout_id, with_for_update=True)
+        if settlement is not None and settlement.paid_at is None:
+            await db.delete(settlement)
+        append_entry(db, payment, "refund", payment.captured_minor)
+        payment.status = "refunded"
+        payment.reconciled_at = None
+        return payment
     payout = await db.get(PaymentEntry, (payment.checkout_id, "settlement"))
     if payout is not None:
         append_entry(db, payment, "payout_reversal", payout.amount_minor,
@@ -281,6 +302,10 @@ async def refund(db: AsyncSession, checkout_id: UUID) -> Payment:
         provider=-capture.provider_minor, platform=-capture.platform_minor,
         processing=-capture.processing_minor, tax=-capture.tax_minor,
     )
+    tip = await db.scalar(select(InspectionTip).where(InspectionTip.checkout_id == checkout_id).with_for_update())
+    if tip is not None:
+        append_entry(db, payment, "tip_refund", tip.amount_minor, processor=-tip.amount_minor, provider=-tip.amount_minor)
+        tip.refunded_at = now()
     payment.status = "refunded"
     payment.reconciled_at = None
     return payment
@@ -294,7 +319,7 @@ async def settle(db: AsyncSession, provider_id: UUID, currency: str, actor_id: U
     already_settled = exists(select(PaymentEntry.checkout_id).where(
         PaymentEntry.checkout_id == Payment.checkout_id, PaymentEntry.kind == "settlement",
     ).correlate(Payment))
-    remaining_credit = PaymentEntry.provider_minor - allocated_amount()
+    remaining_credit = PaymentEntry.provider_minor + tip_amount() - allocated_amount()
     candidates = (await db.execute(
         select(Payment, remaining_credit).join(
             PaymentEntry, (PaymentEntry.checkout_id == Payment.checkout_id) & (PaymentEntry.kind == "capture"),

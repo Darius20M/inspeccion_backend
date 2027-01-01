@@ -33,7 +33,7 @@ test = ["aiosmtpd>=1.4.6,<2", "pypdf>=5,<8", "pytest>=8,<10"]
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["assets/brand/*.png"]
+app = ["assets/brand/*.png", "assets/wallet/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

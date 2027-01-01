@@ -18,7 +18,7 @@ from app.modules.providers.models.provider import Provider
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.roles.evaluator import service
 from app.roles.evaluator.schemas import DrivingRoute
-from app.roles.evaluator.wallet import rounded_fee
+from app.modules.platform.settings import PayoutCriteria
 from tests.integration import test_checkout as checkout
 from tests.integration.test_authentication import call
 from tests.integration.test_catalog_pricing import expect
@@ -133,7 +133,7 @@ def test_wallet_withdrawal_is_private_atomic_and_deducts_the_fee_per_completed_i
         ))).all()
         assert len(entries) > 1
         assert sum(entry.gross_minor for entry in entries) == form["amount_minor"]
-        assert sum(rounded_fee(entry.gross_minor) for entry in entries) == preview["fee_minor"]
+        assert sum(PayoutCriteria().fee(entry.gross_minor) for entry in entries) == preview["fee_minor"]
         await db.execute(update(Payment).where(Payment.provider_id == provider_id).values(reconciled_at=now()))
 
     run(verify_allocations)

@@ -16,6 +16,7 @@ class PayoutAccount(Base):
     holder: Mapped[str] = mapped_column(String(120))
     account_type: Mapped[str] = mapped_column(String(8))
     last4: Mapped[str] = mapped_column(String(4))
+    encrypted_number: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
@@ -36,8 +37,18 @@ class Withdrawal(Base):
     gross_minor: Mapped[int] = mapped_column(BigInteger)
     fee_minor: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The destination as it was when the money was requested.
+    holder: Mapped[str | None] = mapped_column(String(120))
+    account_type: Mapped[str | None] = mapped_column(String(8))
+    encrypted_number: Mapped[str | None] = mapped_column(String(255))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reference: Mapped[str | None] = mapped_column(String(100), unique=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rejection_reason: Mapped[str | None] = mapped_column(String(250))
 
     __table_args__ = (
+        CheckConstraint("(paid_at IS NULL OR rejected_at IS NULL) AND (paid_at IS NULL) = (reference IS NULL) "
+                        "AND (rejected_at IS NULL) = (rejection_reason IS NULL)", name="ck_evaluator_withdrawal_review"),
         CheckConstraint("gross_minor > 0 AND fee_minor >= 0 AND fee_minor < gross_minor",
                         name="ck_evaluator_withdrawal_amounts"),
         Index("ix_evaluator_withdrawals_provider_currency", "provider_id", "currency"),

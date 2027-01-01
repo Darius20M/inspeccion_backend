@@ -122,6 +122,7 @@ class InspectionView(BaseModel):
     smart_checks: dict[str, VehicleCheckResult] = Field(default_factory=dict)
     started_at: datetime
     submitted_at: datetime | None
+    progress_at: datetime | None = None
     verified_photos: int
     report_status: Literal["pending", "ready", "failed"] | None
 

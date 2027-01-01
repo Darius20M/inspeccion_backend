@@ -12,6 +12,8 @@ class BookingSupportCase(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     booking_id: Mapped[UUID] = mapped_column(ForeignKey("bookings.id"))
+    # Empty when the customer opened it.
+    company_id: Mapped[UUID | None] = mapped_column(ForeignKey("companies.id"))
     category: Mapped[str] = mapped_column(String(12))
     description: Mapped[str] = mapped_column(String(1500))
     response: Mapped[str | None] = mapped_column(String(1500))

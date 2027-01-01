@@ -10,6 +10,7 @@ from app.modules.bookings.services.visit import send_visit_reminders
 from app.modules.inspections.services.care import send_care_reminders
 from app.modules.inspections.services.report import render_pending_report
 from app.modules.storage.services.evidence import clean_evidence
+from app.modules.wallet.services.cards import deliver_wallet_pass, refresh_wallet_pass
 
 
 async def run() -> None:
@@ -17,7 +18,8 @@ async def run() -> None:
     try:
         while True:
             worked = False
-            for task in (render_pending_report, clean_evidence, send_care_reminders, send_visit_reminders):
+            for task in (render_pending_report, clean_evidence, send_care_reminders, send_visit_reminders,
+                         refresh_wallet_pass, deliver_wallet_pass):
                 try:
                     async with AsyncSession(engine) as db, db.begin():
                         worked = await task(db) or worked

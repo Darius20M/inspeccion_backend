@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     realtime_snapshot_seconds: int = Field(default=10, ge=1, le=30)
     realtime_ticket_user_limit: int = Field(default=30, ge=1)
     realtime_lease_seconds: int = Field(default=75, ge=30, le=180)
+    # Off until the workshops have their own space: nobody could answer a new request.
+    workshop_quotes_enabled: bool = False
     expo_push_enabled: bool = False
     expo_push_evaluator_only: bool = False
     expo_push_access_token: SecretStr | None = None
@@ -100,6 +102,18 @@ class Settings(BaseSettings):
     apns_key_id: str | None = None
     apns_private_key: SecretStr | None = None
     apns_sandbox: bool = False
+    # Cards for Apple Wallet and Google Wallet. Each one turns on once its own data is complete.
+    wallet_secret: SecretStr | None = Field(default=None, min_length=48)
+    wallet_web_origin: HttpUrl | None = None
+    wallet_api_origin: HttpUrl | None = None
+    apple_wallet_pass_type_id: str | None = None
+    apple_wallet_team_id: str | None = None
+    apple_wallet_certificate: SecretStr | None = None
+    apple_wallet_private_key: SecretStr | None = None
+    apple_wallet_wwdr_certificate: SecretStr | None = None
+    google_wallet_issuer_id: str | None = None
+    google_wallet_service_account: str | None = None
+    google_wallet_private_key: SecretStr | None = None
     social_callback_origin: HttpUrl | None = None
     social_web_return_url: HttpUrl | None = None
     google_client_id: str | None = None
@@ -133,6 +147,11 @@ class Settings(BaseSettings):
     smtp_user: str | None = None
     smtp_password: SecretStr | None = None
     smtp_timeout: int = Field(default=10, ge=1, le=30)
+
+    @property
+    def wallet_ready(self) -> bool:
+        origins = (self.wallet_web_origin, self.wallet_api_origin)
+        return self.wallet_secret is not None and all(origin is not None and origin.scheme == "https" for origin in origins)
 
     @property
     def database_url(self) -> URL:

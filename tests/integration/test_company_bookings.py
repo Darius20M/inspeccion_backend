@@ -1,9 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.security import now
 from app.integrations.maps import client as maps
@@ -15,6 +16,7 @@ from app.modules.memberships.models.membership import CompanyInvitation, Company
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.services import inspection_request as request_service
+from app.modules.users.models.user import User
 from tests.integration import test_catalog_pricing as catalog_test
 from tests.integration.test_authentication import PASSWORD, call, login, otp_for, register, verified
 from tests.integration.test_catalog_pricing import HOURS, center_fields, expect
@@ -356,3 +358,37 @@ def test_customer_cancellation_racing_assignment_never_leaves_an_active_block(co
         blocks = (await db.scalars(select(CalendarBlock).where(CalendarBlock.evaluator_id == ids["team"]))).all()
         assert all(block.status == "cancelled" for block in blocks)
     run(inspect)
+
+
+def respond_while_customer_is_held(run, customer_id, row, respond):
+    """Calls `respond` with the customer locked and checks that, while it waits, it has not taken `row`."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        async def hold_customer(db):
+            await db.get_one(User, customer_id, with_for_update=True)
+            pid = await db.scalar(text("SELECT pg_backend_pid()"))
+            waiting = pool.submit(respond)
+            deadline = monotonic() + 10
+            while not await db.scalar(text(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND :pid = ANY(pg_blocking_pids(pid)))"), {"pid": pid}):
+                assert not waiting.done() and monotonic() < deadline
+                sleep(0.02)
+            # Fails right away if the waiting call already took the row.
+            assert await db.scalar(row.with_for_update(nowait=True)) is not None
+            return waiting
+        return run(hold_customer).result()
+
+
+@pytest.mark.parametrize("path,role", [
+    ("/companies/{company_id}/inspection-requests/{request_id}/assign", "owner"),
+    ("/admin/control/bookings/{request_id}/assign", "admin"),
+])
+def test_assignment_waits_for_the_customer_without_holding_the_request(company_offer, path, role):
+    """A cancellation already holds the customer when it asks for the request: the opposite order is a deadlock."""
+    client, run, ids, actor, company_id, local, _, _ = company_offer
+    _, pending = quote_and_submit(client, local, actor["customer"])
+    target = path.format(company_id=company_id, request_id=pending["id"])
+
+    response = respond_while_customer_is_held(
+        run, ids["customer"], select(InspectionRequest.id).where(InspectionRequest.id == UUID(pending["id"])),
+        lambda: call(client, target, {"evaluator_id": str(ids["team"])}, auth=actor[role]))
+    assert response.status_code in {200, 201}

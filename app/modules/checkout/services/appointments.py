@@ -29,6 +29,7 @@ from app.modules.providers.repositories.provider import published_providers
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import assigned_evaluator_access, reservation_activity_at
 from app.modules.requests.schemas.inspection_request import CancellationView
+from app.modules.rewards.services.pricing import final_price
 from app.modules.users.models.user import User
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.services.catalog_photos import photo_url
@@ -105,7 +106,7 @@ def customer_appointment_view(checkout, quote, market, service, booking, inspect
             status = "completed"
     if center is None and quote.channel == "direct":
         center = next((option.get("center") for option in quote.details["location_options"] if option.get("center")), None)
-    price = offer.details.get("price", quote.price) if offer else quote.price
+    price = final_price(quote, offer)
     booking_visible = status in {"assigned", "completed"} or (history and status == "cancelled")
     evaluator_visible = booking_visible or status == "awaiting_customer"
     stage = journey_status(inspection_status=inspection_status, departed=departed_at is not None,

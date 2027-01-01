@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.modules.auth.schemas.authentication import Input
 from app.modules.eligibility.schemas.coverage import Coordinates
@@ -52,6 +52,40 @@ class RequestView(FulfillmentView):
     evaluator: EvaluatorView | None
 
 
+class Review(BaseModel):
+    stars: int
+    comment: str | None
+    comment_private: bool
+
+
+class CompanyReview(Review):
+    reply: str | None = None
+    replied_at: datetime | None = None
+    booking_id: UUID
+    request_id: UUID
+    created_at: datetime
+    customer_name: str
+    evaluator: EvaluatorView
+    vehicle_description: str | None
+    vehicle_photo_url: str | None
+
+
+class ReviewSummary(BaseModel):
+    count: int
+    average: float | None
+    by_stars: list[int] = Field(description="How many of 5, 4, 3, 2 and 1 stars")
+
+
+class ReviewTotals(ReviewSummary):
+    evaluator_id: UUID
+    latest_comment: str | None
+
+
+class CompanyReviews(ReviewSummary):
+    evaluators: list[ReviewTotals]
+    reviews: list[CompanyReview]
+
+
 class CompanyRequestView(RequestView):
     customer_name: str | None = None
     vehicle_description: str | None = None
@@ -64,6 +98,16 @@ class CompanyRequestView(RequestView):
     departed_at: datetime | None = None
     arrived_at: datetime | None = None
     inspection_started_at: datetime | None = None
+    review: Review | None = None
+    # When the company cancels, the appointment goes to another one instead of ending.
+    finds_replacement: bool = False
+    income_minor: int | None = None
+
+
+class InspectionProgress(BaseModel):
+    recorded: int
+    total: int
+    current: str | None
 
 
 class TeamActivity(BaseModel):
@@ -74,6 +118,7 @@ class TeamActivity(BaseModel):
     status: Literal["evaluating", "arrived", "on_the_way", "free"]
     vehicle_description: str | None = None
     position: Coordinates | None = None
+    progress: InspectionProgress | None = None
 
 
 class CompanySummary(BaseModel):
@@ -87,6 +132,36 @@ class CompanySummary(BaseModel):
     income_this_week_minor: int
     income_by_day_minor: list[int]
     team: list[TeamActivity]
+
+
+class CompanyPayment(BaseModel):
+    id: str
+    kind: Literal["evaluation", "cancellation", "refund"]
+    amount_minor: int
+    paid_at: datetime
+    # When the work that a refund takes back was charged, and whether it was a cancellation.
+    charged_at: datetime | None = Field(default=None, exclude=True)
+    was_cancelled: bool = Field(default=False, exclude=True)
+    request_id: UUID | None
+    customer_name: str
+    evaluator: EvaluatorView | None
+    service_name: str | None
+    vehicle_description: str | None
+    vehicle_photo_url: str | None
+    vehicle_class: str | None = None
+    modality: str | None = None
+    base_minor: int = 0
+    travel_minor: int = 0
+    extras_minor: int = 0
+    commission_minor: int = 0
+
+
+class CompanyPayments(BaseModel):
+    timezone: str
+    currency: str
+    week_start: date
+    has_earlier: bool
+    payments: list[CompanyPayment]
 
 
 class CustomerRequestView(RequestView):

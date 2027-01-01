@@ -216,6 +216,7 @@ async def confirm_booking(
     if request.status == "confirmed" and record.block.evaluator_id == evaluator_id:
         return booking_view(record), False
     validate_pending(record)
+    # Callers that locked an existing request already hold this user: users always go before inspection_requests.
     await db.get(User, quote.customer_id, with_for_update=True)
     overlaps = and_(Quote.starts_at < quote.ends_at, Quote.ends_at > quote.starts_at)
     conflicts = overlaps if request.scheduled_publication else or_(

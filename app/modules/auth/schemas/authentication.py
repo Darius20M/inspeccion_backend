@@ -13,6 +13,7 @@ ExistingPassword = Annotated[str, StringConstraints(min_length=1, max_length=128
 OTP = Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 Opaque = Annotated[str, StringConstraints(min_length=32, max_length=160)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=250)]
 Client = Literal["web", "mobile"]
 LegalVersion = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$")]
 Method = Literal["email", "totp"]
@@ -183,6 +184,7 @@ class MembershipView(BaseModel):
     role: Literal["OWNER", "ADMIN", "EVALUATOR"]
     active: bool
     company_status: Literal["pending", "approved", "rejected", "suspended"]
+    permissions: list[str] = []
 
 
 class Profile(BaseModel):

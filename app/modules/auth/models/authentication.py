@@ -77,6 +77,7 @@ class AuthAuditEvent(Base):
     actor_id: Mapped[UUID | None]
     target_id: Mapped[UUID | None]
     action: Mapped[str] = mapped_column(String(40))
+    reason: Mapped[str | None] = mapped_column(String(250))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

@@ -38,6 +38,8 @@ class PublicProviderReview(BaseModel):
     stars: int
     comment: str
     date: date
+    # What the company answered, for everyone to read.
+    reply: str | None = None
 
 
 class PublicProviderProfile(ProviderView):
@@ -51,6 +53,8 @@ class PublicProviderProfile(ProviderView):
     service_languages: list[str]
     specialties: list[str]
     recent_reviews: list[PublicProviderReview]
+    cover_url: str | None = None
+    photo_urls: list[str] = []
 
 
 class ProviderDirectoryCard(ProviderView):

@@ -169,6 +169,22 @@ async def capture(order: PayPalSandboxOrder, amount: int) -> None:
     order.capture_id = capture_id
 
 
+async def refund(order: PayPalSandboxOrder, reason: str | None = None) -> None:
+    """Return the whole capture. PayPal repeats the same answer when the request id was already used."""
+    capture_id = gateway_id(order.capture_id)
+    payload = {"note_to_payer": reason[:250]} if reason else {}
+    try:
+        result = await gateway.request("POST", f"/v2/payments/captures/{capture_id}/refund",
+                                       quote_id=order.quote_id, operation="refund", payload=payload)
+        confirmed = result.get("status") in {"COMPLETED", "PENDING"}
+    except HTTPException:
+        # The answer may have been lost after the money was already returned.
+        result = await gateway.request("GET", f"/v2/payments/captures/{capture_id}")
+        confirmed = result.get("id") == capture_id and result.get("status") == "REFUNDED"
+    if not confirmed:
+        raise HTTPException(409, detail={"code": "PAYPAL_REFUND_UNCONFIRMED"})
+
+
 async def void(quote_id: UUID, authorization_id: str) -> None:
     auth_id = gateway_id(authorization_id)
     path = f"/v2/payments/authorizations/{auth_id}"

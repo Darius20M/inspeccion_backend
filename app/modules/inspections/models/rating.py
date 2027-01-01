@@ -17,7 +17,13 @@ class InspectionRating(Base):
     publish_comment: Mapped[bool] = mapped_column(server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    reply: Mapped[str | None] = mapped_column(String(500))
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # An administrator took the comment off public pages. The stars still count.
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     __table_args__ = (
+        CheckConstraint("(reply IS NULL) = (replied_at IS NULL)", name="ck_inspection_rating_reply"),
         CheckConstraint("stars BETWEEN 1 AND 5", name="ck_inspection_rating_stars"),
         CheckConstraint("NOT publish_comment OR comment IS NOT NULL", name="ck_inspection_rating_public_comment"),
     )

@@ -9,7 +9,7 @@ from app.core.security import now
 from app.modules.auth.repositories.authentication import audit
 from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.checkout.models.checkout import CheckoutPolicy, DispatchProfile
-from app.modules.checkout.schemas.checkout import PriceView, ProfileInput, Rules
+from app.modules.checkout.schemas.checkout import PriceView, Rules
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.markets.models.market import Market
 from app.modules.providers.models.provider import Provider
@@ -53,20 +53,18 @@ async def publish(
     return row
 
 
-async def update_profile(db: AsyncSession, provider_id: UUID, data: ProfileInput, actor_id: UUID) -> dict:
+async def update_profile(db: AsyncSession, provider_id: UUID, capabilities: set[str], actor_id: UUID) -> dict:
     if not await db.get(Provider, provider_id, with_for_update=True):
         raise HTTPException(404, detail={"code": "PROVIDER_NOT_FOUND"})
     profile = await db.get(DispatchProfile, provider_id)
     if profile is None:
         profile = DispatchProfile(provider_id=provider_id)
         db.add(profile)
-    signals = data.model_dump(mode="json")
-    signals["capabilities"] = sorted(data.capabilities)
-    profile.signals = signals
+    profile.signals = {"capabilities": sorted(capabilities)}
     profile.updated_at = now()
     profile.updated_by = actor_id
     audit(db, "checkout_dispatch_profile_updated", actor_id, provider_id)
-    return signals
+    return profile.signals
 
 
 async def update_technician(db: AsyncSession, evaluator_id: UUID, capabilities: set[str], actor_id: UUID) -> dict:
@@ -80,6 +78,12 @@ async def update_technician(db: AsyncSession, evaluator_id: UUID, capabilities: 
 
 def within_band(base: int, rules: Rules) -> bool:
     return abs(base - rules.base_minor) * 10_000 <= rules.base_minor * rules.variation_bps
+
+
+def band(rules: Rules) -> dict[str, int]:
+    """The lowest and highest price that fit, in whole units so they can be typed."""
+    room = rules.base_minor * rules.variation_bps // 10_000
+    return {"minimum_minor": -((room - rules.base_minor) // 100) * 100, "maximum_minor": (rules.base_minor + room) // 100 * 100}
 
 
 def bps(amount: int, rate: int) -> int:

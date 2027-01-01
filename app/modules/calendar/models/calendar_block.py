@@ -30,6 +30,9 @@ class CalendarBlock(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(12))
     source: Mapped[str] = mapped_column(String(8))
+    # Only on days off a company gave to its evaluator.
+    company_id: Mapped[UUID | None] = mapped_column(ForeignKey("companies.id"))
+    note: Mapped[str | None] = mapped_column(String(80))
 
     __table_args__ = (
         CheckConstraint("starts_at < ends_at", name="ck_calendar_block_interval"),

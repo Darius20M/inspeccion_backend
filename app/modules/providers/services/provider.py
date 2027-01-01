@@ -40,7 +40,7 @@ async def upsert_provider(
     *, accept_any_request: bool | None = None,
 ) -> Provider:
     if company_id:
-        company, _ = await company_access(db, company_id, actor_id, manage=True, lock=True)
+        company, _ = await company_access(db, company_id, actor_id, permission="business", lock=True)
         predicate = Provider.company_id == company_id
     else:
         await require_independent(db, actor_id)
@@ -80,7 +80,7 @@ async def manage_provider(db: AsyncSession, provider_id: UUID, actor_id: UUID, *
     if row is None:
         raise provider_not_found()
     if row.company_id:
-        await company_access(db, row.company_id, actor_id, manage=True, lock=lock)
+        await company_access(db, row.company_id, actor_id, permission="business", lock=lock)
     elif row.evaluator_id == actor_id:
         await require_independent(db, actor_id)
     else:

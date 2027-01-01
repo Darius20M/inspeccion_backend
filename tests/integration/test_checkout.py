@@ -1,6 +1,6 @@
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -559,6 +559,46 @@ def test_automatic_first_acceptance_and_reassignment_keep_one_authorization(disp
     assert datetime.fromisoformat(latest["updated_at"]) > datetime.fromisoformat(earlier["updated_at"])
 
 
+def scheduled_offer(client, actors, slot, reviewers):
+    publish(client, actors, slot, "home", round_seconds=120)
+    quote = expect(call(client, "/checkout-quotes", {
+        **slot, "modality": "home", "channel": "automatic", "timing": "scheduled", "location": LOCATION,
+    }, auth=actors["customer"]), 201)
+    expect(confirm(client, quote["id"], actors["customer"]), 201)
+    name, offer = next(iter(inbox(client, reviewers).items()))
+    return quote["id"], f"/checkout-offers/{offer['id']}", reviewers[name]
+
+
+@pytest.mark.parametrize("answer", ["accept", "decline"])
+def test_answering_an_offer_waits_for_the_customer_without_holding_the_checkout(dispatch_market, answer):
+    client, run, actors, slot, reviewers = dispatch_market
+    checkout_id, offer_path, evaluator = scheduled_offer(client, actors, slot, reviewers)
+
+    async def owner(db):
+        return (await db.get_one(CheckoutQuote, UUID(checkout_id))).customer_id
+
+    response = company_tests.respond_while_customer_is_held(
+        run, run(owner), select(Checkout.id).where(Checkout.id == UUID(checkout_id)),
+        lambda: call(client, f"{offer_path}/{answer}", auth=evaluator))
+    assert response.status_code == 200
+
+
+def test_customer_cancellation_racing_an_acceptance_always_cancels(dispatch_market):
+    client, run, actors, slot, reviewers = dispatch_market
+    checkout_id, offer_path, evaluator = scheduled_offer(client, actors, slot, reviewers)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        acceptance = pool.submit(call, client, f"{offer_path}/accept", auth=evaluator)
+        cancellation = pool.submit(call, client, f"/checkouts/{checkout_id}/cancel", auth=actors["customer"])
+        assert acceptance.result().status_code in {200, 409}
+        assert expect(cancellation.result())["status"] == "cancelled"
+
+    async def inspect(db):
+        blocks = (await db.scalars(select(CalendarBlock).where(CalendarBlock.source == "booking"))).all()
+        assert all(block.status == "cancelled" for block in blocks)
+    run(inspect)
+
+
 def test_scheduled_center_waits_for_provider_and_releases_if_unassigned(dispatch_market, monkeypatch):
     from app.modules.checkout.services import fulfillment
 
@@ -912,12 +952,27 @@ def test_direct_company_capture_reconciliation_settlement_and_refund(company_off
     assert expect(call(client, summary, method="GET", auth=owner))["income_this_week_minor"] == 178_500
     by_day = expect(call(client, summary, method="GET", auth=owner))["income_by_day_minor"]
     assert len(by_day) == 7 and sum(by_day) == 178_500
+    payments = f"/companies/{company_id}/payments"
+    assert call(client, payments, method="GET", auth=actors["team"]).status_code == 403
+    assert call(client, payments, method="GET", auth=customer).status_code == 404
+    week = expect(call(client, payments, method="GET", auth=owner))
+    [paid] = week["payments"]
+    assert not week["has_earlier"] and date.fromisoformat(week["week_start"]).weekday() == 0
+    assert paid["kind"] == "evaluation" and paid["amount_minor"] == 178_500 and paid["request_id"] == checkout["request_id"]
+    assert paid["evaluator"]["id"] == str(ids["team"]) and paid["customer_name"] and paid["service_name"]
+    assert paid["base_minor"] + paid["travel_minor"] + paid["extras_minor"] - paid["commission_minor"] == 178_500
+    assert paid["commission_minor"] > 0
+    monday = date.fromisoformat(week["week_start"])
+    following = expect(call(client, f"{payments}?week={monday + timedelta(days=9)}", method="GET", auth=owner))
+    assert following["has_earlier"] and following["payments"] == [] and following["week_start"] == str(monday + timedelta(days=7))
     assert expect(call(client, payout, auth=admin), 201)["amount_minor"] == 178_500
     assert call(client, payout, auth=admin).status_code == 409
     assert expect(call(client, balance, method="GET", auth=owner))["pending_minor"] == 0
     assert expect(call(client, summary, method="GET", auth=owner))["income_this_week_minor"] == 178_500
     expect(call(client, payment_path + "/refund", auth=admin))
     assert expect(call(client, summary, method="GET", auth=owner))["income_this_week_minor"] == 0
+    returned = expect(call(client, payments, method="GET", auth=owner))["payments"]
+    assert sorted((row["kind"], row["amount_minor"]) for row in returned) == [("evaluation", 178_500), ("refund", -178_500)]
     expect(call(client, payment_path + "/refund", auth=admin))
     refunded = expect(call(client, payment_path, auth=admin, method="GET"))
     assert refunded["status"] == "refunded"
@@ -1187,8 +1242,7 @@ def test_automatic_company_chooses_only_qualified_technician(company_offer):
     data = {**slot, "channel": "automatic", "timing": "scheduled", "location": LOCATION}
     customer, owner, admin = (actors[role] for role in ("customer", "owner", "admin"))
     provider_path = f"/admin/providers/{local['provider_id']}/dispatch-profile"
-    expect(call(client, provider_path, {"capabilities": ["scanner"], "reputation_bps": 9000,
-        "experience_bps": 8000, "fulfillment_bps": 8500}, method="PUT", auth=admin))
+    expect(call(client, provider_path, {"capabilities": ["scanner"]}, method="PUT", auth=admin))
     quote = expect(call(client, "/checkout-quotes", data, auth=customer), 201)
     assert quote["price_is_maximum"] and quote["location_options"] == []
     checkout = expect(confirm(client, quote["id"], customer), 201)

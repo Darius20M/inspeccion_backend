@@ -113,5 +113,7 @@ async def close_challenges(db: AsyncSession, user_id: UUID, *purposes: str) -> N
     await db.execute(update(AuthChallenge).where(*filters).values(consumed_at=now(), pending_totp=None, code_hash=None))
 
 
-def audit(db: AsyncSession, action: str, actor_id: UUID | None, target_id: UUID | None = None) -> None:
-    db.add(AuthAuditEvent(action=action, actor_id=actor_id, target_id=target_id, occurred_at=now()))
+def audit(
+    db: AsyncSession, action: str, actor_id: UUID | None, target_id: UUID | None = None, reason: str | None = None,
+) -> None:
+    db.add(AuthAuditEvent(action=action, actor_id=actor_id, target_id=target_id, reason=reason, occurred_at=now()))

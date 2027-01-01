@@ -18,7 +18,7 @@ from app.modules.calendar.models import calendar_block  # noqa: F401
 from app.modules.catalog.models import service_type  # noqa: F401
 from app.modules.centers.models import center  # noqa: F401
 from app.modules.checkout.models import checkout  # noqa: F401
-from app.modules.companies.models import company  # noqa: F401
+from app.modules.companies.models import company, team_pay, workspace  # noqa: F401
 from app.modules.dispatch.models import invitation  # noqa: F401
 from app.modules.eligibility.models import coverage  # noqa: F401
 from app.modules.evaluators.models import evaluator, notification  # noqa: F401
@@ -32,13 +32,18 @@ from app.modules.platform import settings as platform_settings  # noqa: F401
 from app.modules.pricing.models import rate  # noqa: F401
 from app.modules.proposals.models import proposal  # noqa: F401
 from app.modules.providers.models import provider  # noqa: F401
+from app.modules.platform import models as platform_models  # noqa: F401
 from app.modules.requests.models import (
     independent,  # noqa: F401
     inspection_request,  # noqa: F401
 )
-from app.modules.storage.models import evidence  # noqa: F401
+from app.modules.rewards.models import reward  # noqa: F401
+from app.modules.storage.models import evidence, private_image  # noqa: F401
 from app.modules.users.models import user  # noqa: F401
 from app.modules.vehicles.models import intelligence, vehicle  # noqa: F401
+from app.modules.customers.models import customer  # noqa: F401
+from app.modules.wallet.models import wallet  # noqa: F401
+from app.modules.workshops.models import workshop  # noqa: F401
 from app.roles.evaluator import models as evaluator_realtime  # noqa: F401
 
 target_metadata = Base.metadata

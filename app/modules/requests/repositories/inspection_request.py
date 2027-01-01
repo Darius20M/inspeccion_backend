@@ -13,11 +13,10 @@ from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.inspections.models.rating import InspectionRating
 from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.memberships.permissions import holds
 from app.modules.pricing.models.rate import ProviderRate, Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.users.models.user import UserRole
-
-SHOP_MANAGERS = ("OWNER", "ADMIN")
 
 
 @dataclass
@@ -50,11 +49,11 @@ def reservation_activity_at():
                          delivered, rescheduled, rated)
 
 
-def company_booking_member(user_id: UUID, roles: tuple[str, ...]):
+def company_booking_member(user_id: UUID, role):
     return select(CompanyMembership.company_id).join(Company).where(
         CompanyMembership.company_id == InspectionRequest.company_id,
         CompanyMembership.user_id == user_id, CompanyMembership.active.is_(True),
-        CompanyMembership.role.in_(roles), Company.status == "approved",
+        role, Company.status == "approved",
     ).correlate(InspectionRequest).exists()
 
 
@@ -73,12 +72,12 @@ def assigned_evaluator_access(user_id: UUID, *, include_cancelled: bool = False,
         status = or_(status, and_(InspectionRequest.scheduled_publication, InspectionRequest.status == "cancelled"))
     return and_(
         CalendarBlock.evaluator_id == user_id, status, approved,
-        or_(company_booking_member(user_id, ("EVALUATOR",)), independent),
+        or_(company_booking_member(user_id, CompanyMembership.role == "EVALUATOR"), independent),
     )
 
 
 def booking_access(user_id: UUID, *, include_cancelled: bool = False):
-    return or_(Quote.customer_id == user_id, company_booking_member(user_id, SHOP_MANAGERS),
+    return or_(Quote.customer_id == user_id, company_booking_member(user_id, holds("view")),
                assigned_evaluator_access(user_id, include_cancelled=include_cancelled))
 
 

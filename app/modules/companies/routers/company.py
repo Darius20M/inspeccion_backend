@@ -9,6 +9,8 @@ from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.companies.schemas.company import (
     AcceptInvitation, AccountStatus, InvitationInput, InvitationView, MembershipStatus, MemberView, Review,
 )
+from app.modules.companies.schemas.team_pay import PermissionsInput
+from app.modules.memberships.permissions import granted
 from app.modules.platform.settings import require_module
 from app.modules.companies.services import company
 
@@ -20,7 +22,7 @@ admin = APIRouter(prefix="/admin", tags=["administration"], dependencies=[Depend
 async def get_company(company_id: UUID, db: Database, identity: CurrentUser):
     row, membership = await company.company_access(db, company_id, identity.user.id)
     return {"id": row.id, "brand_name": row.brand_name, "legal_name": row.legal_name,
-            "country_code": row.country_code, "status": row.status, "role": membership.role}
+            "country_code": row.country_code, "status": row.status, "role": membership.role, "permissions": granted(membership)}
 
 
 @router.get("/{company_id}/members", response_model=list[MemberView])
@@ -70,19 +72,25 @@ async def update_member(company_id: UUID, user_id: UUID, data: MembershipStatus,
     return {"user_id": member.user_id, "role": member.role, "active": member.active}
 
 
+@router.put("/{company_id}/members/{user_id}/permissions")
+async def save_permissions(company_id: UUID, user_id: UUID, data: PermissionsInput, db: Database, identity: CurrentUser):
+    user = await confirm_current_session(db, identity)
+    return {"permissions": await company.save_permissions(db, company_id, user.id, user_id, data.permissions)}
+
+
 @admin.patch("/evaluators/{user_id}/status")
 async def evaluator_status(user_id: UUID, data: Review, db: Database, identity: PlatformAdmin):
-    await company.review_evaluator(db, identity.user.id, user_id, data.status)
+    await company.review_evaluator(db, identity.user.id, user_id, data.status, data.reason)
     return {"status": data.status}
 
 
 @admin.patch("/companies/{company_id}/status")
 async def company_status(company_id: UUID, data: Review, db: Database, identity: PlatformAdmin):
-    await company.review_company(db, identity.user.id, company_id, data.status)
+    await company.review_company(db, identity.user.id, company_id, data.status, data.reason)
     return {"status": data.status}
 
 
 @admin.patch("/users/{user_id}/status")
 async def account_status(user_id: UUID, data: AccountStatus, db: Database, identity: PlatformAdmin):
-    await company.account_status(db, identity.user.id, user_id, data.active)
+    await company.account_status(db, identity.user.id, user_id, data.active, data.reason)
     return {"active": data.active}

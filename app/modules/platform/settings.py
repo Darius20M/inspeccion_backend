@@ -33,6 +33,13 @@ MODULES = {
 class PayoutCriteria(Input):
     minimum_dop_minor: Annotated[int, Field(strict=True, ge=0, le=100_000_000)] = 0
     reconciliation_age_days: Annotated[int, Field(strict=True, ge=0, le=90)] = 0
+    evaluator_fee_bps: Annotated[int, Field(strict=True, ge=0, le=2_000)] = 300
+    # Chequeao already takes its commission from each appointment of a company.
+    company_fee_bps: Annotated[int, Field(strict=True, ge=0, le=2_000)] = 0
+    required_evaluations: Annotated[int, Field(strict=True, ge=0, le=200)] = 15
+
+    def fee(self, amount: int, *, company: bool = False) -> int:
+        return (amount * (self.company_fee_bps if company else self.evaluator_fee_bps) + 5_000) // 10_000
 
 
 async def setting(db: AsyncSession, key: str) -> dict:

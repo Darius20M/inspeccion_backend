@@ -25,8 +25,10 @@ from app.modules.notifications.models.push import PushDelivery, PushDevice
 from app.modules.notifications.services.journey_activity import close_channel, close_offer, deliver_activity, deliver_offer
 from app.modules.notifications.services.journey_card import journey_card
 from app.modules.notifications.services.offer_card import offer_card, ready_card
-from app.modules.notifications.services.push import CARD_VERSION, COPY, EVALUATOR_ALERTS
+from app.modules.notifications.services.push import CARD_VERSION, COPY, EVALUATOR_ALERTS, TEXTS_KEY
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
+from app.modules.platform.models import Announcement
+from app.modules.platform.settings import setting
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.users.models.user import User
@@ -45,6 +47,15 @@ async def reminder_current(db: AsyncSession, job: PushDelivery) -> bool:
                                 .where(Booking.id == job.target_id, InspectionRequest.status == "confirmed",
                                        BookingJourney.departed_at.is_(None)))
     return starts_at is not None and job.event_key.endswith(f":{int(starts_at.timestamp())}")
+
+
+async def notice_words(db: AsyncSession, job: PushDelivery) -> tuple[str, str] | None:
+    """The words an administrator wrote, or the ones that come with the platform."""
+    if job.kind == "announcement":
+        row = await db.get(Announcement, job.target_id)
+        return (row.title, row.body) if row else None
+    title, body = (await setting(db, TEXTS_KEY)).get(job.kind) or COPY[job.kind]
+    return title, body
 
 
 LIVE_KINDS = {"live_booking", "live_replacing", "live_unfulfilled"}
@@ -153,7 +164,11 @@ async def deliver_one(db: AsyncSession, client: httpx.AsyncClient, apns: Apns | 
                 message["priority"] = "high"
                 message["data"] |= card
             else:
-                title, body = COPY[job.kind]
+                words = await notice_words(db, job)
+                if words is None:
+                    job.next_attempt = None
+                    return True
+                title, body = words
                 message |= {
                     "title": title, "body": body, "sound": "default", "channelId": "citas",
                     "priority": "high" if job.kind in EVALUATOR_ALERTS or job.kind == "company_offer" else "default",

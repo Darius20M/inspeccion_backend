@@ -202,7 +202,13 @@ async def public_report(db: AsyncSession, token: str) -> PublicReportView:
         InspectionReportShare.token_hash == token_hash(token),
     ).with_for_update()) if TOKEN_PATTERN.fullmatch(token) else None
     if share is None:
-        raise HTTPException(404, detail={"code": "REPORT_SHARE_NOT_FOUND"})
+        # Imported here: the Wallet cards build on the care plan.
+        from app.modules.wallet.services.cards import scanned_report
+
+        scanned = await scanned_report(db, token)
+        if scanned is None:
+            raise HTTPException(404, detail={"code": "REPORT_SHARE_NOT_FOUND"})
+        return await report_view(db, *scanned, audience="buyer", include_photos=True, show_vin=False, expires_at=None)
     timestamp = now()
     if share.revoked_at is not None:
         raise HTTPException(410, detail={"code": "REPORT_SHARE_REVOKED"})
@@ -210,6 +216,15 @@ async def public_report(db: AsyncSession, token: str) -> PublicReportView:
         raise HTTPException(410, detail={"code": "REPORT_SHARE_EXPIRED"})
     inspection = await db.get(Inspection, share.inspection_id)
     report = await db.get(InspectionReport, share.report_id)
+    view = await report_view(db, inspection, report, audience=share.audience, include_photos=share.include_photos,
+                             show_vin=share.show_vin, expires_at=share.expires_at)
+    share.view_count += 1
+    share.last_viewed_at = timestamp
+    return view
+
+
+async def report_view(db: AsyncSession, inspection: Inspection, report: InspectionReport, *, audience: str,
+                      include_photos: bool, show_vin: bool, expires_at: datetime | None) -> PublicReportView:
     template = await db.get(InspectionTemplate, inspection.template_id)
     booking, block = (await db.execute(select(Booking, CalendarBlock).join(
         CalendarBlock, CalendarBlock.id == Booking.calendar_block_id,
@@ -224,20 +239,18 @@ async def public_report(db: AsyncSession, token: str) -> PublicReportView:
         Evidence.inspection_id == inspection.id, Evidence.status == "verified",
     ).order_by(Evidence.verified_at, Evidence.id).limit(MAX_EVIDENCE)))
     photos = []
-    if share.include_photos:
+    if include_photos:
         try:
             ttl = get_settings().storage_url_ttl_seconds
             photos = [PublicPhoto(url=storage.download_url(photo_key(item), f"foto-{index}.jpg", ttl),
                                   caption=item.caption) for index, item in enumerate(evidence, 1)]
         except storage.StorageUnavailable:
             raise unavailable_storage() from None
-    share.view_count += 1
-    share.last_viewed_at = timestamp
     vin = inspection.vin
     return PublicReportView(
-        code=share_code(report), sha256=report.sha256, sealed_at=utc(report.ready_at), expires_at=utc(share.expires_at),
-        audience=share.audience, vehicle=vehicle, vehicle_class=inspection.vehicle_class_name,
-        service_name=inspection.service_name, vin=vin if share.show_vin or not vin else "•••• " + vin[-4:],
+        code=share_code(report), sha256=report.sha256, sealed_at=utc(report.ready_at), expires_at=utc(expires_at),
+        audience=audience, vehicle=vehicle, vehicle_class=inspection.vehicle_class_name,
+        service_name=inspection.service_name, vin=vin if show_vin or not vin else "•••• " + vin[-4:],
         odometer_km=inspection.odometer_km, evaluator_name=booking.evaluator_name,
         evaluator_rating=round(float(rating), 1) if rating is not None else None, evaluator_reviews=reviews,
         passed=results.count("pass"), failed=results.count("fail"), not_applicable=results.count("not_applicable"),

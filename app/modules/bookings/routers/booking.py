@@ -14,7 +14,7 @@ from app.modules.bookings.services.booking import booking_view, evaluator_bookin
 from app.modules.bookings.services.reschedule import move_booking, reschedule_slots
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.catalog.routers.service_type import PageLimit
-from app.modules.checkout.repositories.activity_vehicles import activity_vehicles
+from app.modules.checkout.repositories.activity_vehicles import activity_vehicles, appointment_vehicles
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
 from app.modules.inspections.services.rating import booking_rating_statuses
@@ -100,7 +100,7 @@ async def read_booking(booking_id: UUID, db: Database, identity: CurrentUser, in
     record = RequestRecord(*row[:5])
     result = booking_view(record).model_dump()
     if record.quote.customer_id == actor:
-        vehicles = await activity_vehicles(db, [record.quote.id])
+        vehicles = await appointment_vehicles(db, [record.quote.id])
         result.update(vehicles.get(record.quote.id, {}))
     elif include_evaluator_details and row.assigned:
         result["evaluator_details"] = (await evaluator_booking_details(db, [record]))[booking_id]

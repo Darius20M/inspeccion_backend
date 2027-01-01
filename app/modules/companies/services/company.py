@@ -15,18 +15,26 @@ from app.modules.companies.models.company import Company
 from app.modules.companies.schemas.company import InvitationView, MemberView
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyInvitation, CompanyMembership
+from app.modules.memberships.permissions import granted, ordered
 from app.modules.users.models.user import User, UserRole
 
 
 async def company_access(
-    db: AsyncSession, company_id: UUID, user_id: UUID, *, manage: bool = False, lock: bool = False,
+    db: AsyncSession, company_id: UUID, user_id: UUID, *, manage: bool = False, permission: str | None = None,
+    lock: bool = False,
 ) -> tuple[Company, CompanyMembership]:
     company = await db.get(Company, company_id, with_for_update=lock, populate_existing=lock)
     member = await db.get(CompanyMembership, (company_id, user_id), populate_existing=lock)
     if not company or not member or not member.active:
         raise HTTPException(404, detail={"code": "COMPANY_NOT_FOUND"})
-    if manage and (member.role not in ("OWNER", "ADMIN") or company.status != "approved"):
-        raise HTTPException(403, detail={"code": "COMPANY_MANAGEMENT_FORBIDDEN"})
+    if manage or permission:
+        names = granted(member)
+        if not names or company.status != "approved":
+            raise HTTPException(403, detail={"code": "COMPANY_MANAGEMENT_FORBIDDEN"})
+        if permission == "owner" and member.role != "OWNER":
+            raise HTTPException(403, detail={"code": "OWNER_REQUIRED"})
+        if permission not in (None, "owner", *names):
+            raise HTTPException(403, detail={"code": "COMPANY_PERMISSION_REQUIRED"})
     if company.status == "suspended" and member.role != "OWNER":
         raise HTTPException(404, detail={"code": "COMPANY_NOT_FOUND"})
     return company, member
@@ -35,7 +43,7 @@ async def company_access(
 async def invite(
     db: AsyncSession, company_id: UUID, actor: User, email: str, role: str,
 ) -> InvitationView:
-    company, member = await company_access(db, company_id, actor.id, manage=True, lock=True)
+    company, member = await company_access(db, company_id, actor.id, permission="invite", lock=True)
     require_invitation_permission(member, role)
     invitation = await issue_invitation(db, company, member, actor.id, email, role)
     return invitation_view(invitation, now())
@@ -106,7 +114,7 @@ async def list_members(
 ) -> list[MemberView]:
     await company_access(db, company_id, actor_id, manage=True)
     query = select(
-        CompanyMembership.user_id, User.full_name, User.email, CompanyMembership.role, CompanyMembership.active,
+        CompanyMembership, CompanyMembership.user_id, User.full_name, User.email, CompanyMembership.role, CompanyMembership.active,
         User.active.label("account_active"), EvaluatorProfile.status.label("evaluator_status"),
     ).select_from(CompanyMembership).join(User, User.id == CompanyMembership.user_id).outerjoin(
         EvaluatorProfile, (EvaluatorProfile.user_id == CompanyMembership.user_id)
@@ -115,13 +123,27 @@ async def list_members(
     if after is not None:
         query = query.where(CompanyMembership.user_id > after)
     rows = await db.execute(query.order_by(CompanyMembership.user_id).limit(limit))
-    return [MemberView.model_validate(row) for row in rows.mappings()]
+    return [MemberView(**{key: value for key, value in row.items() if key != "CompanyMembership"},
+                       permissions=granted(row["CompanyMembership"])) for row in rows.mappings()]
+
+
+async def save_permissions(db: AsyncSession, company_id: UUID, actor_id: UUID, user_id: UUID, permissions: list[str]) -> list[str]:
+    """Only the owner decides who sees what, and nobody takes anything away from the owner."""
+    await company_access(db, company_id, actor_id, permission="owner", lock=True)
+    member = await db.get(CompanyMembership, (company_id, user_id))
+    if member is None:
+        raise HTTPException(404, detail={"code": "MEMBERSHIP_NOT_FOUND"})
+    if member.role == "OWNER":
+        raise HTTPException(403, detail={"code": "MEMBERSHIP_CHANGE_FORBIDDEN"})
+    member.permissions = ordered(permissions)
+    audit(db, "company_permissions_saved", actor_id, user_id)
+    return granted(member)
 
 
 async def manage_invitation(
     db: AsyncSession, company_id: UUID, invitation_id: UUID, actor_id: UUID, *, resend: bool,
 ) -> InvitationView:
-    company, member = await company_access(db, company_id, actor_id, manage=True, lock=True)
+    company, member = await company_access(db, company_id, actor_id, permission="invite", lock=True)
     invitation = await db.scalar(select(CompanyInvitation).where(
         CompanyInvitation.company_id == company.id, CompanyInvitation.id == invitation_id,
     ))
@@ -168,7 +190,7 @@ async def accept(db: AsyncSession, actor: User, token: str) -> CompanyMembership
 async def update_member(
     db: AsyncSession, company_id: UUID, actor_id: UUID, user_id: UUID, active: bool,
 ) -> CompanyMembership:
-    _, actor = await company_access(db, company_id, actor_id, manage=True, lock=True)
+    _, actor = await company_access(db, company_id, actor_id, permission="invite", lock=True)
     member = await db.get(CompanyMembership, (company_id, user_id))
     if not member:
         raise HTTPException(404, detail={"code": "MEMBERSHIP_NOT_FOUND"})
@@ -179,7 +201,9 @@ async def update_member(
     return member
 
 
-async def review_evaluator(db: AsyncSession, actor_id: UUID, user_id: UUID, status: str) -> None:
+async def review_evaluator(
+    db: AsyncSession, actor_id: UUID, user_id: UUID, status: str, reason: str | None = None,
+) -> None:
     user = await db.get(User, user_id, with_for_update=True)
     evaluator = await db.get(EvaluatorProfile, user_id)
     if not evaluator:
@@ -189,22 +213,30 @@ async def review_evaluator(db: AsyncSession, actor_id: UUID, user_id: UUID, stat
         raise HTTPException(409, detail={"code": "EVALUATOR_DOCUMENTS_REQUIRED"})
     if status == "rejected":
         evaluator.verification_submitted_at = None
+    evaluator.verification_corrections = None
     evaluator.status = status
     role = await db.get(UserRole, (user_id, "EVALUATOR"))
     if role:
         role.status = "active" if status == "approved" else status
-    audit(db, f"evaluator_{status}", actor_id, user_id)
+    audit(db, f"evaluator_{status}", actor_id, user_id, reason)
 
 
-async def review_company(db: AsyncSession, actor_id: UUID, company_id: UUID, status: str) -> None:
+async def review_company(
+    db: AsyncSession, actor_id: UUID, company_id: UUID, status: str, reason: str | None = None,
+) -> None:
     company = await db.get(Company, company_id, with_for_update=True)
     if company is None:
         raise HTTPException(404, detail={"code": "COMPANY_NOT_FOUND"})
+    # Suspending a rejected company would let a later switch activate it without a review.
+    if status == "suspended" and company.status not in {"approved", "suspended"}:
+        raise HTTPException(409, detail={"code": "COMPANY_REVIEW_REQUIRED"})
     company.status = status
-    audit(db, f"company_{status}", actor_id, company_id)
+    audit(db, f"company_{status}", actor_id, company_id, reason)
 
 
-async def account_status(db: AsyncSession, actor_id: UUID, user_id: UUID, active: bool) -> None:
+async def account_status(
+    db: AsyncSession, actor_id: UUID, user_id: UUID, active: bool, reason: str | None = None,
+) -> None:
     if actor_id == user_id:
         raise HTTPException(403, detail={"code": "SELF_STATUS_CHANGE_FORBIDDEN"})
     user = await db.get(User, user_id, with_for_update=True)
@@ -216,4 +248,4 @@ async def account_status(db: AsyncSession, actor_id: UUID, user_id: UUID, active
     if not active:
         await revoke(db, user_id)
         await close_challenges(db, user_id)
-    audit(db, "account_activated" if active else "account_suspended", actor_id, user_id)
+    audit(db, "account_activated" if active else "account_suspended", actor_id, user_id, reason)

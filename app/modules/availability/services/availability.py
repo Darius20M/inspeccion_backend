@@ -19,23 +19,28 @@ from app.modules.providers.services.provider import require_independent
 from app.modules.users.models.user import User
 
 
+def fits_day(hours: list[dict], weekday: int, begin: timedelta, finish: timedelta) -> bool:
+    return any(window["weekday"] == weekday and timedelta(minutes=window["start_minute"]) <= begin
+               and finish < timedelta(minutes=window["end_minute"]) for window in hours)
+
+
 def fits_weekly_hours(
     hours: list[dict], starts_at: datetime, ends_at: datetime, timezone: str,
 ) -> bool:
+    """Whether one person's week covers the whole visit. Hours that meet at midnight count as continuous."""
     zone = ZoneInfo(timezone)
     local_start = starts_at.astimezone(zone)
     last_instant = (ends_at - timedelta(microseconds=1)).astimezone(zone)
-    if local_start.date() != last_instant.date() or local_start.utcoffset() != last_instant.utcoffset():
+    if local_start.utcoffset() != last_instant.utcoffset():
         return False
-    for window in hours:
-        if window["weekday"] != local_start.weekday():
-            continue
-        midnight = local_start.replace(hour=0, minute=0, second=0, microsecond=0)
-        offset = local_start - midnight
-        finish = last_instant - midnight
-        if timedelta(minutes=window["start_minute"]) <= offset and finish < timedelta(minutes=window["end_minute"]):
-            return True
-    return False
+    midnight = local_start.replace(hour=0, minute=0, second=0, microsecond=0)
+    begin, finish, day = local_start - midnight, last_instant - midnight, timedelta(days=1)
+    weekday = local_start.weekday()
+    while finish >= day:
+        if not fits_day(hours, weekday, begin, day - timedelta(microseconds=1)):
+            return False
+        begin, finish, weekday = timedelta(), finish - day, (weekday + 1) % 7
+    return fits_day(hours, weekday, begin, finish)
 
 
 async def require_professional(db: AsyncSession, evaluator_id: UUID, *, lock: bool = False) -> None:

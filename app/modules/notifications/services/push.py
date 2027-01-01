@@ -1,21 +1,24 @@
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, false, or_, select
+from sqlalchemy import and_, exists, false, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import now
 from app.modules.checkout.models.checkout import CheckoutQuote
+from app.modules.companies.models.workspace import CompanyAlertSettings
+from app.modules.customers.models.customer import CustomerAlertSettings
 from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.memberships.permissions import ALERT_PERMISSIONS, holds
 from app.modules.notifications.models.push import PushDelivery, PushDevice
 from app.modules.providers.models.provider import Provider
 from app.modules.users.models.user import User
 
 EVALUATOR_ALERTS = frozenset({
     "offer", "scheduled_offer", "assigned", "evaluator_message", "evaluator_booking_cancelled", "rescheduled",
-    "customer_ready", "offer_closed", "booking_reassigned", "rating",
+    "customer_ready", "offer_closed", "booking_reassigned", "rating", "platform_cancelled_visit", "withdrawal_paid", "withdrawal_rejected", "tip",
 })
 
 # Android devices with the tracking card receive these moments as a new stage of the card instead of a second notice.
@@ -26,6 +29,17 @@ CARD_VERSION = 2
 SEARCH_CARD_KINDS = frozenset({"live_booking", "live_unfulfilled", "visit_reminder"})
 SEARCH_MOMENTS = frozenset({"searching", "assigned", "unfulfilled", "ended"})
 
+# What a customer may turn off. A payment to authorize, a cancellation and an assignment always arrive.
+CUSTOMER_ALERTS = {
+    "journey": "trip", "arrival": "trip", "visit_reminder": "trip",
+    "booking_updated": "changes", "evaluator_changed": "changes", "live_replacing": "changes",
+    "customer_message": "messages", "workshop_message": "messages",
+    "report": "report", "care_reminder": "care",
+    "workshop_quote": "quotes", "workshop_nearby": "quotes",
+}
+
+# An administrator may replace any of these words. They are kept in the platform settings under this key.
+TEXTS_KEY = "texts:push"
 COPY = {
     "offer": ("Cliente disponible", "Abre CHEQUEAO para revisar la solicitud antes de que venza."),
     "scheduled_offer": ("Nueva solicitud programada", "Consulta el horario en tu agenda."),
@@ -33,6 +47,22 @@ COPY = {
     "company_offer": ("Nueva solicitud para tu empresa", "Consulta la oferta en la bandeja de la empresa."),
     "company_assignment": ("Nueva cita para tu empresa", "Abre la bandeja para asignar un evaluador."),
     "company_update": ("Cambió el horario de una cita", "Consulta la actualización en la bandeja de la empresa."),
+    "company_message": ("Mensaje de un cliente", "Abre la conversación para contestarle."),
+    "company_review": ("Recibiste una reseña baja", "Léela y responde desde tu equipo."),
+    "company_cancelled": ("Un cliente canceló su cita", "Consulta los detalles en tus avisos."),
+    "company_report": ("Se entregó un informe", "El cliente ya puede verlo."),
+    "company_late": ("Un evaluador va tarde", "Pasó la hora de la cita y no ha llegado. Avísale al cliente."),
+    "company_payout": ("Se pidió un retiro", "Consulta el saldo de tu empresa."),
+    "company_payout_paid": ("Enviamos tu retiro", "El dinero ya va camino a la cuenta de tu empresa."),
+    "company_payout_rejected": ("No pudimos enviar tu retiro", "El dinero volvió al saldo de tu empresa. Revisa tu correo."),
+    "company_cancelled_by_admin": ("Chequeao canceló una cita", "Consulta los detalles en tus avisos."),
+    "withdrawal_paid": ("Enviamos tu retiro", "El dinero ya va camino a tu cuenta."),
+    "withdrawal_rejected": ("No pudimos enviar tu retiro", "El dinero volvió a tu balance. Revisa tu cuenta bancaria."),
+    "platform_cancelled_booking": ("Chequeao canceló tu cita", "No se te cobrará nada. Abre la app para ver los detalles."),
+    "platform_cancelled_request": ("Chequeao canceló tu solicitud", "No se te cobrará nada. Puedes pedir otra cita cuando quieras."),
+    "platform_cancelled_visit": ("Chequeao retiró una cita de tu agenda", "Ya no tienes que ir. Esto no afecta tu historial."),
+    "payment_refunded": ("Te devolvimos tu dinero", "El reembolso de tu evaluación ya está en camino."),
+    "company_support": ("Chequeao respondió tu caso", "Lee la respuesta en tus avisos."),
     "confirm_offer": ("Un evaluador aceptó tu solicitud", "Abre CHEQUEAO para confirmar la propuesta."),
     "booking": ("Cita confirmada", "Consulta los detalles de tu evaluación."),
     "live_booking": ("Ya tienes evaluador", "Abre CHEQUEAO para ver el seguimiento de tu evaluación."),
@@ -47,13 +77,27 @@ COPY = {
     "evaluator_booking_cancelled": ("El cliente canceló la cita", "Consulta la cancelación en tus notificaciones."),
     "report": ("Tu informe está disponible", "Abre CHEQUEAO para consultar el resultado."),
     "care_reminder": ("Se acerca una reparación pendiente", "Revisa tu plan de cuidado en CHEQUEAO."),
+    "workshop_quote": ("Llegó una cotización", "Compara el precio y elige cuándo llevar tu vehículo."),
+    "workshop_message": ("Te escribió el taller", "Abre tu solicitud para leer el mensaje."),
+    "workshop_ready": ("Tu vehículo está listo", "Pasa a buscarlo y cuéntanos cómo te fue."),
+    "workshop_nearby": ("Ya hay un taller aliado cerca", "Míralo desde tu plan de cuidado."),
     "rescheduled": ("Cambió el horario de una cita", "Consulta el nuevo horario en tu agenda."),
     "booking_reassigned": ("La empresa reasignó una cita", "Otro evaluador de tu equipo la atenderá."),
     "rating": ("Tienes una nueva calificación", "Un cliente calificó tu evaluación."),
+    "tip": ("Te dejaron una propina", "Es completa para ti. Mírala en Mis números."),
+    "coupon_earned": ("Ganaste un cupón", "Tu amigo recibió su primer informe. Úsalo en tu próxima inspección."),
     "evaluator_changed": ("Cambió tu evaluador", "Consulta quién atenderá tu evaluación."),
     "booking_updated": ("Tu cita cambió de horario", "Consulta el nuevo horario de tu evaluación."),
+    "company_cancelled_booking": ("La empresa canceló tu cita", "Abre CHEQUEAO para ver qué sigue."),
+    "support_answer": ("Respondimos tu consulta", "Lee la respuesta en Ayuda, Mis consultas."),
+    "invoice_ready": ("Tu factura está lista", "Ábrela desde el detalle de tu pago."),
     "booking_cancelled": ("Se canceló tu evaluación", "El evaluador canceló la cita. No se aplicará ningún cargo por la cancelación."),
 }
+
+
+def customer_muted(group: str):
+    return exists(select(CustomerAlertSettings.user_id).where(
+        CustomerAlertSettings.user_id == PushDevice.user_id, CustomerAlertSettings.muted.contains([group]))).correlate(PushDevice)
 
 
 async def enqueue_push(
@@ -69,6 +113,10 @@ async def enqueue_push(
         return
     event_key = f"{kind}:{event_id or target_id}" + (f":{moment}" if moment else "")
     query = select(PushDevice.token, PushDevice.user_id).where(PushDevice.user_id.in_(users))
+    if group := CUSTOMER_ALERTS.get(kind):
+        query = query.where(~customer_muted(group))
+    # Without the tracking card, its moments go back to being notices.
+    has_card = and_(PushDevice.journey_card, ~customer_muted("trip"))
     if kind == "journey":
         name = (moment or "").split(":")[0]
         # The reminder is an ordinary notice on iPhone, where an activity only follows something in progress.
@@ -77,9 +125,9 @@ async def enqueue_push(
         if name in SEARCH_MOMENTS or name in {"upcoming", "ready"}:
             query = query.where(PushDevice.card_version >= CARD_VERSION)
     elif kind in JOURNEY_CARD_KINDS:
-        query = query.where(PushDevice.journey_card.is_(False))
+        query = query.where(~has_card)
     elif kind in SEARCH_CARD_KINDS:
-        query = query.where(~and_(PushDevice.journey_card, PushDevice.card_version >= CARD_VERSION))
+        query = query.where(~and_(has_card, PushDevice.card_version >= CARD_VERSION))
     devices = await db.execute(query.order_by(PushDevice.token).with_for_update(read=True, key_share=True))
     rows = [
         {"token": token, "user_id": user, "event_key": event_key, "kind": kind, "target_id": target_id,
@@ -100,11 +148,15 @@ async def journey_push(
     await enqueue_push(db, {customer_id}, "journey", target_id, moment=moment, delay=delay, expires_at=expires_at or now() + ttl)
 
 
-async def company_push_users(db: AsyncSession, company_id: UUID) -> set[UUID]:
+async def company_push_users(db: AsyncSession, company_id: UUID, alert: str = "request") -> set[UUID]:
+    """Whoever manages the company and did not turn that notice off."""
+    muted = exists(select(CompanyAlertSettings.user_id).where(
+        CompanyAlertSettings.company_id == company_id, CompanyAlertSettings.user_id == CompanyMembership.user_id,
+        CompanyAlertSettings.muted.contains([alert]))).correlate(CompanyMembership)
     managers = await db.scalars(select(CompanyMembership.user_id).join(
         User, User.id == CompanyMembership.user_id,
     ).where(CompanyMembership.company_id == company_id, CompanyMembership.active.is_(True),
-            CompanyMembership.role.in_(("OWNER", "ADMIN")), User.active.is_(True)))
+            holds(ALERT_PERMISSIONS.get(alert, "view")), User.active.is_(True), ~muted))
     return set(managers)
 
 

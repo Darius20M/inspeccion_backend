@@ -8,11 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.bookings.models.booking import Booking
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
 from app.modules.inspections.models.inspection import Inspection
+from app.modules.memberships.permissions import holds
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import (
     RequestRecord,
     assigned_evaluator_access,
     booking_access,
+    company_booking_member,
     request_records,
 )
 
@@ -42,7 +44,10 @@ async def inspection_access(
         if key is None:
             raise HTTPException(404, detail={"code": "INSPECTION_NOT_FOUND"})
     else:
-        query = query.where(booking_access(actor_id), or_(assigned, Inspection.status == "submitted"))
+        # The managers of the company follow what its evaluator records; the customer waits for the delivery.
+        query = query.where(booking_access(actor_id), or_(
+            assigned, Inspection.status == "submitted", company_booking_member(actor_id, holds("view")),
+        ))
     row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, detail={"code": "INSPECTION_NOT_FOUND"})

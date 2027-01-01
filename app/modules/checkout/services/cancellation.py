@@ -17,6 +17,7 @@ from app.modules.payments.models.payment import Payment, PayPalSandboxOrder
 from app.modules.payments.services.paypal_sandbox import METHOD as PAYPAL, usd_minor
 from app.modules.pricing.models.rate import Quote
 from app.modules.requests.models.inspection_request import InspectionRequest
+from app.modules.rewards.services.pricing import final_price
 
 
 def terms_for_quote(quote: CheckoutQuote) -> CancellationTerms | None:
@@ -96,7 +97,7 @@ async def preview(
     elif held and not waive and checkout.status == "assigned":
         at = now()
         offer = await db.scalar(accepted_offer(checkout.id))
-        price = offer.details.get("price", quote.price) if offer else quote.price
+        price = final_price(quote, offer)
         rules = quote.details["rules"]
         if terms and accepted(quote) and payment.provider_id:
             record = (await db.execute(select(Booking, BookingJourney, Inspection, Quote.starts_at)

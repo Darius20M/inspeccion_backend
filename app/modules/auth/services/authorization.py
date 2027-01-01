@@ -12,6 +12,7 @@ from app.api.dependencies import Database
 from app.core.config import get_settings
 from app.core.security import secret
 from app.modules.auth.repositories.authentication import is_platform_admin, limit
+from app.modules.auth.services.staff import allowed
 from app.modules.auth.services.authentication import (
     Principal,
     principal,
@@ -21,6 +22,7 @@ from app.modules.auth.services.authentication import (
 from app.modules.companies.models.company import Company
 from app.modules.evaluators.models.evaluator import EvaluatorProfile
 from app.modules.memberships.models.membership import CompanyMembership
+from app.modules.memberships.permissions import granted
 from app.modules.users.models.user import UserRole
 
 app_key_header = APIKeyHeader(name="app-key", auto_error=False)
@@ -104,15 +106,24 @@ def is_private_admin_gateway(request: Request) -> bool:
     return key is not None and compare_digest(supplied.encode(), key.get_secret_value().encode())
 
 
+async def staff_areas(db: AsyncSession, user_id: UUID) -> list[str] | None:
+    """The areas of an administrator, or null for somebody with full access."""
+    if is_private_admin(user_id):
+        return None
+    role = await db.get(UserRole, (user_id, "PLATFORM_ADMIN"))
+    return role.areas if role else []
+
+
 async def require_platform_admin(db: Database, identity: CurrentUser, request: Request) -> Principal:
     if not await is_platform_admin(db, identity.user.id):
         raise HTTPException(403, detail={"code": "PLATFORM_ADMIN_REQUIRED"})
     if identity.session.client == "web" and is_private_admin(identity.user.id):
         if not is_private_admin_gateway(request):
             raise HTTPException(403, detail={"code": "PRIVATE_ADMIN_GATEWAY_REQUIRED"})
-        return identity
-    if identity.session.client != "web" or not identity.session.mfa_verified or identity.user.mfa_method != "totp":
+    elif identity.session.client != "web" or not identity.session.mfa_verified or identity.user.mfa_method != "totp":
         raise HTTPException(403, detail={"code": "PLATFORM_TOTP_REQUIRED"})
+    if not allowed(request.method, request.url.path, await staff_areas(db, identity.user.id)):
+        raise HTTPException(403, detail={"code": "ADMIN_AREA_REQUIRED"})
     return identity
 
 
@@ -137,6 +148,6 @@ async def profile(db: Database, identity: Principal) -> dict:
         "evaluator_status": evaluator.status if evaluator else None,
         "evaluator_verification_required": bool(evaluator and evaluator.verification_required),
         "memberships": [{"company_id": member.company_id, "role": member.role, "active": member.active,
-                         "company_status": status} for member, status in memberships],
+                         "company_status": status, "permissions": granted(member)} for member, status in memberships],
         "mfa": {"enabled": user.mfa_method is not None, "method": user.mfa_method},
     }

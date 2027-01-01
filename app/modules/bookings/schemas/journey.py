@@ -89,7 +89,8 @@ class JourneyView(BaseModel):
 
 
 class ChatMessageCreate(Input):
-    body: Annotated[str, Field(min_length=1, max_length=2000)]
+    body: Annotated[str, Field(max_length=2000)] = ""
+    photo: Annotated[str, Field(min_length=1, max_length=7_000_000)] | None = None
 
 
 class ChatMessageRead(Input):
@@ -104,6 +105,10 @@ class ChatMessageView(BaseModel):
     body: str
     created_at: datetime
     read_at: datetime | None
+    # Who speaks when it is neither the customer nor the evaluator.
+    company_name: str | None = None
+    from_customer: bool = False
+    has_photo: bool = False
 
 
 class BookingCancellation(Input):

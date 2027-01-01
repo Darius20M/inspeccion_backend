@@ -11,6 +11,7 @@ from app.modules.bookings.models.booking import Booking
 from app.modules.calendar.models.calendar_block import CalendarBlock
 from app.modules.checkout.models.checkout import CheckoutOffer, CheckoutQuote
 from app.modules.checkout.services.policy import current_policy
+from app.modules.companies.services.alerts import alert_managers
 from app.modules.eligibility.schemas.coverage import Coordinates
 from app.modules.notifications.services.push import enqueue_push, journey_push
 from app.modules.payments.services import payment as payments
@@ -69,8 +70,17 @@ def request_view(record: RequestRecord) -> RequestView:
     )
 
 
-async def read_request(db: AsyncSession, request_id: UUID, scope, *, lock: bool = False) -> RequestRecord:
+async def read_request(
+    db: AsyncSession, request_id: UUID, scope, *, lock: bool = False, lock_customer: bool = False,
+) -> RequestRecord:
+    """Lock order is users, then inspection_requests. Customer routes already hold their own user when they
+    get here; whoever acts for somebody else and will confirm the booking must ask for `lock_customer`."""
     statement = request_records().where(InspectionRequest.id == request_id, scope)
+    if lock_customer:
+        customer_id = await db.scalar(statement.with_only_columns(Quote.customer_id))
+        if customer_id is None:
+            raise request_not_found()
+        await db.get(User, customer_id, with_for_update=True)
     if lock:
         # Read the joined booking in a fresh statement after obtaining the lock.
         # An assignment waiting on this same request may have just inserted it.
@@ -182,4 +192,8 @@ async def cancel_inspection(
             if kind == "customer":
                 await enqueue_push(db, {block.evaluator_id}, "evaluator_booking_cancelled", booking_id)
                 await db.execute(text("SELECT pg_notify('evaluator_realtime', 'refresh')"))
+            elif kind == "company" and customer_id is not None:
+                await enqueue_push(db, {customer_id}, "company_cancelled_booking", booking_id)
+    if kind == "customer":
+        await alert_managers(db, request.company_id, "cancelled", "company_cancelled", request.id)
     audit(db, "inspection_cancelled", actor_id, request.id)

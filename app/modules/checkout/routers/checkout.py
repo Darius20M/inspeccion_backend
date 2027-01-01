@@ -21,7 +21,7 @@ from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.models.checkout import Checkout, CheckoutOffer, CheckoutQuote
 from app.modules.checkout.repositories.activity_vehicles import checkout_vehicle
 from app.modules.checkout.schemas.checkout import (
-    Acceptance, CancellationAcceptance, CancellationPreview, CheckoutCancellation, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, ProfileInput,
+    Acceptance, CancellationAcceptance, CancellationPreview, CheckoutCancellation, CheckoutInput, CheckoutQuoteView, CheckoutView, Confirmation, GuidedSearchInput, GuidedSearchView, 
     ActivityCheckoutDetailView, ActivityCheckoutView, PendingCheckoutView, ProposalCheckoutInput, Rules, SearchInput, TechnicianCapabilities,
     ProviderSlotsInput, ProviderSlotsView, ScheduledCheckoutOfferView, ScheduledCheckoutView,
 )
@@ -37,6 +37,7 @@ from app.modules.payments.services.routing import hosted_methods, read_routing
 from app.modules.notifications.services.push import customer_booking_push, enqueue_push
 from app.modules.pricing.schemas.rate import Modality
 from app.modules.pricing.services.quote import require_customer
+from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.schemas.inspection_request import CancelRequest
 from app.modules.vehicles.models.vehicle import VehicleModel
 from app.modules.vehicles.services.catalog_photos import photo_url
@@ -65,9 +66,9 @@ async def read_policy(market_id: UUID, service_id: UUID, vehicle_id: UUID, modal
 
 
 @router.put("/admin/providers/{provider_id}/dispatch-profile")
-async def write_profile(provider_id: UUID, data: ProfileInput, db: Database, identity: PlatformAdmin):
+async def write_profile(provider_id: UUID, data: TechnicianCapabilities, db: Database, identity: PlatformAdmin):
     actor = await confirm_current_session(db, identity)
-    return await policy.update_profile(db, provider_id, data, actor.id)
+    return await policy.update_profile(db, provider_id, data.capabilities, actor.id)
 
 
 @router.put("/admin/evaluators/{evaluator_id}/checkout-capabilities")
@@ -324,6 +325,23 @@ async def waive_checkout_cancellation(checkout_id: UUID, data: CancelRequest, db
         raise HTTPException(409, detail={"code": "CANCELLATION_REFUND_REVIEW_REQUIRED"})
     quote.details = {**quote.details, "cancellation_waiver": {"reason": reason, "at": now().isoformat()}}
     audit(db, "cancellation_fee_waived", actor.id, checkout_id)
+
+
+@router.post("/admin/checkouts/{checkout_id}/cancellation-fee-kept", status_code=204)
+async def keep_checkout_cancellation_fee(checkout_id: UUID, db: Database, identity: PlatformAdmin):
+    actor = await confirm_current_session(db, identity)
+    quote = await db.get(CheckoutQuote, checkout_id)
+    checkout = await db.get(Checkout, checkout_id)
+    if quote is None or checkout is None or checkout.request_id is None:
+        raise HTTPException(404, detail={"code": "CHECKOUT_NOT_FOUND"})
+    request = await db.get(InspectionRequest, checkout.request_id, with_for_update=True)
+    payment = await db.get(Payment, checkout_id)
+    if (request.cancelled_by_kind != "customer" or quote.details.get("cancellation_waiver")
+            or not payment or payment.status != "captured"):
+        raise HTTPException(409, detail={"code": "CANCELLATION_ALREADY_DECIDED"})
+    if request.cancellation_review is None:
+        request.cancellation_review = {"kept": True, "at": now().isoformat(), "actor_id": str(actor.id)}
+        audit(db, "cancellation_fee_kept", actor.id, checkout_id)
 
 
 @router.get("/admin/evaluators/{evaluator_id}/cancellation-history")

@@ -15,13 +15,19 @@ from app.modules.bookings.models.support_case import BookingSupportCase
 from app.modules.bookings.schemas.support_case import (
     AdminSupportCasePage, AdminSupportCaseView, SupportCaseInput, SupportCaseView, SupportResponse,
 )
-from app.modules.catalog.models.service_type import ServiceType
+from app.modules.catalog.models.service_type import ServiceType, VehicleClass
 from app.modules.catalog.routers.service_type import PageLimit
 from app.modules.checkout.repositories.customer_confirmation import awaiting_customer_confirmation
-from app.modules.pricing.models.rate import ProviderRate, Quote
+from app.modules.companies.services.support import answer_company_case, case_photos
+from app.modules.notifications.services.push import enqueue_push
+from app.modules.platform.bookings import CASE_AUTHOR, VEHICLE, Customer, joined_cases, matches
+from app.modules.platform.search import normalize
+from app.modules.pricing.models.rate import Quote
 from app.modules.pricing.services.quote import require_customer
 from app.modules.requests.models.inspection_request import InspectionRequest
 from app.modules.requests.repositories.inspection_request import request_records
+from app.modules.vehicles.models.vehicle import VehicleModel
+from app.modules.vehicles.services.catalog_photos import photo_url
 
 router = APIRouter(tags=["booking support"], dependencies=[Depends(auth_ip_budget)])
 
@@ -43,10 +49,10 @@ async def require_owned_booking(db: Database, booking_id: UUID, customer: UUID) 
 async def booking_support_cases(booking_id: UUID, db: Database, identity: CurrentUser,
                                 before: UUID | None = None, limit: PageLimit = 20):
     await require_owned_booking(db, booking_id, identity.user.id)
-    query = select(BookingSupportCase).where(BookingSupportCase.booking_id == booking_id)
+    query = select(BookingSupportCase).where(BookingSupportCase.booking_id == booking_id, BookingSupportCase.company_id.is_(None))
     if before is not None:
         cursor = await db.get(BookingSupportCase, before)
-        if cursor is None or cursor.booking_id != booking_id:
+        if cursor is None or cursor.booking_id != booking_id or cursor.company_id is not None:
             return []
         query = query.where(tuple_(BookingSupportCase.created_at, BookingSupportCase.id) < (cursor.created_at, cursor.id))
     return (await db.scalars(query.order_by(*case_order()).limit(limit))).all()
@@ -65,7 +71,7 @@ async def create_booking_support_case(booking_id: UUID, data: SupportCaseInput, 
         audit(db, "booking_support_created", actor.id, created.id)
         return created
     previous = await db.get_one(BookingSupportCase, data.id)
-    if (previous.booking_id, previous.category, previous.description) != (booking_id, data.category, data.description):
+    if (previous.booking_id, previous.company_id, previous.category, previous.description) != (booking_id, None, data.category, data.description):
         raise HTTPException(409, detail={"code": "BOOKING_SUPPORT_REQUEST_CONFLICT"})
     response.status_code = 200
     return previous
@@ -73,15 +79,14 @@ async def create_booking_support_case(booking_id: UUID, data: SupportCaseInput, 
 
 @router.get("/admin/booking-support-cases", response_model=AdminSupportCasePage)
 async def admin_booking_support_cases(db: Database, identity: PlatformAdmin, status: Literal["open", "resolved"] | None = None,
-                                      offset: Annotated[int, Query(ge=0, le=100_000)] = 0, limit: PageLimit = 20):
-    query = (
-        select(BookingSupportCase, Quote.starts_at, ServiceType.name, InspectionRequest.status, Booking.evaluator_name)
-        .join(Booking, Booking.id == BookingSupportCase.booking_id)
-        .join(InspectionRequest, InspectionRequest.id == Booking.request_id)
-        .join(Quote, Quote.id == InspectionRequest.quote_id)
-        .join(ProviderRate, ProviderRate.id == Quote.rate_id)
-        .join(ServiceType, ServiceType.id == ProviderRate.service_type_id)
-    )
+                                      offset: Annotated[int, Query(ge=0, le=100_000)] = 0, limit: PageLimit = 20,
+                                      q: Annotated[str, Query(max_length=120)] = "", id: UUID | None = None):
+    query = joined_cases(Quote.starts_at, ServiceType.name, InspectionRequest.status, Booking.evaluator_name,
+                         Customer.full_name, CASE_AUTHOR, VEHICLE, VehicleClass.code, VehicleModel.photo_key)
+    if words := normalize(q).split():
+        query = query.where(matches(words, CASE_AUTHOR, Customer.full_name, VEHICLE, BookingSupportCase.description, Booking.evaluator_name))
+    if id is not None:
+        query = query.where(BookingSupportCase.id == id)
     if status is not None:
         query = query.where(BookingSupportCase.resolved_at.is_(None) if status == "open" else BookingSupportCase.resolved_at.is_not(None))
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
@@ -89,8 +94,14 @@ async def admin_booking_support_cases(db: Database, identity: PlatformAdmin, sta
     return {"total": total, "items": [AdminSupportCaseView(
         id=case.id, booking_id=case.booking_id, category=case.category, description=case.description,
         created_at=case.created_at, resolved_at=case.resolved_at, response=case.response,
-        booked_for=booked_for, service_name=service, booking_status=state, evaluator_name=evaluator,
-    ) for case, booked_for, service, state, evaluator in rows]}
+        booked_for=booked_for, service_name=service, booking_status=state, evaluator_name=evaluator, from_company=case.company_id is not None,
+        customer_name=customer, author_name=author, vehicle=vehicle, vehicle_class=vehicle_class, vehicle_photo_url=photo_url(photo),
+    ) for case, booked_for, service, state, evaluator, customer, author, vehicle, vehicle_class, photo in rows]}
+
+
+@router.get("/admin/booking-support-cases/{case_id}/photos")
+async def admin_booking_support_photos(case_id: UUID, db: Database, identity: PlatformAdmin) -> list[str]:
+    return await case_photos(db, case_id)
 
 
 @router.put("/admin/booking-support-cases/{case_id}/response", response_model=SupportCaseView)
@@ -106,4 +117,10 @@ async def resolve_booking_support_case(case_id: UUID, data: SupportResponse, db:
     case.response = data.response
     case.resolved_at = now()
     audit(db, "booking_support_resolved", actor.id, case.id)
+    if case.company_id:
+        await answer_company_case(db, case)
+    else:
+        customer = await db.scalar(select(Quote.customer_id).join(InspectionRequest, InspectionRequest.quote_id == Quote.id)
+                                   .join(Booking, Booking.request_id == InspectionRequest.id).where(Booking.id == case.booking_id))
+        await enqueue_push(db, {customer}, "support_answer", case.id)
     return case
